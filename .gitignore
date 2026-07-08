@@ -104,3 +104,6 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# 작업용 스크린샷 (버전관리 대상 아님, GitHub 연동 시 오류 유발)
+/[Aa]ssets/[Ss]creenshots/

@@ -6,6 +6,7 @@ namespace Scripts.Camera
     /// <summary>
     /// 플레이어의 감정표현 상태 및 수동 토글 키에 따라 메인 카메라를 1인칭/3인칭 앵커 위치로 전환하는 스크립트.
     /// 평소에는 1인칭 앵커를, 토글 키로 3인칭을 켠 경우에는 후면 3인칭 앵커를 따라간다.
+    /// 1인칭/수동 3인칭 상태에서는 마우스 상하 움직임으로 카메라 피치를 추가로 조절할 수 있다(좌우 회전은 Player_Movement가 담당).
     /// 감정표현(춤) 중에는 플레이어와의 거리(오프셋)만 유지하고 플레이어의 회전은 따라가지 않는 고정 관찰 시점을 사용한다.
     /// (전환은 컷으로 즉시 처리)
     /// </summary>
@@ -27,13 +28,25 @@ namespace Scripts.Camera
         [Header("수동 시점 전환")]
         [SerializeField] private KeyCode _toggleKey = KeyCode.B;
 
+        [Header("마우스 시점 회전 설정 (1인칭/수동 3인칭 전용)")]
+        [SerializeField] private float _mousePitchSensitivity = 2f;
+        [SerializeField] private float _minPitch = -60f;
+        [SerializeField] private float _maxPitch = 80f;
+
         private bool _manualThirdPerson;
         private bool _wasPerformingEmotion;
         private Vector3 _emotionForwardCache;
+        private float _pitch;
 
         private void Reset()
         {
             _camera = GetComponent<UnityEngine.Camera>();
+        }
+
+        private void Start()
+        {
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
         }
 
         private void Update()
@@ -42,6 +55,20 @@ namespace Scripts.Camera
             {
                 _manualThirdPerson = !_manualThirdPerson;
             }
+
+            if (_playerMovement != null && !_playerMovement.IsPerformingEmotion)
+            {
+                HandleMousePitch();
+            }
+        }
+
+        /// <summary>
+        /// 마우스 상하 움직임으로 카메라 피치(pitch)를 조절한다. 플레이어 몸통 회전(yaw)과 별개로 카메라에만 적용된다.
+        /// </summary>
+        private void HandleMousePitch()
+        {
+            float mouseY = Input.GetAxis("Mouse Y") * _mousePitchSensitivity;
+            _pitch = Mathf.Clamp(_pitch - mouseY, _minPitch, _maxPitch);
         }
 
         private void LateUpdate()
@@ -66,7 +93,8 @@ namespace Scripts.Camera
             }
 
             Transform activeAnchor = _manualThirdPerson ? _manualThirdPersonAnchor : _firstPersonAnchor;
-            _camera.transform.SetPositionAndRotation(activeAnchor.position, activeAnchor.rotation);
+            Quaternion pitchedRotation = activeAnchor.rotation * Quaternion.AngleAxis(_pitch, Vector3.right);
+            _camera.transform.SetPositionAndRotation(activeAnchor.position, pitchedRotation);
         }
 
         /// <summary>

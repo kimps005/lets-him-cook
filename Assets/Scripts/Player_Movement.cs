@@ -11,7 +11,9 @@ namespace Scripts
     {
         [Header("이동 설정")]
         [SerializeField] private float _moveSpeed = 3.5f;
-        [SerializeField] private float _rotateSpeed = 10f;
+
+        [Header("마우스 시점 회전 설정")]
+        [SerializeField] private float _mouseYawSensitivity = 2f;
 
         [Header("점프 설정")]
         [SerializeField] private float _jumpHeight = 1.2f;
@@ -134,6 +136,7 @@ namespace Scripts
                 return;
             }
 
+            HandleMouseLook();
             bool isWalking = HandleMoveAndJump();
             float walkSin = HandleWalkCycle(isWalking);
             HandleJumpPose();
@@ -307,7 +310,17 @@ namespace Scripts
         }
 
         /// <summary>
+        /// 마우스 좌우 움직임으로 캐릭터의 좌우 시점(yaw)을 회전시킨다.
+        /// </summary>
+        private void HandleMouseLook()
+        {
+            float mouseX = Input.GetAxis("Mouse X") * _mouseYawSensitivity;
+            transform.Rotate(Vector3.up, mouseX, Space.World);
+        }
+
+        /// <summary>
         /// WASD/방향키 입력으로 이동하고 Space 키로 점프한다. 실제로 걷고 있는지 여부를 반환한다.
+        /// 이동 방향은 (마우스로 회전하는) 캐릭터의 현재 정면을 기준으로 한다.
         /// </summary>
         private bool HandleMoveAndJump()
         {
@@ -320,10 +333,8 @@ namespace Scripts
             if (isMoving)
             {
                 inputDirection.Normalize();
-                horizontalMove = inputDirection * _moveSpeed;
-
-                Quaternion targetRotation = Quaternion.LookRotation(inputDirection, Vector3.up);
-                transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, _rotateSpeed * Time.deltaTime);
+                Vector3 moveDirection = transform.right * inputDirection.x + transform.forward * inputDirection.z;
+                horizontalMove = moveDirection * _moveSpeed;
             }
 
             bool isGrounded = _controller.isGrounded;

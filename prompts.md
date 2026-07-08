@@ -24,3 +24,76 @@
   - 프리팹 원본 링크를 유지하기 위해 `PrefabUtility.InstantiatePrefab` 활용
   - 배치 작업 완료 후 `EditorSceneManager`를 통해 씬을 MarkDirty 시키고 저장 완료
 
+## 📌 2단계: 아이템 줍기(F 키 상호작용) 시스템
+
+### 사용자의 지시 프롬프트 원문
+> Assets/Assets_Used/SI_Prop_Spatula.prefab 이 프리펩 바닥에 하나 놓고 플레이어가 이 오브젝트에 다가가서 f 키를 누르면 손에 들게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 마커 컴포넌트 패턴을 적용해 "줍기 가능 아이템"(`PickupableItem`)과 "줍기 행위 주체"(`Player_ItemPickup`)의 책임을 분리(SRP)했습니다.
+- **의사결정**:
+  - 아이템 식별은 태그/레이어 대신 `PickupableItem` 마커 컴포넌트로 처리하여, 아이템별 그립 오프셋(로컬 위치/회전)을 직렬화 필드로 함께 보관할 수 있도록 설계했습니다.
+  - 매 프레임 탐색 비용을 피하기 위해 씬의 아이템 목록을 `Start()`에서 1회 캐싱하고, F 키 입력 시에만 선형 탐색 O(n)으로 최근접 아이템을 판정합니다(거리 비교는 제곱 거리 사용).
+  - 장착은 물리 연산 없이 `Transform.SetParent(Hand_Right_jnt)` 방식(뼈대 부착)을 채택했습니다. 손 뼈대의 forward 축이 캐릭터 정면과 일치함을 확인하여 회전 오프셋 없이 위치 오프셋(z=0.2)만으로 자연스러운 파지 자세를 구현했습니다.
+  - 플레이 모드에서 리플렉션으로 줍기 로직을 호출하여 부착 결과를 스크린샷으로 검증했습니다.
+
+### 🕒 2026-07-08 17:05 - 뒤집개 배치 및 F 키 줍기 기능 구현
+- **변경 목적**: 바닥에 놓인 뒤집개(SI_Prop_Spatula)에 다가가 F 키를 누르면 플레이어의 오른손에 들리도록 하는 상호작용 추가
+- **수정/추가된 파일**: [PickupableItem.cs](file:///c:/mainproject/Assets/Scripts/PickupableItem.cs) (신규), [Player_ItemPickup.cs](file:///c:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (신규), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `PickupableItem`: 줍기 가능 아이템 마커 + 손 뼈대 기준 그립 오프셋(`_heldLocalPosition`, `_heldLocalEulerAngles`) 보관
+  - `Player_ItemPickup`: F 키 입력 시 2m 범위 내 최근접 아이템을 `Hand_Right_jnt`에 SetParent로 장착, 장착 시 아이템 콜라이더 비활성화
+  - `Player.unity` 씬에 뒤집개 프리팹 인스턴스를 플레이어 전방 1.5m 바닥에 배치하고 `PickupableItem` 부착(그립 오프셋 z=0.2), Player 오브젝트에 `Player_ItemPickup` 추가
+
+## 📌 3단계: 아이템 내려놓기(F 키 토글) 기능
+
+### 사용자의 지시 프롬프트 원문
+> f 키 다시 누르면 내려놓는 것도 추가해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: `Player_ItemPickup`의 F 키 입력 처리를 상태 기반 토글로 확장 — 들고 있으면 `Drop()`, 아니면 기존 줍기 로직을 수행합니다.
+- **의사결정**:
+  - 내려놓기는 물리(Rigidbody) 없이 결정적으로 처리: 손에서 `SetParent(null)`로 분리 후 플레이어 전방 0.6m 지점에 수평(yaw만 유지) 배치합니다.
+  - 바닥 높이는 레이캐스트 대신 플레이어 루트 y(발 높이)를 기준으로 삼고, 렌더러 바운즈의 밑면(`bounds.min.y`)으로 y를 보정하여 바닥 밀착을 보장합니다(평지 전제, 단순성 우선).
+  - 줍기 시 비활성화했던 콜라이더를 내려놓을 때 다시 활성화하여 상태 대칭을 유지합니다.
+
+### 🕒 2026-07-08 17:15 - F 키 토글로 아이템 내려놓기 추가
+- **변경 목적**: 아이템을 든 상태에서 F 키를 다시 누르면 손에서 내려놓도록 상호작용 확장
+- **수정/추가된 파일**: [Player_ItemPickup.cs](file:///c:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정)
+- **세부 변경점**:
+  - `Update()`: F 키 입력 시 `_heldItem` 보유 여부로 줍기/내려놓기 분기
+  - `Drop()` 신설: 손 뼈대에서 분리 → 플레이어 전방 0.6m 발밑에 수평 배치(렌더러 바운즈로 바닥 밀착 보정) → 콜라이더 재활성화
+  - 플레이 모드 검증: 줍기 → 내려놓기 → 재줍기 사이클 정상 동작 확인
+
+## 📌 4단계: 1인칭 손 들기 연출 (프로시저럴 뷰모델)
+
+### 사용자의 지시 프롬프트 원문
+> 1인칭 일때 손에 뭔가를 들고 있을때 화면 오른쪽에 들고 있는 손이 보이게 하고 싶은데 해봐
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 별도의 뷰모델(팔 메시 복제) 대신, 프로젝트의 기존 스타일(뼈대 직접 제어)에 맞춰 실제 오른팔 뼈를 카메라 앞으로 들어 올리는 프로시저럴 방식을 채택했습니다.
+- **의사결정**:
+  - `[DefaultExecutionOrder(100)]`로 신규 스크립트의 LateUpdate가 CameraRig(순서 0)의 카메라 포즈 확정 **이후**에 실행되도록 보장 — 카메라 피치를 그대로 따라가는 뷰모델 고정 효과를 프레임 지연 없이 구현했습니다.
+  - 팔 정렬 전 바인드 포즈 기준 중립 자세로 리셋하여, 걷기 스윙이 만드는 팔 롤(비틀림) 흔들림을 제거했습니다.
+  - Player_Movement가 매 프레임 Update에서 팔 포즈를 다시 쓰므로, 상태 해제 시(내려놓기/3인칭 전환) 별도 복원 로직 없이 자동 복귀합니다 — 기존 코드 무수정.
+  - 상태 조회용 공개 프로퍼티 2개만 추가: `CameraRig.IsFirstPersonActive`, `Player_ItemPickup.IsHoldingItem`.
+  - 오프셋(전방 0.6/오른쪽 0.32/아래 0.38)은 플레이 모드에서 스크린샷으로 시각 검증하며 튜닝했습니다.
+
+### 🕒 2026-07-08 17:25 - 1인칭 들고 있는 손 표시 기능 구현
+- **변경 목적**: 1인칭 시점에서 아이템을 들고 있을 때 화면 오른쪽 아래에 들고 있는 손(팔+아이템)이 보이도록 연출 추가
+- **수정/추가된 파일**: [Player_FirstPersonHand.cs](file:///c:/mainproject/Assets/Scripts/Player_FirstPersonHand.cs) (신규), [CameraRig.cs](file:///c:/mainproject/Assets/Scripts/Camera/CameraRig.cs) (수정), [Player_ItemPickup.cs](file:///c:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `Player_FirstPersonHand`: 1인칭+보유 상태에서 오른팔을 중립 리셋 후 `FromToRotation`으로 카메라 기준 목표 지점을 향해 정렬
+  - `CameraRig`: `IsFirstPersonActive` 프로퍼티 추가 (수동 3인칭/감정표현 상태 제외)
+  - `Player_ItemPickup`: `IsHoldingItem` 프로퍼티 추가
+  - `Player.unity`: Player 오브젝트에 `Player_FirstPersonHand` 컴포넌트 추가 및 오프셋 값 반영
+  - 플레이 모드 검증: 정면/내려다봄(피치 35°)/올려다봄(피치 -30°) 모두 손이 화면 오른쪽 아래에 고정 표시, 내려놓으면 팔이 원래 자세로 복귀
+
+### 🕒 2026-07-08 17:32 - 그립 위치 보정 (손목 → 손바닥)
+- **변경 목적**: 아이템이 손목 관절(Hand_Right_jnt 피벗)에 붙어 손목으로 드는 것처럼 보이는 문제를 손바닥 중심으로 보정
+- **수정/추가된 파일**: [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정 — 씬 인스턴스의 PickupableItem 그립 오프셋만 변경, 코드 무수정)
+- **세부 변경점**:
+  - 손 뼈대의 피벗은 손목 관절에 있고 손 메시는 로컬 +x 방향(펴진 자세 기준 월드 아래쪽)으로 뻗어 있음을 확인
+  - `PickupableItem._heldLocalPosition`을 (0, 0, 0.2) → **(0.1, 0, 0.2)** 로 조정하여 손잡이가 주먹 중심을 통과하도록 보정
+  - 플레이 모드에서 3인칭(팔 내림)/1인칭(팔 올림) 양쪽 시점 스크린샷으로 파지 위치 검증
+

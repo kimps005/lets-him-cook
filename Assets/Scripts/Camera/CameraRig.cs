@@ -1,4 +1,4 @@
-using Scripts;
+﻿using Scripts;
 using UnityEngine;
 
 namespace Scripts.Camera
@@ -37,6 +37,12 @@ namespace Scripts.Camera
         private bool _wasPerformingEmotion;
         private Vector3 _emotionForwardCache;
         private float _pitch;
+
+        /// <summary>
+        /// 현재 1인칭 시점이 활성화된 상태인지 여부. (수동 3인칭도 아니고 감정표현 관찰 시점도 아닐 때)
+        /// 1인칭 전용 연출(들고 있는 손 표시 등)을 하는 외부 시스템이 구독한다.
+        /// </summary>
+        public bool IsFirstPersonActive => !_manualThirdPerson && (_playerMovement == null || !_playerMovement.IsPerformingEmotion);
 
         private void Reset()
         {

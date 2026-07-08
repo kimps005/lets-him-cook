@@ -73,6 +73,11 @@ namespace Scripts
         private bool _danceSpinUsesRightArm;
         private float _danceTimer;
 
+        /// <summary>
+        /// 현재 감정표현(춤) 동작 중인지 여부. 카메라 시점 전환(CameraRig) 등 외부 시스템이 구독한다.
+        /// </summary>
+        public bool IsPerformingEmotion => _isDancing;
+
         private void Awake()
         {
             _controller = GetComponent<CharacterController>();

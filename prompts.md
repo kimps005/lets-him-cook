@@ -251,3 +251,77 @@
   - 두 프리팹의 Slider 구성(FillRect, 핸들 없음, 0~1 범위)이 동일해 스크립트 수정 없이 씬의 인스턴스만 교체
   - 기존 `StaminaSlider` 인스턴스 제거 후 `Slider_Basic01_DemoBlue`를 동일 위치/폭(우측 하단, 280px)으로 인스턴스화하고 `Stamina_UI` 재부착
   - 플레이 모드에서 값 반영(0.1)과 경고 틴트를 재검증 — 단, 파란색 Fill 스프라이트에 빨간 틴트가 곱연산되어 경고색이 어두운 톤으로 표시됨(추후 색상 조정 여지)
+
+## 📌 11단계: 손님 시스템 기반 — 햄버거 메뉴 데이터(ScriptableObject) 구축
+
+### 사용자의 지시 프롬프트 원문
+> 내가 만들려는게 플레이어가 ai 직원한테 말로 명령을 내리면 ai 직원이 그 명령을 듣고 요리를 만드는 게임인데 이 게임에 들어가야 하는 손님들이 필요해 (중략) 테이블 고정 방식이고 메뉴는 일단 식당이 햄버거 패스트 푸드 점으로 할거긴해 지금 있는 에셋들로 너가 메뉴도 만들어줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 손님(주문)과 AI 직원(조리) 시스템이 공유할 데이터 계약으로 `MenuItemData` ScriptableObject를 정의하고, `Assets_Used`에 이미 선별된 패스트푸드 에셋만으로 메뉴 6종을 데이터 에셋으로 구축했습니다.
+- **의사결정**:
+  - 메뉴를 코드 상수가 아닌 ScriptableObject로 분리 — 신메뉴 추가/밸런싱이 코드 수정 없이 에셋 생성/편집만으로 가능(데이터 주도 설계).
+  - 레시피(재료 쌓는 순서)를 `IngredientType` enum 리스트로 메뉴 데이터에 포함 — "치즈버거 = 어떤 재료를 어떤 순서로 쌓는가"가 AI 직원 조리 로직의 작업 지시서가 되도록 설계했습니다. 재료 8종은 `Assets_Used`의 재료 프리팹(번 위/아래, 패티, 치즈, 양상추, 토마토, 양파, 피클)과 1:1 대응합니다.
+  - 감자튀김/콜라는 재료 리스트를 비워두어 "조립형(버거)"과 "기계형(튀김기/음료기계)" 조리를 데이터 형태로 구분했습니다.
+  - 완성품 모델은 Kenney 푸드킷 버거 4종(fbx)과 SimpleShopInteriors 프리팹(감자튀김/음료)을 GUID 참조로 연결했습니다.
+  - 팀 룰(1-1, 1-3)에 따라 스크립트는 `Assets/_Project/Scripts/Data`(네임스페이스 `Data`), 데이터 에셋은 `Assets/_Project/ScriptableObjects/Menu`에 배치했습니다.
+
+### 🕒 2026-07-09 14:52 - MenuItemData 스크립트 및 메뉴 에셋 6종 생성
+- **변경 목적**: 햄버거 패스트푸드점 손님 주문/AI 직원 조리 시스템의 공통 기반이 될 메뉴 데이터 구축
+- **수정/추가된 파일**: [MenuItemData.cs](file:///c:/mainproject/Assets/_Project/Scripts/Data/MenuItemData.cs) (신규), [Menu_Burger.asset](file:///c:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_Burger.asset) (신규), [Menu_CheeseBurger.asset](file:///c:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_CheeseBurger.asset) (신규), [Menu_DoubleBurger.asset](file:///c:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_DoubleBurger.asset) (신규), [Menu_DoubleCheeseBurger.asset](file:///c:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_DoubleCheeseBurger.asset) (신규), [Menu_Fries.asset](file:///c:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_Fries.asset) (신규), [Menu_Cola.asset](file:///c:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_Cola.asset) (신규)
+- **세부 변경점**:
+  - `MenuItemData`: 메뉴 ID/한글 표시명/가격/조리 시간/완성품 프리팹/재료 리스트 필드를 가진 ScriptableObject 및 `IngredientType` enum(8종) 정의, `CreateAssetMenu`로 에디터 생성 메뉴 등록
+  - 메뉴 에셋 6종 생성: 햄버거(5/8초), 치즈버거(6/10초), 더블버거(8/13초), 더블치즈버거(9/15초), 감자튀김(3/6초), 콜라(2/2초) — 각각 완성품 모델(Kenney 버거 fbx 4종, SI_Food_Fries, SI_Food_Drink) 연결
+  - 버거 4종에 아래→위 순서의 재료 레시피 기록, 감자튀김/콜라는 레시피 없음(기계 조리)
+  - Unity 컴파일 및 콘솔 에러 0건 확인
+
+## 📌 12단계: 손님 FSM 시스템 (주문 큐 · 좌석 · 스포너)
+
+### 사용자의 지시 프롬프트 원문
+> 가자 (— 11단계에서 제안한 손님 시스템 다음 단계 진행 승인: 주문서 클래스, 손님 FSM, 테이블/좌석 배치와 손님 스포너)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 손님을 AI 모델 없이 FSM(유한 상태 기계)으로 구현 — 입장 → 착석 → 주문 → 대기 → 식사 → 퇴장의 상태 전이를 `Customer` 컴포넌트의 상태별 Update 분기로 처리하고, 주문은 `OrderManager` 싱글턴의 FIFO 큐로 손님(생산자)과 향후 AI 직원(소비자)을 분리(생산자-소비자 패턴)했습니다.
+- **의사결정**:
+  - `Order`는 MonoBehaviour가 아닌 순수 C# 클래스로 설계 — 씬 오브젝트가 아닌 시스템 간에 전달되는 데이터이기 때문. 상태(Pending→Cooking→Completed/Cancelled) 전이 메서드에 완료↔취소 경합 방어 로직 포함(취소된 주문은 완료 불가, 완료된 주문은 취소 불가).
+  - 손님 외형은 SimplePeople 아트 프리팹을 그대로 쓰되 `Customer` 컴포넌트를 스폰 시 런타임 부착 — 외부 에셋 원본 무수정 원칙(팀 룰 4-2) 준수, 전용 프리팹 변형 생성 생략.
+  - 이동은 NavMesh 대신 직선 웨이포인트 방식(`MoveTowards` + `RotateTowards`) — 장애물 없는 평지 매장 전제, 단순성 우선. 도착 판정은 제곱 거리 비교로 sqrt 회피.
+  - 음식 수령은 이벤트 대신 주문 상태 폴링(`CurrentOrder.State == Completed`) — 손님 수가 적어 O(1)×n 폴링 비용이 무시 가능하고 AI 직원 시스템과의 결합도를 낮춤.
+  - 좌석 반납은 퇴장 시작 시점(BeginLeaving)에 수행해 손님이 출구로 걸어가는 동안 다음 손님이 배정될 수 있도록 회전율 확보.
+  - 오브젝트 풀링은 의도적으로 보류 — 손님 스폰 주기(15초)가 낮아 Instantiate/Destroy 비용이 미미(팀 룰 3-3의 대상인 고빈도 생성/파괴에 해당하지 않음). 추후 필요 시 도입.
+  - 플레이 모드 검증으로 3가지 경로 모두 확인: ① 스폰→착석→주문 접수, ② 주문 완료→식사→퇴장→오브젝트 파괴+좌석 반납, ③ 인내심 소진→주문 취소→화내며 퇴장.
+
+### 🕒 2026-07-09 15:03 - 손님 FSM·주문 큐·좌석·스포너 구현 및 씬 배치
+- **변경 목적**: 햄버거 가게에 주기적으로 입장해 주문하고 식사 후 퇴장하는 손님 시스템의 MVP 구축
+- **수정/추가된 파일**: [Order.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/Order.cs) (신규), [OrderManager.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (신규), [Seat.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/Seat.cs) (신규), [Customer.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (신규), [CustomerSpawner.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (신규), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `Order`/`OrderState`: 주문 1건의 런타임 데이터와 상태 전이(접수→조리→완료/취소) 캡슐화
+  - `OrderManager`: 싱글턴 주문 큐 — 손님이 `CreateOrder`로 접수, AI 직원이 `TakeNextOrder`로 수령(취소 주문 자동 건너뜀)
+  - `Seat`: 좌석 점유(Reserve/Release) 상태 관리, transform이 착석 위치/방향 정의
+  - `Customer`: 5상태 FSM(MovingToSeat/Ordering/WaitingForFood/Eating/Leaving), 인내심 60초 기본값, 랜덤 메뉴 선택
+  - `CustomerSpawner`: 15초 간격 스폰, 빈 좌석 탐색·배정, 만석 시 스킵, 퇴장 손님 정리
+  - `Player.unity`: `Restaurant` 루트에 테이블 2개(SI_Prop_Table_02)·좌석 4개·스폰/출구 지점·`RestaurantSystems`(OrderManager+CustomerSpawner, 프리팹 5종/메뉴 6종/좌석 연결) 배치
+
+## 📌 13단계: 손님 디테일 — 의자 배치, 걷기 애니메이션, 착석 자세
+
+### 사용자의 지시 프롬프트 원문
+> ai 직원은 다른 팀원이 만들고 있어 3번부터 가자 (— 12단계에서 제안한 "걷기 애니메이션, 착석 자세, 의자 배치" 승인)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: SimplePeople의 애니메이터 컨트롤러(SimpleCharacter_5.0)는 상태만 있고 모션 클립이 거의 전부 비어 있음을 확인 — 클립 재생 대신 기존 Player_Movement와 동일한 프로시저럴 방식(바인드 포즈 중립 + transform.right 축 AngleAxis)으로 `CustomerAnimator`를 신설했습니다. 표시(애니메이션)와 행동(FSM)을 분리(SRP)해 Customer는 무수정, 스포너에 부착 1줄만 추가했습니다.
+- **의사결정**:
+  - 에셋 실측 기반 수치 결정: 의자 앉는면 1.055m(레이캐스트 측정), 테이블 상판 1.757m, 캐릭터 서있는 힙 높이 1.045m — 착석 시 루트 하강량을 "앉는면 높이 − 서있는 힙 높이"로 일반화.
+  - 회전 부호를 눈대중이 아닌 수치 검증으로 확정: 허벅지 −90°(transform.right 축)가 무릎을 전방으로, 왼팔 +75°/오른팔 −75°(transform.forward 축)가 T포즈 팔을 몸 옆으로 내림.
+  - **디버깅 1 (원인: Animator 간섭)**: 착석 손님의 힙이 y=−0.18로 땅속에 가라앉는 문제 → 프리팹의 Animator(빈 컨트롤러)가 힙 본을 바닥 앉기 자세로 끌어내리는 것이 원인. 손님 포즈는 전부 CustomerAnimator가 소유하므로 Awake에서 Animator를 비활성화해 해결.
+  - **디버깅 2 (원인: T포즈 바인드)**: 플레이어는 씬 인스턴스라 팔이 내려간 포즈로 바인드가 캡처되지만 손님은 프리팹 원본(T포즈)에서 생성됨 → 팔 전용 회전 헬퍼(RotateArmFromBind)에 팔 내림 각도(_armDownAngle)를 명시적으로 합성해 해결.
+  - 착석↔퇴장 전이 시 루트 y를 저장/복원(HandleRootHeight)해 이동 로직(수평 이동만 담당)과 높이 제어의 소유권 충돌을 방지.
+  - 의자(SI_Prop_Chair_01, 깊이 1.1m)가 테이블(폭 1.83m)과 겹치지 않도록 좌석을 테이블 중심 ±1.1m → ±1.6m로 이동.
+  - 검증: 플레이 모드 일시정지 상태에서 착석 4명(힙 1.06/목 1.97 직립, 팔 내림, 다리 전방 굽힘)과 보행 자세(직립, 다리 교차)를 스크린샷 + 뼈 좌표 수치로 이중 확인. 플레이 중 임시 캡처 카메라에서만 보이는 순간적 형상 왜곡은 프레임 중간 렌더링 아티팩트로 판정(실제 게임 카메라는 무관).
+
+### 🕒 2026-07-09 15:30 - 의자 4개 배치, 손님 걷기 스윙·착석 자세 프로시저럴 애니메이션 구현
+- **변경 목적**: 손님이 미끄러지듯 이동하고 허공에 서서 대기하던 MVP 상태를 시각적으로 완성 — 걷기 동작, 의자에 앉는 자세, 의자 소품 추가
+- **수정/추가된 파일**: [CustomerAnimator.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerAnimator.cs) (신규), [CustomerSpawner.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `CustomerAnimator`: Customer 상태 기반 LateUpdate 포즈 적용 — 이동 중 다리/팔 반대 위상 스윙, 착석 중 허벅지 −90°/정강이 +90°/팔 전방 −15°, T포즈 팔 내림 ±75°, 착석 진입/이탈 시 루트 높이 저장·복원, 프리팹 Animator 비활성화
+  - `CustomerSpawner`: 스폰 시 CustomerAnimator 부착 1줄 추가
+  - `Player.unity`: 좌석 4개를 테이블 중심 ±1.6m로 이동, 좌석 위치에 SI_Prop_Chair_01 의자 4개를 테이블 방향으로 배치(Restaurant/Chairs 그룹)

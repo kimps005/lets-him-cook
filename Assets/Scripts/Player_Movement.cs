@@ -19,6 +19,16 @@ namespace Scripts
         [SerializeField] private float _jumpHeight = 1.2f;
         [SerializeField] private float _gravity = -20f;
 
+        [Header("대쉬 설정")]
+        [SerializeField] private KeyCode _dashKey = KeyCode.LeftShift;
+        [SerializeField] private float _dashSpeedMultiplier = 1.8f;
+
+        [Header("스테미너 설정")]
+        [SerializeField] private float _maxStamina = 100f;
+        [SerializeField] private float _dashStaminaCostPerSecond = 20f;
+        [SerializeField] private float _jumpStaminaCost = 15f;
+        [SerializeField] private float _staminaRegenPerSecond = 12f;
+
         [Header("Idle 숨쉬기 설정")]
         [SerializeField] private Transform _chestBone;
         [SerializeField] private float _breathSpeed = 1.2f;
@@ -70,6 +80,9 @@ namespace Scripts
         private float _walkCycle;
         private float _jumpPoseWeight;
 
+        private float _currentStamina;
+        private bool _isDashing;
+
         private bool _isDancing;
         private bool _isInSpinPhase;
         private bool _danceSpinUsesRightArm;
@@ -80,9 +93,16 @@ namespace Scripts
         /// </summary>
         public bool IsPerformingEmotion => _isDancing;
 
+        /// <summary>현재 스테미너 비율(0~1). 스테미너 UI가 구독한다.</summary>
+        public float StaminaNormalized => _currentStamina / _maxStamina;
+
+        /// <summary>점프에 필요한 스테미너가 남아 있는지 여부. 스테미너 UI의 경고 표시가 구독한다.</summary>
+        public bool HasStaminaForJump => _currentStamina >= _jumpStaminaCost;
+
         private void Awake()
         {
             _controller = GetComponent<CharacterController>();
+            _currentStamina = _maxStamina;
 
             if (_chestBone == null)
             {
@@ -132,12 +152,16 @@ namespace Scripts
 
             if (_isDancing)
             {
+                // 춤추는 동안에는 대쉬 상태를 해제하고 스테미너만 회복시킨다.
+                _isDashing = false;
+                HandleStamina();
                 HandleDance();
                 return;
             }
 
             HandleMouseLook();
             bool isWalking = HandleMoveAndJump();
+            HandleStamina();
             float walkSin = HandleWalkCycle(isWalking);
             HandleJumpPose();
             HandleLegSwing(walkSin);
@@ -329,12 +353,16 @@ namespace Scripts
             Vector3 inputDirection = new Vector3(inputX, 0f, inputZ);
             bool isMoving = inputDirection.sqrMagnitude > 0.01f;
 
+            // 대쉬는 "이동 중 + 대쉬 키 유지 + 스테미너 잔량"이 모두 충족될 때만 발동한다.
+            _isDashing = isMoving && Input.GetKey(_dashKey) && _currentStamina > 0f;
+
             Vector3 horizontalMove = Vector3.zero;
             if (isMoving)
             {
                 inputDirection.Normalize();
                 Vector3 moveDirection = transform.right * inputDirection.x + transform.forward * inputDirection.z;
-                horizontalMove = moveDirection * _moveSpeed;
+                float currentSpeed = _isDashing ? _moveSpeed * _dashSpeedMultiplier : _moveSpeed;
+                horizontalMove = moveDirection * currentSpeed;
             }
 
             bool isGrounded = _controller.isGrounded;
@@ -345,8 +373,10 @@ namespace Scripts
                     _verticalVelocity.y = -2f;
                 }
 
-                if (Input.GetButtonDown("Jump"))
+                // 점프는 필요한 스테미너가 남아 있을 때만 가능하며, 발동 즉시 소모한다.
+                if (Input.GetButtonDown("Jump") && _currentStamina >= _jumpStaminaCost)
                 {
+                    _currentStamina -= _jumpStaminaCost;
                     _verticalVelocity.y = Mathf.Sqrt(_jumpHeight * -2f * _gravity);
                 }
             }
@@ -370,8 +400,27 @@ namespace Scripts
                 return 0f;
             }
 
-            _walkCycle += Time.deltaTime * _legSwingFrequency;
+            // 대쉬 중에는 이동 속도에 맞춰 다리/팔 스윙 주기도 빨라지도록 배수를 적용한다.
+            float cycleSpeedMultiplier = _isDashing ? _dashSpeedMultiplier : 1f;
+            _walkCycle += Time.deltaTime * _legSwingFrequency * cycleSpeedMultiplier;
             return Mathf.Sin(_walkCycle);
+        }
+
+        /// <summary>
+        /// 대쉬 중에는 스테미너를 초당 비용만큼 소모하고, 그 외에는 초당 회복량만큼 회복시킨다.
+        /// </summary>
+        private void HandleStamina()
+        {
+            if (_isDashing)
+            {
+                _currentStamina -= _dashStaminaCostPerSecond * Time.deltaTime;
+            }
+            else
+            {
+                _currentStamina += _staminaRegenPerSecond * Time.deltaTime;
+            }
+
+            _currentStamina = Mathf.Clamp(_currentStamina, 0f, _maxStamina);
         }
 
         /// <summary>

@@ -196,3 +196,27 @@
   - `ItemIconGenerator`: 복제본 스튜디오 촬영(투명 배경 직교 쿼터뷰, 128x128), 코너 투영 기반 정밀 프레이밍, 아이템별 캐싱, 임시 자원(카메라/RT/복제본) 즉시 정리
   - `InventoryHUD.uxml/uss`: 아이템 이름 Label을 76x76 아이콘 VisualElement(scale-to-fit 배경 이미지)로 교체
   - `Inventory_UI`: 라벨 텍스트 갱신 로직을 backgroundImage 갱신으로 교체
+
+## 📌 9단계: 대쉬(좌Shift)와 스테미너 시스템 + 스테미너 UI
+
+### 사용자의 지시 프롬프트 원문
+> 왼쪽 shift 키를 누르면 대쉬를 하게 해줘 그리고 스테미너를 만들어서 대쉬랑 점프를 했을때 스테미너를 사용하게 하자 스테미너 ui도 만들고 화면 오른쪽 아래에 뜨게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 스테미너를 별도 매니저 클래스로 분리하지 않고 이동/점프의 소유자인 `Player_Movement`에 내장하되, UI에는 읽기 전용 프로퍼티(`StaminaNormalized`, `HasStaminaForJump`)만 노출해 캡슐화를 유지했습니다.
+- **의사결정**:
+  - 대쉬는 "이동 입력 + 좌Shift 유지 + 스테미너 잔량 > 0"의 AND 조건으로 발동하는 이동속도 배수(1.8배) 방식 — 별도 상태 머신 없이 매 프레임 재평가되어 스테미너 소진 시 자연스럽게 걷기로 복귀합니다.
+  - 소모/회복 모델: 대쉬 중 초당 20 소모, 점프 시 즉시 15 소모(잔량 미달 시 점프 불가), 그 외 초당 12 회복. 회복은 춤추는 동안에도 진행됩니다.
+  - 대쉬 중 다리/팔 스윙 주기에도 같은 배수를 적용해 발걸음과 이동 속도의 시각적 싱크를 유지했습니다.
+  - 스테미너 바는 기존 InventoryHUD.uxml에 요소를 추가(UIDocument 1개 공유)하고, 갱신 스크립트는 SRP에 따라 `Stamina_UI`로 분리해 같은 InventoryUI 오브젝트에 부착했습니다.
+  - 바 채움은 `style.width = Length.Percent()`로 처리하고, 점프 비용(15) 미달 시 USS 클래스 토글로 빨간색 경고를 표시합니다.
+  - 플레이 모드에서 스테미너를 10으로 강제 설정해 점프 차단(`HasStaminaForJump=false`)과 빨간 바 표시를, 100 복원으로 초록 바를 각각 스크린샷 검증했습니다.
+
+### 🕒 2026-07-09 13:22 - 좌Shift 대쉬, 스테미너 소모/회복, 우측 하단 스테미너 바 추가
+- **변경 목적**: 이동에 강약(대쉬)을 부여하고 남용을 제한하는 스테미너 자원 시스템과 상태 시각화 UI 도입
+- **수정/추가된 파일**: [Player_Movement.cs](file:///c:/mainproject/Assets/Scripts/Player_Movement.cs) (수정), [Stamina_UI.cs](file:///c:/mainproject/Assets/Scripts/UI/Stamina_UI.cs) (신규), [InventoryHUD.uxml](file:///c:/mainproject/Assets/UI/InventoryHUD.uxml) (수정), [InventoryHUD.uss](file:///c:/mainproject/Assets/UI/InventoryHUD.uss) (수정), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `Player_Movement`: 대쉬/스테미너 직렬화 설정 필드 추가, 대쉬 조건 판정 및 이동속도 배수 적용, 점프 스테미너 게이트, `HandleStamina()` 소모/회복 처리, 걷기 사이클 배속, UI용 공개 프로퍼티 2종
+  - `InventoryHUD.uxml/uss`: 우측 하단 stamina-root(라벨 + 배경 바 + 채움 바) 및 경고 스타일(stamina-bar-fill--low) 추가
+  - `Stamina_UI`: 채움 바 너비를 스테미너 비율로 갱신, 점프 불가 시 빨간색 경고 클래스 토글
+  - `Player.unity`: InventoryUI 오브젝트에 `Stamina_UI` 컴포넌트 부착

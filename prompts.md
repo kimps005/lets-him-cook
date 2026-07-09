@@ -140,3 +140,59 @@
 - **세부 변경점**:
   - `_dropKey`(기본 Q) 직렬화 필드 추가 및 Update 입력 분기 확장
   - `DropHeldItem()`: 들고 있는 슬롯을 비우고 아이템을 손에서 분리, 플레이어 전방 0.6m 바닥에 밀착 배치, 콜라이더 재활성화
+
+## 📌 7단계: 인벤토리 HUD (화면 하단 슬롯 1~5)
+
+### 사용자의 지시 프롬프트 원문
+> 인벤토리 ui 만들어줘 화면 아래에 1번부터 5번칸으로 만들어줘 거기에 주운 아이템 뭔지 뜨게 해주고
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: UI Toolkit(UXML+USS+UIDocument) 기반 HUD를 채택하고, 표시 로직(`Inventory_UI`)과 인벤토리 데이터(`Player_ItemPickup`)를 분리(SRP)했습니다.
+- **의사결정**:
+  - `Player_ItemPickup`에 읽기 전용 조회 API(`HeldSlotIndex`, `GetItemInSlot(int)`, 공개 상수 `INVENTORY_SIZE`)만 추가하여 UI가 내부 배열에 직접 접근하지 못하도록 캡슐화를 유지했습니다.
+  - 갱신 방식은 이벤트 대신 매 프레임 폴링을 채택 — 슬롯 5개의 라벨/클래스 갱신은 O(5)로 비용이 무시 가능하고, 픽업 스크립트에 이벤트를 추가하는 것보다 결합도가 낮습니다.
+  - 슬롯 요소는 이름 규칙(slot-N, slot-N-item)으로 `OnEnable`에서 1회 캐싱하여 매 프레임 UQuery 탐색을 피했습니다.
+  - 손에 든 슬롯 강조는 USS 클래스(slot--held) 토글로 처리했습니다(스타일과 로직 분리).
+  - 아이템 표시 이름은 에셋 접두사(SI_Prop_/SI_Food_)를 제거하고 언더바를 공백으로 치환해 가독성을 확보했습니다.
+  - PanelSettings는 ScaleWithScreenSize(1920x1080 기준)로 설정해 해상도 대응을 자동화했습니다.
+  - 플레이 모드에서 아이템 2개를 줍고 게임 뷰 스크린샷으로 슬롯 표기와 강조 표시를 시각 검증했습니다.
+
+### 🕒 2026-07-09 12:57 - 화면 하단 인벤토리 HUD(슬롯 1~5) 추가
+- **변경 목적**: 인벤토리에 주운 아이템이 어떤 슬롯에 있는지, 현재 무엇을 들고 있는지 화면에서 확인 가능하도록 HUD 도입
+- **수정/추가된 파일**: [Inventory_UI.cs](file:///c:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (신규), [InventoryHUD.uxml](file:///c:/mainproject/Assets/UI/InventoryHUD.uxml) (신규), [InventoryHUD.uss](file:///c:/mainproject/Assets/UI/InventoryHUD.uss) (신규), [InventoryPanelSettings.asset](file:///c:/mainproject/Assets/UI/InventoryPanelSettings.asset) (신규), [Player_ItemPickup.cs](file:///c:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `InventoryHUD.uxml/uss`: 하단 중앙 정렬 슬롯 5개(번호 라벨 + 아이템 이름 라벨), 반투명 박스 + 손에 든 슬롯 노란 테두리 강조 스타일
+  - `Inventory_UI`: 슬롯 요소 캐싱 후 매 프레임 인벤토리 상태를 라벨/강조 클래스에 반영
+  - `Player_ItemPickup`: `HeldSlotIndex`, `GetItemInSlot()` 공개 조회 API 추가, `INVENTORY_SIZE` public 전환
+  - `Player.unity`: `InventoryUI` 게임 오브젝트 생성, UIDocument(UXML+PanelSettings) 및 `Inventory_UI` 부착
+
+### 🕒 2026-07-09 13:03 - 인벤토리 HUD 슬롯 크기 확대
+- **변경 목적**: 슬롯이 작아 아이템 이름 확인이 어렵다는 피드백에 따라 가독성 개선
+- **수정/추가된 파일**: [InventoryHUD.uss](file:///c:/mainproject/Assets/UI/InventoryHUD.uss) (수정)
+- **세부 변경점**:
+  - 슬롯 박스 96×72 → 150×112, 테두리 2px→3px, 모서리 반경 8px→12px, 슬롯 간격 및 하단 여백 소폭 확대
+  - 슬롯 번호 폰트 14px→20px, 아이템 이름 폰트 11px→16px, 이름 줄바꿈 대비 좌우 패딩 6px 추가
+
+## 📌 8단계: 인벤토리 아이템 썸네일 이미지 표시
+
+### 사용자의 지시 프롬프트 원문
+> 인벤토리에 있는 템이 뭔지 알려주는걸 글이 아니라 아이템 이미지로 뜨게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 아이템별 아이콘 스프라이트를 수작업으로 만드는 대신, 줍는 순간 임시 카메라로 아이템의 3D 모습을 촬영(RenderTexture→Texture2D)하는 런타임 썸네일 생성기(`ItemIconGenerator`)를 도입했습니다.
+- **의사결정**:
+  - 촬영 대상은 원본이 아닌 복제본(Instantiate)을 화면 밖(y=-1000) 스튜디오 위치에 생성해 사용 — 원본이 손에 들려 있거나 비활성(수납) 상태여도 안전하게 촬영 가능합니다.
+  - 프로젝트가 Built-in 렌더 파이프라인임을 확인하고 `Camera.Render()` 수동 호출 방식을 채택했습니다(URP였다면 다른 방식 필요).
+  - 아이콘은 Dictionary 캐시로 아이템당 1회만 생성 — UI의 매 프레임 폴링은 캐시 조회 O(1)로 유지됩니다.
+  - **디버깅 1**: 같은 프레임에 여러 아이템을 연속 촬영하면 `Object.Destroy`가 프레임 끝까지 지연되어 이전 복제본이 함께 찍히는 문제 발견 → 파괴 전 `SetActive(false)`로 즉시 숨겨 해결했습니다.
+  - **디버깅 2**: 외접 구(bounding sphere) 기준 프레이밍은 납작한 아이템이 작게 찍힘 → 바운즈 8개 코너를 카메라 공간에 투영해 실제 보이는 크기에 맞추는 정밀 직교 프레이밍으로 개선했습니다.
+  - `Scripts.UI` 네임스페이스 안에서 `Camera`가 프로젝트의 `Scripts.Camera` 네임스페이스로 해석되는 충돌은 `UnityEngine.Camera` 완전 수식으로 해결했습니다(기존 Player_FirstPersonHand와 동일한 관례).
+  - 플레이 모드에서 토스트/뒤집개/곰인형 3종을 줍고 스크린샷으로 각 슬롯에 서로 다른 썸네일이 뜨는 것을 시각 검증했습니다.
+
+### 🕒 2026-07-09 13:10 - 인벤토리 슬롯에 아이템 썸네일 이미지 표시
+- **변경 목적**: 슬롯의 텍스트(아이템 이름)를 실제 아이템의 3D 촬영 이미지로 교체해 직관성 향상
+- **수정/추가된 파일**: [ItemIconGenerator.cs](file:///c:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (신규), [Inventory_UI.cs](file:///c:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정), [InventoryHUD.uxml](file:///c:/mainproject/Assets/UI/InventoryHUD.uxml) (수정), [InventoryHUD.uss](file:///c:/mainproject/Assets/UI/InventoryHUD.uss) (수정)
+- **세부 변경점**:
+  - `ItemIconGenerator`: 복제본 스튜디오 촬영(투명 배경 직교 쿼터뷰, 128x128), 코너 투영 기반 정밀 프레이밍, 아이템별 캐싱, 임시 자원(카메라/RT/복제본) 즉시 정리
+  - `InventoryHUD.uxml/uss`: 아이템 이름 Label을 76x76 아이콘 VisualElement(scale-to-fit 배경 이미지)로 교체
+  - `Inventory_UI`: 라벨 텍스트 갱신 로직을 backgroundImage 갱신으로 교체

@@ -20,7 +20,7 @@ namespace Scripts
         [SerializeField] private Transform _handBone;
 
         /// <summary>인벤토리 슬롯 수. 슬롯 선택 키(1~5)와 개수가 일치해야 한다.</summary>
-        private const int INVENTORY_SIZE = 5;
+        public const int INVENTORY_SIZE = 5;
 
         /// <summary>슬롯 인덱스(0~4)와 1:1 대응하는 선택 키.</summary>
         private static readonly KeyCode[] SLOT_KEYS =
@@ -34,6 +34,22 @@ namespace Scripts
 
         /// <summary>현재 아이템을 손에 들고 있는지 여부. 1인칭 손 연출 등 외부 시스템이 구독한다.</summary>
         public bool IsHoldingItem => _heldSlotIndex >= 0;
+
+        /// <summary>현재 손에 들고 있는 슬롯 인덱스(0~4). 아무것도 들지 않았으면 -1. 인벤토리 UI가 구독한다.</summary>
+        public int HeldSlotIndex => _heldSlotIndex;
+
+        /// <summary>
+        /// 지정한 슬롯에 수납된 아이템을 반환한다. 빈 슬롯이거나 범위를 벗어나면 null.
+        /// </summary>
+        public PickupableItem GetItemInSlot(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= INVENTORY_SIZE)
+            {
+                return null;
+            }
+
+            return _inventory[slotIndex];
+        }
 
         private void Awake()
         {

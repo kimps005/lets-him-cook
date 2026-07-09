@@ -1,0 +1,25 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <ui:Style src="InventoryHUD.uss" />
+    <ui:VisualElement name="inventory-root" class="inventory-root" picking-mode="Ignore">
+        <ui:VisualElement name="slot-0" class="slot">
+            <ui:Label name="slot-0-number" text="1" class="slot-number" />
+            <ui:VisualElement name="slot-0-icon" class="slot-icon" />
+        </ui:VisualElement>
+        <ui:VisualElement name="slot-1" class="slot">
+            <ui:Label name="slot-1-number" text="2" class="slot-number" />
+            <ui:VisualElement name="slot-1-icon" class="slot-icon" />
+        </ui:VisualElement>
+        <ui:VisualElement name="slot-2" class="slot">
+            <ui:Label name="slot-2-number" text="3" class="slot-number" />
+            <ui:VisualElement name="slot-2-icon" class="slot-icon" />
+        </ui:VisualElement>
+        <ui:VisualElement name="slot-3" class="slot">
+            <ui:Label name="slot-3-number" text="4" class="slot-number" />
+            <ui:VisualElement name="slot-3-icon" class="slot-icon" />
+        </ui:VisualElement>
+        <ui:VisualElement name="slot-4" class="slot">
+            <ui:Label name="slot-4-number" text="5" class="slot-number" />
+            <ui:VisualElement name="slot-4-icon" class="slot-icon" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

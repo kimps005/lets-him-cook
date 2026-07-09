@@ -1,4 +1,4 @@
-﻿using Scripts;
+using Scripts;
 using UnityEngine;
 
 namespace Scripts.Camera
@@ -53,6 +53,7 @@ namespace Scripts.Camera
         {
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
+            _mousePitchSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
         }
 
         private void Update()

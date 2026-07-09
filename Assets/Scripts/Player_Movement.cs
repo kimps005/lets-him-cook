@@ -103,6 +103,7 @@ namespace Scripts
         {
             _controller = GetComponent<CharacterController>();
             _currentStamina = _maxStamina;
+            _mouseYawSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
 
             if (_chestBone == null)
             {

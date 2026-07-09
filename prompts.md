@@ -220,3 +220,34 @@
   - `InventoryHUD.uxml/uss`: 우측 하단 stamina-root(라벨 + 배경 바 + 채움 바) 및 경고 스타일(stamina-bar-fill--low) 추가
   - `Stamina_UI`: 채움 바 너비를 스테미너 비율로 갱신, 점프 불가 시 빨간색 경고 클래스 토글
   - `Player.unity`: InventoryUI 오브젝트에 `Stamina_UI` 컴포넌트 부착
+
+## 📌 10단계: 스테미너 UI를 GUI Pro 슬라이더 프리팹으로 교체
+
+### 사용자의 지시 프롬프트 원문
+> 스테미나 ui를 Assets/Assets_Zip/Layer Lab/GUI Pro-CasualGame/Prefabs/Prefabs_Component_Sliders/Slider_Icon05_Yellow.prefab 이걸로 변경해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 대상 프리팹이 uGUI(Slider) 기반이므로, UI Toolkit 자작 바를 제거하고 uGUI Canvas + 프리팹 인스턴스 방식으로 전환했습니다. `Stamina_UI`는 UIDocument 대신 `Slider`를 참조하도록 재작성했습니다.
+- **의사결정**:
+  - 프리팹은 `PrefabUtility.InstantiatePrefab`으로 인스턴스화해 프리팹 링크(원본 수정 시 자동 반영)를 유지했습니다 — 외부 에셋 원본은 수정하지 않는 팀 규칙 준수.
+  - 씬에 Canvas가 없어 전용 `StaminaCanvas`(Screen Space Overlay, ScaleWithScreenSize 1920x1080)를 신설 — 기존 InventoryHUD의 PanelSettings와 동일한 해상도 대응 정책입니다.
+  - 표시 전용 UI이므로 `slider.interactable = false`로 입력을 차단하고, EventSystem은 추가하지 않았습니다.
+  - 점프 불가 경고는 USS 클래스 토글을 대체해 Fill 이미지 색상 틴트(원본 색 캐싱 후 빨간색 전환)로 구현했습니다.
+  - 프리팹 원본 폭(924px)이 과도해 기존 바와 동일한 280px로 축소했습니다.
+  - 검증 중 슬라이더가 갱신되지 않는 현상은 코드 결함이 아니라 에디터 포커스 상실로 플레이어 루프가 정지(frameCount 고정)한 것이 원인 — `Application.runInBackground` 임시 활성화 후 값 반영(0.1)과 빨간색 틴트를 스크린샷으로 검증했습니다.
+
+### 🕒 2026-07-09 14:00 - 스테미너 바를 Slider_Icon05_Yellow 프리팹으로 교체
+- **변경 목적**: 자작 UI Toolkit 스테미너 바를 GUI Pro-CasualGame 에셋의 노란색 슬라이더 프리팹으로 교체해 아트 품질 통일
+- **수정/추가된 파일**: [Stamina_UI.cs](file:///c:/mainproject/Assets/Scripts/UI/Stamina_UI.cs) (수정), [InventoryHUD.uxml](file:///c:/mainproject/Assets/UI/InventoryHUD.uxml) (수정), [InventoryHUD.uss](file:///c:/mainproject/Assets/UI/InventoryHUD.uss) (수정), [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `Stamina_UI`: UIDocument/VisualElement 참조 제거, `RequireComponent(Slider)` 기반으로 재작성 — `slider.value` 갱신 + Fill 이미지 색상 틴트 경고
+  - `InventoryHUD.uxml/uss`: stamina-root 요소와 stamina 관련 스타일 5종 제거 (인벤토리 슬롯은 유지)
+  - `Player.unity`: `StaminaCanvas`(Canvas/CanvasScaler/GraphicRaycaster) 신설, 프리팹 인스턴스 `StaminaSlider`를 우측 하단 앵커(-28, 28)에 280px 폭으로 배치, `Stamina_UI` 부착, InventoryUI의 구버전 `Stamina_UI` 컴포넌트 제거
+
+### 🕒 2026-07-09 14:09 - 스테미너 슬라이더 프리팹을 Slider_Basic01_DemoBlue로 재교체
+- **변경 목적**: 사용자 재지정에 따라 노란색 슬라이더를 파란색 기본형 슬라이더로 교체
+- **수정/추가된 파일**: [Player.unity](file:///c:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - 두 프리팹의 Slider 구성(FillRect, 핸들 없음, 0~1 범위)이 동일해 스크립트 수정 없이 씬의 인스턴스만 교체
+  - 기존 `StaminaSlider` 인스턴스 제거 후 `Slider_Basic01_DemoBlue`를 동일 위치/폭(우측 하단, 280px)으로 인스턴스화하고 `Stamina_UI` 재부착
+  - 플레이 모드에서 값 반영(0.1)과 경고 틴트를 재검증 — 단, 파란색 Fill 스프라이트에 빨간 틴트가 곱연산되어 경고색이 어두운 톤으로 표시됨(추후 색상 조정 여지)

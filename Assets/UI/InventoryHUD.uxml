@@ -22,10 +22,4 @@
             <ui:VisualElement name="slot-4-icon" class="slot-icon" />
         </ui:VisualElement>
     </ui:VisualElement>
-    <ui:VisualElement name="stamina-root" class="stamina-root" picking-mode="Ignore">
-        <ui:Label name="stamina-label" text="STAMINA" class="stamina-label" />
-        <ui:VisualElement name="stamina-bar-background" class="stamina-bar-background">
-            <ui:VisualElement name="stamina-bar-fill" class="stamina-bar-fill" />
-        </ui:VisualElement>
-    </ui:VisualElement>
 </ui:UXML>

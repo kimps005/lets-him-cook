@@ -28,6 +28,13 @@ namespace Scripts.Camera
         [Header("수동 시점 전환")]
         [SerializeField] private KeyCode _toggleKey = KeyCode.B;
 
+        [Header("3인칭 오비탈 피치 설정")]
+        [Tooltip("3인칭에서 상하 시점 회전의 중심이 되는 피벗 높이(플레이어 기준). 대략 어깨~머리 높이.")]
+        [SerializeField] private float _thirdPersonPivotHeight = 1.6f;
+
+        [Tooltip("카메라 벽 충돌 판정용 구체 반지름. 벽에 파묻히지 않게 near plane보다 넉넉하게 잡는다.")]
+        [SerializeField] private float _cameraCollisionRadius = 0.25f;
+
         [Header("마우스 시점 회전 설정 (1인칭/수동 3인칭 전용)")]
         [SerializeField] private float _mousePitchSensitivity = 2f;
         [SerializeField] private float _minPitch = -60f;
@@ -101,7 +108,36 @@ namespace Scripts.Camera
 
             Transform activeAnchor = _manualThirdPerson ? _manualThirdPersonAnchor : _firstPersonAnchor;
             Quaternion pitchedRotation = activeAnchor.rotation * Quaternion.AngleAxis(_pitch, Vector3.right);
-            _camera.transform.SetPositionAndRotation(activeAnchor.position, pitchedRotation);
+            Vector3 cameraPosition = activeAnchor.position;
+
+            if (_manualThirdPerson)
+            {
+                // 오비탈 피치: 카메라가 제자리에서 고개만 드는 대신, 어깨 높이 피벗을 중심으로 공전한다.
+                // 위를 보면 카메라가 내려가고 아래를 보면 올라가서, 캐릭터가 항상 화면 부근에 유지된다(배그식 3인칭).
+                Vector3 pivot = _playerMovement.transform.TransformPoint(new Vector3(0f, _thirdPersonPivotHeight, 0f));
+                cameraPosition = pivot + Quaternion.AngleAxis(_pitch, activeAnchor.right) * (activeAnchor.position - pivot);
+
+                // 위를 크게 올려다볼 때 공전 궤도가 지면 아래로 내려가 맵 밑이 보이는 것을 방지한다.
+                float minCameraHeight = _playerMovement.transform.position.y + 0.2f;
+                cameraPosition.y = Mathf.Max(cameraPosition.y, minCameraHeight);
+
+                // 벽 충돌 처리: 피벗→카메라 경로에 장애물이 있으면 그 앞까지 카메라를 당긴다(배그식).
+                // 스피어캐스트는 시작 시 이미 겹쳐 있는 콜라이더(플레이어 자신)를 무시하며, 트리거(차량 등)도 제외한다.
+                Vector3 pivotToCamera = cameraPosition - pivot;
+                float desiredDistance = pivotToCamera.magnitude;
+
+                if (desiredDistance > 0.001f)
+                {
+                    RaycastHit hit;
+                    if (Physics.SphereCast(pivot, _cameraCollisionRadius, pivotToCamera / desiredDistance,
+                            out hit, desiredDistance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                    {
+                        cameraPosition = pivot + pivotToCamera / desiredDistance * Mathf.Max(hit.distance, 0.1f);
+                    }
+                }
+            }
+
+            _camera.transform.SetPositionAndRotation(cameraPosition, pitchedRotation);
         }
 
         /// <summary>

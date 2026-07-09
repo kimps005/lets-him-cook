@@ -28,6 +28,9 @@ namespace Gameplay
         [SerializeField] private float _turnSpeedDegrees = 720f;
         [SerializeField] private float _arriveDistance = 0.05f;
 
+        [Tooltip("좌석 뒤쪽 접근 지점까지의 거리 — 테이블/이웃 의자 관통 방지용 경유지")]
+        [SerializeField] private float _seatApproachDistance = 1.2f;
+
         [Header("타이밍 설정")]
         [SerializeField] private float _orderingSeconds = 2f;   // 착석 후 주문까지 고민하는 시간
         [SerializeField] private float _patienceSeconds = 60f;  // 음식 대기 한계 시간(인내심)
@@ -36,12 +39,27 @@ namespace Gameplay
         public CustomerState State { get; private set; }
         public Order CurrentOrder { get; private set; }
 
+        /// <summary>음식 대기 중 남은 인내심 비율(1→0). 대기 상태가 아니면 1을 반환한다.</summary>
+        public float PatienceNormalized
+        {
+            get
+            {
+                if (State != CustomerState.WaitingForFood)
+                {
+                    return 1f;
+                }
+                return Mathf.Clamp01(_stateTimer / _patienceSeconds);
+            }
+        }
+
         private Seat _seat;
         private Transform _exitPoint;
         private MenuItemData[] _menuChoices;
         private Action<Customer> _onDespawn;
         private float _stateTimer;
         private bool _isInitialized;
+        private Vector3 _seatApproachPoint; // 좌석 뒤 경유지 (입장/퇴장 공용)
+        private bool _passedApproach;
 
         /// <summary>스포너가 생성 직후 호출해 좌석/출구/메뉴 후보를 주입한다.</summary>
         public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn)
@@ -58,6 +76,8 @@ namespace Gameplay
             _exitPoint = exitPoint;
             _menuChoices = menuChoices;
             _onDespawn = onDespawn;
+            // 좌석이 바라보는 방향(테이블)의 반대편, 즉 의자 뒤쪽을 경유지로 삼는다
+            _seatApproachPoint = seat.transform.position - seat.transform.forward * _seatApproachDistance;
             State = CustomerState.MovingToSeat;
             _isInitialized = true;
         }
@@ -82,6 +102,16 @@ namespace Gameplay
 
         private void UpdateMovingToSeat()
         {
+            // 테이블을 가로지르지 않도록 의자 뒤 경유지를 먼저 지난다
+            if (!_passedApproach)
+            {
+                if (MoveTowards(_seatApproachPoint))
+                {
+                    _passedApproach = true;
+                }
+                return;
+            }
+
             if (!MoveTowards(_seat.transform.position))
             {
                 return;
@@ -150,6 +180,16 @@ namespace Gameplay
 
         private void UpdateLeaving()
         {
+            // 퇴장도 의자 뒤 경유지를 먼저 지나 테이블 관통을 방지한다
+            if (!_passedApproach)
+            {
+                if (MoveTowards(_seatApproachPoint))
+                {
+                    _passedApproach = true;
+                }
+                return;
+            }
+
             if (!MoveTowards(_exitPoint.position))
             {
                 return;
@@ -163,6 +203,7 @@ namespace Gameplay
         {
             // 퇴장 시작 시점에 좌석을 반납해 다음 손님이 배정될 수 있게 한다
             _seat.Release();
+            _passedApproach = false; // 퇴장 시 경유지 재사용
             State = CustomerState.Leaving;
         }
 

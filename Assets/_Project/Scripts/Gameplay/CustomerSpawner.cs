@@ -75,6 +75,7 @@ namespace Gameplay
             Customer customer = instance.AddComponent<Customer>();
             customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn);
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
+            instance.AddComponent<CustomerStatusUI>(); // 주문 말풍선 + 인내심 게이지
             _activeCustomers.Add(customer);
             Debug.Log($"[CustomerSpawner] 손님 입장: {instance.name} (현재 {_activeCustomers.Count}명)");
         }

@@ -16,41 +16,50 @@ namespace Scripts.UI
         /// <summary>씬 오브젝트와 겹치지 않도록 촬영 스튜디오를 배치할 위치.</summary>
         private static readonly Vector3 STUDIO_POSITION = new Vector3(0f, -1000f, 0f);
 
-        private static readonly Dictionary<PickupableItem, Texture2D> _iconCache =
-            new Dictionary<PickupableItem, Texture2D>();
+        private static readonly Dictionary<GameObject, Texture2D> _iconCache =
+            new Dictionary<GameObject, Texture2D>();
 
         /// <summary>
         /// 아이템의 아이콘을 반환한다. 캐시에 없으면 즉석에서 촬영해 캐싱한다. 실패 시 null.
         /// </summary>
         public static Texture2D GetIcon(PickupableItem item)
         {
-            if (item == null)
+            return item == null ? null : GetIcon(item.gameObject);
+        }
+
+        /// <summary>
+        /// 임의의 게임 오브젝트(프리팹 에셋 포함)의 아이콘을 반환한다.
+        /// 캐시에 없으면 즉석에서 촬영해 캐싱한다. 실패 시 null.
+        /// </summary>
+        public static Texture2D GetIcon(GameObject source)
+        {
+            if (source == null)
             {
                 return null;
             }
 
             Texture2D cachedIcon;
-            if (_iconCache.TryGetValue(item, out cachedIcon))
+            if (_iconCache.TryGetValue(source, out cachedIcon))
             {
                 return cachedIcon;
             }
 
-            Texture2D icon = RenderIcon(item);
-            _iconCache[item] = icon;
+            Texture2D icon = RenderIcon(source);
+            _iconCache[source] = icon;
             return icon;
         }
 
         /// <summary>
-        /// 아이템의 복제본을 화면 밖 스튜디오 위치에 잠시 생성하고,
+        /// 대상의 복제본을 화면 밖 스튜디오 위치에 잠시 생성하고,
         /// 투명 배경의 직교 카메라로 쿼터뷰 촬영한 뒤 Texture2D로 변환한다.
         /// </summary>
-        private static Texture2D RenderIcon(PickupableItem item)
+        private static Texture2D RenderIcon(GameObject source)
         {
             // 원본은 손에 들려 있거나 비활성 상태일 수 있으므로, 복제본을 만들어 촬영한다.
-            GameObject copy = Object.Instantiate(item.gameObject, STUDIO_POSITION, Quaternion.identity);
+            GameObject copy = Object.Instantiate(source, STUDIO_POSITION, Quaternion.identity);
             copy.SetActive(true);
             // 부모(손 뼈대 등)의 스케일 영향을 배제하고 원본의 월드 크기를 유지한다.
-            copy.transform.localScale = item.transform.lossyScale;
+            copy.transform.localScale = source.transform.lossyScale;
 
             Renderer[] renderers = copy.GetComponentsInChildren<Renderer>();
             if (renderers.Length == 0)

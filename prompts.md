@@ -325,3 +325,28 @@
   - `CustomerAnimator`: Customer 상태 기반 LateUpdate 포즈 적용 — 이동 중 다리/팔 반대 위상 스윙, 착석 중 허벅지 −90°/정강이 +90°/팔 전방 −15°, T포즈 팔 내림 ±75°, 착석 진입/이탈 시 루트 높이 저장·복원, 프리팹 Animator 비활성화
   - `CustomerSpawner`: 스폰 시 CustomerAnimator 부착 1줄 추가
   - `Player.unity`: 좌석 4개를 테이블 중심 ±1.6m로 이동, 좌석 위치에 SI_Prop_Chair_01 의자 4개를 테이블 방향으로 배치(Restaurant/Chairs 그룹)
+
+## 📌 14단계: 손님 상태 UI(주문 말풍선·인내심 게이지) 및 입장 동선 개선
+
+### 사용자의 지시 프롬프트 원문
+> 1번부터 차례대로 다 하자 (— 13단계에서 제안한 ① 주문 말풍선, ② 인내심 게이지, ③ 입장 동선 개선 전체 승인)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 손님 머리 위 월드 스페이스 캔버스(말풍선+게이지)를 코드로 조립하는 `CustomerStatusUI`를 신설하고, 동선은 좌석 뒤 경유지(approach point) 1개를 추가하는 최소 웨이포인트 방식으로 해결했습니다.
+- **의사결정**:
+  - **아이콘 재사용(DRY)**: 메뉴 아이콘을 새로 만들지 않고 팀 공용 유틸 `ItemIconGenerator`(8단계 작성, 런타임 3D 촬영+캐싱)에 `GetIcon(GameObject)` 오버로드를 추가해 재사용 — 기존 `GetIcon(PickupableItem)` API는 그대로 두고 내부 위임으로 하위 호환 유지. 촬영 로직 약 80줄의 중복을 방지했습니다.
+  - 말풍선/게이지는 프리팹 없이 코드로 조립(스프라이트 없는 Image = 단색 사각형) — 외부 에셋 의존과 씬 수정 없이 스포너의 AddComponent 1줄로 완결.
+  - 게이지는 `Customer.PatienceNormalized` 읽기 전용 프로퍼티만 노출(캡슐화 유지, 기존 Stamina UI와 동일한 폴링 관례). 폭 비례 축소 + 초록→빨강 색 보간.
+  - 빌보드는 LateUpdate에서 메인 카메라 회전을 복사(Camera.main은 Start에서 1회 캐싱 — 매 프레임 탐색 금지 규칙 준수).
+  - 동선은 NavMesh 대신 "좌석 뒤 1.2m 경유지" 단일 웨이포인트 채택 — 현재 레이아웃(개방형 홀)에서는 스폰↔경유지 직선이 테이블·이웃 의자와 교차하지 않음을 기하학적으로 확인. 입장/퇴장 모두 동일 경유지를 재사용.
+  - 검증: 플레이 모드에서 감자튀김/햄버거 아이콘 말풍선 표시 스크린샷 확인, 인내심 4단계 샘플(0.91/0.68/0.37/0.15)에서 바 폭 비례·색 전환 수치 확인, 이동 손님이 좌석이 아닌 경유지를 목표로 이동함을 리플렉션으로 확인. 콘솔 에러/경고 0건.
+  - 알려진 한계: 최종 착석 시 의자 등받이를 잠깐(약 0.3초) 통과하는 클리핑이 있음(테이블 관통 대비 시각적으로 경미하여 수용). 착석 애니메이션 도입 시 측면 진입으로 개선 여지.
+
+### 🕒 2026-07-09 15:59 - 주문 말풍선·인내심 게이지 표시, 좌석 뒤 경유지 동선 적용
+- **변경 목적**: 손님이 무엇을 주문했고 얼마나 기다렸는지 화면에서 즉시 파악 가능하게 하고, 손님이 테이블을 관통해 걷던 동선 문제 해소
+- **수정/추가된 파일**: [CustomerStatusUI.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (신규), [Customer.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정), [ItemIconGenerator.cs](file:///c:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정), [CustomerSpawner.cs](file:///c:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정)
+- **세부 변경점**:
+  - `CustomerStatusUI`: 월드 스페이스 캔버스 코드 조립(말풍선 90px 반투명 배경 + 78px 메뉴 아이콘 RawImage, 게이지 90×12px 배경 + 86px 채움 바), WaitingForFood 상태에서만 표시, 카메라 빌보드, 아이콘 1회 할당 후 캐시 활용
+  - `Customer`: `PatienceNormalized` 프로퍼티 추가, `_seatApproachDistance`(1.2m) 기반 좌석 뒤 경유지 계산, 입장(MovingToSeat)·퇴장(Leaving) 모두 경유지 우선 이동 후 목적지 이동
+  - `ItemIconGenerator`: 캐시 키를 PickupableItem → GameObject로 일반화, `GetIcon(GameObject)` 오버로드 신설, 기존 API는 위임 유지
+  - `CustomerSpawner`: 스폰 시 CustomerStatusUI 부착 1줄 추가

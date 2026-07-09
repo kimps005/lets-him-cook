@@ -1,6 +1,7 @@
 using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
+using System;
 
 namespace UI
 {
@@ -34,6 +35,18 @@ namespace UI
         [SerializeField] private Slider mouseSensitivitySlider;
         [SerializeField] private TextMeshProUGUI sensitivityValueText;
 
+        [Header("Key Bind Buttons")]
+        [SerializeField] private Button btnKeyForward;
+        [SerializeField] private Button btnKeyLeft;
+        [SerializeField] private Button btnKeyBackward;
+        [SerializeField] private Button btnKeyRight;
+        [SerializeField] private Button btnKeyVoice;
+        [SerializeField] private Button btnKeyGrab;
+        [SerializeField] private Button btnKeyDrop;
+
+        private string currentRebindAction = null;
+        private bool isRebinding = false;
+
         private void Start()
         {
             if (tabButtonGraphics != null) tabButtonGraphics.onClick.AddListener(() => ShowTab(0));
@@ -55,8 +68,74 @@ namespace UI
             if (sfxVolumeSlider != null) sfxVolumeSlider.onValueChanged.AddListener(SetSfxVolume);
             if (mouseSensitivitySlider != null) mouseSensitivitySlider.onValueChanged.AddListener(SetMouseSensitivity);
 
+            if (btnKeyForward != null) btnKeyForward.onClick.AddListener(() => StartRebind("Forward"));
+            if (btnKeyLeft != null) btnKeyLeft.onClick.AddListener(() => StartRebind("Left"));
+            if (btnKeyBackward != null) btnKeyBackward.onClick.AddListener(() => StartRebind("Backward"));
+            if (btnKeyRight != null) btnKeyRight.onClick.AddListener(() => StartRebind("Right"));
+            if (btnKeyVoice != null) btnKeyVoice.onClick.AddListener(() => StartRebind("Voice"));
+            if (btnKeyGrab != null) btnKeyGrab.onClick.AddListener(() => StartRebind("Grab"));
+            if (btnKeyDrop != null) btnKeyDrop.onClick.AddListener(() => StartRebind("Drop"));
+
             LoadSettings();
             ShowTab(0);
+        }
+
+        private void Update()
+        {
+            if (isRebinding && currentRebindAction != null)
+            {
+                foreach (KeyCode kcode in Enum.GetValues(typeof(KeyCode)))
+                {
+                    if (Input.GetKeyDown(kcode))
+                    {
+                        if (kcode == KeyCode.Mouse0 || kcode == KeyCode.Mouse1 || kcode == KeyCode.Mouse2)
+                            continue;
+
+                        ApplyRebind(currentRebindAction, kcode);
+                        break;
+                    }
+                }
+            }
+        }
+
+        private void StartRebind(string action)
+        {
+            currentRebindAction = action;
+            isRebinding = true;
+            UpdateButtonText(action, "Press Key...");
+        }
+
+        private void ApplyRebind(string action, KeyCode code)
+        {
+            PlayerPrefs.SetString("Key_" + action, code.ToString());
+            PlayerPrefs.Save();
+            UpdateButtonText(action, code.ToString());
+            isRebinding = false;
+            currentRebindAction = null;
+        }
+
+        private void UpdateButtonText(string action, string text)
+        {
+            Button targetBtn = null;
+            switch (action)
+            {
+                case "Forward": targetBtn = btnKeyForward; break;
+                case "Left": targetBtn = btnKeyLeft; break;
+                case "Backward": targetBtn = btnKeyBackward; break;
+                case "Right": targetBtn = btnKeyRight; break;
+                case "Voice": targetBtn = btnKeyVoice; break;
+                case "Grab": targetBtn = btnKeyGrab; break;
+                case "Drop": targetBtn = btnKeyDrop; break;
+            }
+
+            if (targetBtn != null)
+            {
+                var tmpText = targetBtn.GetComponentInChildren<TextMeshProUGUI>();
+                if (tmpText != null)
+                {
+                    tmpText.text = text;
+                }
+            }
         }
 
         public void ShowTab(int index)
@@ -106,6 +185,14 @@ namespace UI
             float sensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             if (mouseSensitivitySlider != null) mouseSensitivitySlider.value = sensitivity;
             SetMouseSensitivity(sensitivity);
+
+            UpdateButtonText("Forward", PlayerPrefs.GetString("Key_Forward", "W"));
+            UpdateButtonText("Left", PlayerPrefs.GetString("Key_Left", "A"));
+            UpdateButtonText("Backward", PlayerPrefs.GetString("Key_Backward", "S"));
+            UpdateButtonText("Right", PlayerPrefs.GetString("Key_Right", "D"));
+            UpdateButtonText("Voice", PlayerPrefs.GetString("Key_Voice", "V"));
+            UpdateButtonText("Grab", PlayerPrefs.GetString("Key_Grab", "F"));
+            UpdateButtonText("Drop", PlayerPrefs.GetString("Key_Drop", "Q"));
         }
 
         private void SetScreenMode(int index)

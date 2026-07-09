@@ -37,7 +37,7 @@ namespace Scripts
         [SerializeField] private float _jumpPoseBlendSpeed = 8f;
 
         [Header("댄스 설정")]
-        [SerializeField] private KeyCode _danceKey = KeyCode.Alpha1;
+        [SerializeField] private KeyCode _danceKey = KeyCode.G;
         [SerializeField] private float _danceArmSwingAngle = 55f;
         [SerializeField] private float _danceArmSwingSpeed = 10f;
         [SerializeField] private float _danceArmJitterAngle = 20f;

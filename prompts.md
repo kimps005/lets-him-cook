@@ -394,3 +394,29 @@
   - Road 그룹의 차량 3대(차 1, 오토바이 2)에 VehiclePatrol + 키네마틱 Rigidbody + 트리거 BoxCollider(렌더러 바운드 기반) 부착, 반대 차선에 차량 1대 추가 복제 (총 4대, 차선별 양방향 2대씩)
   - `Boundaries` 루트 오브젝트 신설: 맵 가시 범위(x -30~75, z -45~32) 4면에 높이 12m 투명 BoxCollider 벽 설치 (렌더러 없음)
   - 플레이 모드 테스트로 4대 전원 각자 방향(+x 차선 2대, -x 차선 2대) 주행 확인
+
+---
+
+## 📌 15단계: 핵심 오브젝트 프리팹화 및 Maps 씬 통합 배치
+
+### 사용자의 지시 프롬프트 원문
+> player 신에 있는 player랑 손님 생성기랑 인벤토리 ui 스테미너 ui 다른 곳에서도 사용할 수 있게 프리펩 같은것들로 변화해서 Assets/Prefabs 폴더에 넣어줘
+> 지금 만든 프리펩들을 Maps 씬에 적절하게 다 배치해줘 어색하거나 뭐 이상하지 않게 잘 배치해
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: Player 씬의 4개 핵심 오브젝트(Player, RestaurantSystems(손님 생성기), InventoryUI, StaminaCanvas)를 프리팹 에셋으로 추출한 뒤, Maps 씬(ZomBBistro 매장)에 인스턴스를 배치하고 씬 종속 참조를 재연결했습니다.
+- **의사결정**:
+  - **씬 참조 분리 원칙**: 프리팹 에셋은 씬 오브젝트를 참조할 수 없으므로, `CustomerSpawner`의 `_spawnPoint`/`_exitPoint`/`_seats`는 프리팹에 포함하지 않고 배치 대상 씬에서 재연결하는 구조를 유지. 에셋 참조(`_customerPrefabs` 5종, `_menuChoices` 6종)는 프리팹에 그대로 보존됨을 확인.
+  - **자동 탐색 폴백 활용**: Inventory_UI/Stamina_UI/Player_FirstPersonHand/Player_ItemPickup은 참조가 비면 `FindFirstObjectByType` 등으로 자동 연결되는 기존 설계 덕분에 추가 배선 없이 동작.
+  - **Maps 씬 배치**: Player는 카운터 뒤(7.5, 0, 16) 남향 배치(매장 직원 동선), 손님 스폰/퇴장 지점은 정문(15,0,0) 바로 안쪽, 좌석은 다이닝 부스 4개의 벤치 위치에 Seat 5개 배치(장식용 착석 NPC 자리와 경유지가 벽을 통과하는 동쪽 벽면 자리는 제외 — 손님이 벽을 뚫는 연출 방지).
+  - **카메라 연동**: Maps의 Main Camera에는 CameraRig가 없어 1인칭 시점이 불가능하므로 CameraRig를 추가하고 프리팹 내부 앵커(FirstPersonCameraAnchor/ThirdPersonCameraAnchor)와 연결.
+  - 검증: 플레이 모드에서 1인칭 시점, 인벤토리 슬롯 1~5, 스태미너 바, 정문 손님 입장을 스크린샷으로 확인. 콘솔 에러/경고 0건.
+
+### 🕒 [2026-07-09 16:24] - 4종 프리팹 생성 및 Maps 씬 배치
+- **변경 목적**: Player 씬 전용이던 플레이어/손님 생성기/인벤토리 UI/스태미너 UI를 재사용 가능한 프리팹으로 전환하고, 실제 게임 무대인 Maps 씬에 통합
+- **수정/추가된 파일**: [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab) (신규), [RestaurantSystems.prefab](file:///C:/mainproject/Assets/Prefabs/RestaurantSystems.prefab) (신규), [InventoryUI.prefab](file:///C:/mainproject/Assets/Prefabs/InventoryUI.prefab) (신규), [StaminaCanvas.prefab](file:///C:/mainproject/Assets/Prefabs/StaminaCanvas.prefab) (신규), [Player.unity](file:///C:/mainproject/Assets/Scene/Player.unity) (수정 — 원본 오브젝트를 프리팹 인스턴스로 연결), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - Player 씬의 Player/RestaurantSystems/InventoryUI/StaminaCanvas를 `Assets/Prefabs/`에 프리팹으로 추출 (씬 원본은 프리팹 인스턴스로 자동 연결)
+  - Maps 씬에 `Restaurant` 그룹 신설: CustomerSpawnPoint(15,0,1.2)/CustomerExitPoint(13.8,0,1.2) 정문 안쪽 배치, `Seats` 하위에 부스 벤치 위치 Seat 5개(테이블 방향 forward) 배치, RestaurantSystems 프리팹 인스턴스 추가 후 스폰/퇴장/좌석 참조 재연결
+  - Player 프리팹을 카운터 뒤(7.5,0,16) 남향으로, InventoryUI/StaminaCanvas 프리팹을 루트에 배치 (StaminaCanvas 인스턴스화 시 스케일 0 이슈를 (1,1,1)로 복구)
+  - Main Camera에 CameraRig 컴포넌트 추가 및 _camera/_playerMovement/1·3인칭 앵커 연결

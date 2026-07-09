@@ -98,6 +98,7 @@
   - 플레이 모드에서 3인칭(팔 내림)/1인칭(팔 올림) 양쪽 시점 스크린샷으로 파지 위치 검증
 
 
+<<<<<<< Updated upstream
 ## 📌 5단계: 인벤토리(5칸) 시스템 및 감정표현 키 변경
 
 ### 사용자의 지시 프롬프트 원문
@@ -325,3 +326,49 @@
   - `CustomerAnimator`: Customer 상태 기반 LateUpdate 포즈 적용 — 이동 중 다리/팔 반대 위상 스윙, 착석 중 허벅지 −90°/정강이 +90°/팔 전방 −15°, T포즈 팔 내림 ±75°, 착석 진입/이탈 시 루트 높이 저장·복원, 프리팹 Animator 비활성화
   - `CustomerSpawner`: 스폰 시 CustomerAnimator 부착 1줄 추가
   - `Player.unity`: 좌석 4개를 테이블 중심 ±1.6m로 이동, 좌석 위치에 SI_Prop_Chair_01 의자 4개를 테이블 방향으로 배치(Restaurant/Chairs 그룹)
+=======
+
+### 🕒 [2026-07-09 13:20] - 햄버거 매장 천장/외벽 정비 및 패스트푸드 인테리어 구성
+- **변경 목적**: 벽 뒤 사물 투과 문제 해결, 천장 부재 보완, 매장 외부에서 햄버거 가게임을 알 수 있는 간판 추가, 매장 내부를 패스트푸드점 컨셉으로 재구성 (고기 진열대를 햄버거 재료 진열대로 교체)
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정), [M_Ceiling_Gray.mat](file:///C:/mainproject/Assets/Materials/M_Ceiling_Gray.mat) (신규)
+- **세부 변경점**:
+  - `ZomBBistro_Map/Ceiling/CeilingPlate` 신규 생성: 매장 전체(30x25)를 덮는 천장. 단색 회색 머티리얼(M_Ceiling_Gray) 적용, Cast Shadows Off로 설정해 실내 밝기 유지
+  - 전면 벽 정렬: `SI_Env_Wall_Large_Window_06` 2장을 180도 뒤집힘 상태에서 정방향(rotY=0)으로 수정하고 5단위 격자에 스냅, `Window_05 (1)/(2)`의 미세 오차(x=4.95, 19.97)를 스냅해 벽 사이 틈 제거
+  - `ZomBBistro_Map/Facades` 신규 생성: 좌/우/뒤 3면에 얇은 회색 외벽 패널을 덧대 실내 그림자가 벽 바깥면에 비치는 투과 현상 차단 (콜라이더 없음, 기존 벽이 충돌 담당)
+  - `Signage/BurgerSho_Sign prefab` 추가: POLYGON city pack의 햄버거 폴사인을 지붕 위(15, 8.6, 1.5)에 2.5배 스케일로 배치해 외부 가시성 확보
+  - `Kitchen/SI_Prop_ButcherCounter_01`(고기 포함 프리팹) 삭제 → `SI_Prop_ButcherCounter_02`(빈 진열대)로 교체 후, 하위 `IngredientDisplay` 그룹에 햄버거 재료 8종(번 상/하, 치즈, 피클, 양상추, 어니언, 패티, 토마토) x 2열 = 16개 진열
+  - `ZomBBistro_Map/FastfoodProps` 신규 그룹: Assets_Used의 프리팹으로 카운터 위 트레이 3종 + 햄버거/감자튀김/음료/포장 버거/테이크아웃백 + 머니스택 2종, 주방에 FriesHeater_02/뒤집개/소화기/선반(Shelf_05) 배치 (CarRide는 요청에 따라 제외)
+
+
+### 🕒 [2026-07-09 13:52] - 매장 내부 리모델링 (회색/빨강 테마, 창고, 주문 코너)
+- **변경 목적**: 내부 벽 색상을 회색/빨강으로 통일, 햄버거 폴사인 그림자 실내 유입 차단, 손님 테이블 우측 집결 및 좌측 주문 코너 신설, 진열대 재료 증량, 불필요 주방 에셋 정리 후 좌측 후방을 재료 창고로 전환
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - `Signage/BurgerSho_Sign prefab`의 모든 Renderer를 Cast Shadows Off로 설정해 실내 그림자 제거
+  - 불필요 에셋 9종 삭제: Freezer_01/02/03, KitchenCounter_01, Cabinet_01, Counter_06, Shelf_02, Shelf_05, FireExtinguisher_01 (유지: Fryer, FriesHeater_01/02, CookingSurface+RangeHood(굽는곳), KitchenCounter_03(써는곳), SodaDispencer, ButcherCounter_02)
+  - 내부 민벽 15장 메시 교체: 갈색(_05)/검정(_04) 변형을 회색(_01) 기본 + 빨강(_02) 포인트(옆벽 z=10, 뒷벽 x=15/25)로 통일
+  - Dining 재배치: 좌측 부스 2개를 우측(x=23.5)으로 이동해 4부스 집결, 중앙 테이블+스툴도 우측(x=20, z=4.5)으로 이동
+  - `ZomBBistro_Map/OrderZone` 신설: 좌측(x=5, z=8.5)에 카운터 + 레지스터 2대 + 메뉴판(손님 방향) + 머니스택
+  - 진열대(`IngredientDisplay`) 재료 16개 → 48개 (8종 x 3열 x 2개)
+  - `ZomBBistro_Map/Storage` 신설(좌측 후방): 통치즈 휠 13, 통양파 24, 통토마토 24(모두 자르기 전 원물), 패티 더미 20, 번 12, 양상추 5 = 총 98개 + 선반(Shelf_01 이전) + 걸레통/물자국 이동
+  - 메인 카운터 메뉴판(Sign_Menu) 180도 회전해 손님 시선 방향으로 변경
+
+
+### 🕒 [2026-07-09 14:03] - 창고 재료 선반 적재 및 주방기기 키높이 배치
+- **변경 목적**: 바닥에 나열돼 있던 창고 재료들을 선반 위로 적재(창고다운 연출), 음료 디스펜서/감자튀김 진열대를 받침 카운터 위로 올려 실사용 키 높이에 맞춤
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - `Storage` 하위에 SI_Prop_Shelf_01 선반 3개(Shelf_A 뒷벽, Shelf_B/C 왼벽) 신규 배치
+  - 선반 메시의 상향 노멀 정점을 클러스터링해 보드 윗면 높이(0.77/1.55/2.32/3.29) 추출 후, 바닥 재료 98개를 삭제하고 94개를 보드 위에 재배치 (치즈 휠 8, 양상추 3, 통양파 30, 통토마토 30, 패티 더미 15, 번 8)
+  - 주방 뒷줄에 SI_Prop_KitchenCounter_01 받침 3개(x=7.5/22.5/27.5) 추가, 그 위(y=1.5)로 FriesHeater_01/02와 SodaDispencer_01 이동
+
+
+### 🕒 [2026-07-09 15:10] - 도로 차량 순환 주행 + 충돌 넉백 + 맵 경계 투명 벽
+- **변경 목적**: 길가에 차/오토바이가 계속 다니는 연출 추가, 차량에 치이면 플레이어가 날아가는 상호작용 준비, 플레이어가 맵 밖으로 나가지 못하도록 투명 경계벽 설치
+- **수정/추가된 파일**: [VehiclePatrol.cs](file:///C:/mainproject/Assets/Scripts/VehiclePatrol.cs) (신규), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - `VehiclePatrol.cs`: 차량을 전방 방향으로 등속 주행시키고 도로 X 범위(-60~82)를 벗어나면 반대편으로 순간이동해 무한 루프. OnTriggerEnter에서 "Player" 태그 감지 시 진행방향+위쪽 임펄스 넉백 (Rigidbody 기반이면 AddForce, CharacterController 기반이면 ApplyKnockback(Vector3) SendMessage로 위임 — 플레이어 씬 합병 후 Player_Movement에 ApplyKnockback 구현 필요)
+  - Road 그룹의 차량 3대(차 1, 오토바이 2)에 VehiclePatrol + 키네마틱 Rigidbody + 트리거 BoxCollider(렌더러 바운드 기반) 부착, 반대 차선에 차량 1대 추가 복제 (총 4대, 차선별 양방향 2대씩)
+  - `Boundaries` 루트 오브젝트 신설: 맵 가시 범위(x -30~75, z -45~32) 4면에 높이 12m 투명 BoxCollider 벽 설치 (렌더러 없음)
+  - 플레이 모드 테스트로 4대 전원 각자 방향(+x 차선 2대, -x 차선 2대) 주행 확인
+>>>>>>> Stashed changes

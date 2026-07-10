@@ -13,8 +13,8 @@ public class VehiclePatrol : MonoBehaviour
     [SerializeField] private float _maxX = 82f;          // 도로 오른쪽 끝
 
     [Header("충돌 넉백 설정")]
-    [SerializeField] private float _knockbackForce = 14f; // 수평 넉백 세기
-    [SerializeField] private float _knockbackUpForce = 7f; // 수직(위) 넉백 세기
+    [SerializeField] private float _knockbackForce = 35f; // 수평 넉백 세기 (병맛 과장 연출)
+    [SerializeField] private float _knockbackUpForce = 20f; // 수직(위) 넉백 세기 (경계벽 12m를 넘지 않는 선)
 
     private Vector3 _dir; // 주행 방향 (Awake에서 캐싱)
 

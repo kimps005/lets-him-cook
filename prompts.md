@@ -455,3 +455,156 @@
   - **3인칭 오버숄더(배그풍) 구도 전환**: 보정 후에도 "배그 3인칭과 다르게 어색하다" 제보 → 원인은 각도가 아니라 구도 자체(후방 6.5m 상공의 원거리 추격캠 = MMO풍). 앵커를 오버숄더 값으로 교체: localPos (0.55, 2.0, -4.6) — 오른쪽 어깨 치우침 + 머리 위 높이 + 근접 거리, 피치 6°. 스크린샷 3회 반복 비교(2.8m는 과근접)로 캐릭터가 화면 좌측 1/3·상반신 중심에 오는 프레이밍 확정. 씬·프리팹 동시 적용
   - **3인칭 오비탈 피치 도입 ([CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) 수정)**: "위를 보는 처리가 없어 어색하다" 제보 → 기존 마우스 피치는 고정 앵커 위치에서 카메라가 고개만 드는 방식이라 위를 보면 캐릭터가 화면 밖으로 사라짐. 3인칭 한정으로 어깨 높이 피벗(_thirdPersonPivotHeight=1.6m) 중심의 공전(orbit) 방식으로 변경 — 위를 보면 카메라가 내려가고 아래를 보면 올라가 캐릭터가 화면에 유지됨(1인칭 로직은 무변경). 플레이 모드 리플렉션 검증에서 pitch -40°시 카메라가 지면 아래(y=-1.05)로 뚫리는 문제 발견 → 지면 위 0.2m 하한 클램프 추가
   - **3인칭 중앙 구도 전환 + 카메라 벽 충돌 처리**: 어깨 오프셋이 어색하다는 피드백으로 앵커 X 0.55→0 (정중앙, 씬·프리팹 동시 적용). CameraRig에 스피어캐스트(반지름 0.25) 기반 충돌 처리 추가 — 피벗→카메라 경로가 막히면 충돌 지점까지 당김(배그식). 시작 시 겹친 콜라이더(플레이어 자신)는 SphereCast 특성상 자동 무시, 트리거(순찰 차량)는 QueryTriggerInteraction.Ignore로 제외. 플레이 모드 검증 3케이스: 개활지(당김 없음), 소품 뒤(SI_Food_Fries 앞까지 당김), 벽 등짐(x=-3.1 희망 → x=0.25로 당김) 모두 통과
+
+---
+
+## 📌 17단계: 차량 충돌 시 플레이어 넉백(날아가기) 연결
+
+### 사용자의 지시 프롬프트 원문
+> 플레이어가 차랑 부딪히면 날라가게 하고 싶어
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 차량 쪽(`VehiclePatrol`)은 14단계에서 이미 `SendMessage("ApplyKnockback", ...)`를 호출하도록 준비되어 있었으므로, 수신 측인 `Player_Movement`에 `ApplyKnockback(Vector3)` 공개 메서드를 구현해 파이프라인을 완성했습니다.
+- **의사결정**:
+  - 플레이어는 CharacterController 기반(Rigidbody 없음)이므로 물리 임펄스 대신 속도 주입 방식 채택 — 수평 성분은 별도 넉백 속도(`_knockbackVelocity`)로 보관 후 매 프레임 `Vector3.MoveTowards`로 0까지 감쇠(기본 12 m/s²), 수직 성분은 기존 중력 파이프라인(`_verticalVelocity.y`)에 그대로 주입해 점프/중력 로직을 재사용(DRY).
+  - 넉백 중에도 이동 입력을 막지 않음(넉백 속도가 입력 이동에 합산) — 별도 상태 머신 없이 최소 구현.
+  - 춤(감정표현) 중에는 이동 처리가 생략되어 넉백이 무시되는 엣지 케이스 발견 → `ApplyKnockback`에서 춤 상태를 즉시 해제하도록 방어 처리.
+  - **디버깅 (원인: 태그 누락)**: 코드만으로는 발동하지 않음 — Maps 씬의 Player 오브젝트와 Player.prefab 에셋의 태그가 "Untagged"라 `CompareTag("Player")` 필터를 통과하지 못하는 것이 근본 원인. 씬 인스턴스와 프리팹 양쪽에 "Player" 태그를 설정해 해결.
+  - 검증: 플레이 모드에서 플레이어를 오토바이 주행 경로에 배치 → 충돌 직후 위치가 (20.22, 0.00) → (20.50, 0.26)으로 진행방향+위쪽으로 상승 확인(넉백 발동). 컴파일 오류/콘솔 경고 0건.
+
+### 🕒 [2026-07-10 10:03] - Player_Movement에 ApplyKnockback 구현 및 Player 태그 설정
+- **변경 목적**: 차량(VehiclePatrol)에 치였을 때 플레이어가 날아가는 넉백 상호작용 완성 (14단계에서 예고된 후속 작업)
+- **수정/추가된 파일**: [Player_Movement.cs](file:///C:/mainproject/Assets/Scripts/Player_Movement.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Player 태그), [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab) (수정 — 루트 태그)
+- **세부 변경점**:
+  - `Player_Movement`: `ApplyKnockback(Vector3)` 공개 메서드 신설(수평→넉백 속도, 수직→중력 파이프라인 주입, 춤 상태 자동 해제), `_knockbackVelocity` 필드와 감쇠 설정(`_knockbackDecayPerSecond`, 인스펙터 조정 가능) 추가, 최종 이동 벡터에 넉백 속도 합산
+  - Maps 씬 Player 오브젝트와 Player.prefab 루트의 태그를 "Untagged" → "Player"로 변경 (VehiclePatrol의 CompareTag 필터 통과 조건)
+
+### 🕒 [2026-07-10 10:12] - 넉백 세기 병맛 튜닝 (엄청 높고 멀리 날아가게)
+- **변경 목적**: "차랑 충돌하면 병맛 느낌으로 엄청 높고 멀리 날아가게" 요청 반영 — 과장된 코미디 연출로 넉백 세기 상향
+- **수정/추가된 파일**: [VehiclePatrol.cs](file:///C:/mainproject/Assets/Scripts/VehiclePatrol.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 차량 4대 직렬화 값)
+- **세부 변경점**:
+  - 넉백 세기 상향: 수평 14 → 35 m/s, 수직 7 → 20 m/s (최고 높이 약 10m — 맵 경계 투명벽 12m를 넘지 않는 선으로 제한해 맵 탈출 방지)
+  - 스크립트 기본값과 씬에 배치된 차량 4대(차 2, 오토바이 2)의 직렬화 값을 모두 동일하게 변경 (직렬화 필드는 씬 값이 우선이므로 양쪽 갱신 필수)
+  - 플레이 모드 검증: 충돌 직후 약 10m 높이(y=9.75 관측)까지 떠오르고 도로 방향으로 수십 미터 비행(82m 지점의 경계벽 도달) 확인, 콘솔 에러/경고 0건. 같은 차선 후행 차량에 연속으로 치이면 저글링되듯 재차 날아가는 현상은 병맛 연출로 수용
+
+---
+
+## 📌 18단계: 손님 길거리 동선 — 길가 스폰 → 정문 입장 → 식사 → 길가 소멸
+
+### 사용자의 지시 프롬프트 원문
+> 지금 손님을 식당 입구에서 생성되고 없어지게 되어있는데 이걸 길에서 생겨서 식당에 들어오고 음식을 다 먹고 식당을 나온뒤 길에서 사라지게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 손님 FSM은 그대로 두고 이동 경로에만 "정문 경유지" 개념을 추가 — 스포너가 정문 경유지 배열(길가→매장 안 순서)을 주입하면, 입장 시 순방향으로 통과해 좌석으로 가고 퇴장 시 역방향으로 통과해 길가 소멸 지점으로 나간다.
+- **의사결정**:
+  - **경유지 재사용(DRY)**: 입장/퇴장이 같은 경유지 배열을 공유(입장 순방향, 퇴장 역방향 인덱스 순회) — 좌석 뒤 경유지(14단계)와 동일한 웨이포인트 패턴을 확장한 것으로, NavMesh 없이 최소 구현.
+  - **하위 호환**: `_doorWaypoints`가 비어 있으면 기존 동선(스폰→좌석 직행) 그대로 동작 — Player.unity 씬의 RestaurantSystems와 프리팹 에셋은 무수정으로 기존 동작 유지.
+  - **경로 기하 검증**: 길가 스폰(24,0,-3)→문밖(15,0,-1.5) 직선은 매장 전면 벽(z=0)과 평행하게 인도 위를 지나고, 문밖→문안(15,0,1.2)은 정문(SI_Env_Wall_Large_Door_01, x=15) 정중앙을 수직 통과. 스폰/소멸 지점은 차선(z=-6.8, -11.1)을 침범하지 않는 인도(z=-3)에 배치.
+  - 정문 경유지 위치는 Transform 참조가 아닌 스폰 시점 월드 좌표로 캐싱(손님별 배열 복사) — 이동 중 씬 오브젝트 파괴에 대한 방어.
+  - 검증: 플레이 모드에서 손님 3명의 전체 사이클 추적 — 길가 스폰 → 정문 통과(16.8, 2.3 지점 확인) → 부스 착석(23.5, 4.0) → 퇴장 시 정문 역통과 → 길가 보행(8.7, -2.5) → 소멸 지점(6,0,-3) 도달 후 파괴 확인. 소멸은 지점 0.05m 이내 도달 시에만 발생하므로 경로 완주가 보장됨. 콘솔 에러/경고 0건.
+
+### 🕒 [2026-07-10 10:25] - 손님 정문 경유지 시스템 및 길거리 스폰/소멸 지점 이전
+- **변경 목적**: 손님이 매장 안에서 갑자기 나타나고 사라지던 것을, 길에서 걸어와 정문으로 입장하고 식사 후 정문으로 나가 길에서 사라지는 자연스러운 동선으로 개선
+- **수정/추가된 파일**: [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정), [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - `Customer`: `Initialize`에 정문 경유지 매개변수 추가(기본값 null — 하위 호환), 입장 시 경유지 순방향 통과 후 좌석 이동, 퇴장 시 좌석 뒤 경유지 → 경유지 역방향 → 길가 소멸 지점 순서로 이동
+  - `CustomerSpawner`: `_doorWaypoints` 직렬화 필드 추가(비워두면 기존 직행 동선), Initialize에 전달
+  - Maps 씬: CustomerSpawnPoint를 (15,0,1.2)→(24,0,-3) 길가로, CustomerExitPoint를 (13.8,0,1.2)→(6,0,-3) 반대쪽 길가로 이동, `Restaurant/DoorWaypoints` 그룹 신설(DoorOutside(15,0,-1.5), DoorInside(15,0,1.2)) 후 스포너에 연결
+
+### 🕒 [2026-07-10 10:38] - 손님 벽/의자 관통 수정 (문 개구부 실측 정렬 + 복도 경유 동선)
+- **변경 목적**: 손님이 정문 옆 벽과 매장 중앙 테이블/의자를 뚫고 다니는 문제 제보 수정
+- **수정/추가된 파일**: [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정), [Seat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Seat.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - **원인 1 (벽 관통)**: 레이캐스트 스캔으로 정문 개구부가 x=10.05~14.95임을 실측 — 문벽 피벗(x=15)이 개구부 오른쪽 모서리라, x=15에 놓았던 경유지를 지나는 손님의 몸 절반이 벽에 걸침. 정문 경유지 2개를 개구부 중심 x=12.5로 이동해 해결
+  - **원인 2 (의자 관통)**: 문안→좌석 접근점 대각선 직선이 중앙 테이블 세트(SI_Prop_ChairTables_01)를 관통. 0.5m 격자 점유 스캔으로 통행 가능 공간(서쪽 수직 복도 x<20, 중앙 수평 복도 z=6.0~7.5)을 실측하고 복도 경유 동선으로 변경
+  - `Seat`: 선택적 `_entryWaypoint` 필드 추가 — 복도에서 좌석으로 꺾어 들어오는 진입 지점 (비워두면 기존 직행)
+  - `Customer`: 입장 [정문 경유지 → 좌석 진입점 → 좌석 뒤 접근점 → 착석], 퇴장은 전체 역순으로 확장
+  - Maps 씬: DoorWaypoints를 [문밖(12.5,-1.5) → 문안(12.5,1.2) → 홀 진입(17,6.5)] 3개로 확장, 좌석 5개 각각에 복도 위 진입 경유지(접근점 x, z=6.5) 생성·연결
+  - 검증: 전 구간(스폰→문→홀→좌석 5종, 퇴장 역방향)을 0.2m 간격 박스 스윕(반경 0.25m)으로 사전 검사해 전부 통과 확인 후, 플레이 모드에서 손님 4명의 이동 좌표를 폴링하며 몸통 크기 OverlapBox 겹침 검사 — 이동 중 가구/벽 겹침 0건, 문 중앙(12.6, 1.2) 통과 및 길가 소멸 확인. 콘솔 에러/경고 0건
+
+### 🕒 [2026-07-10 10:45] - 손님 착석 등받이 관통 수정 (옆면 진입 방식으로 변경)
+- **변경 목적**: 손님이 좌석 뒤 접근점에서 벤치 등받이를 정면으로 뚫고 앉는 문제 제보 수정 — 의자 옆으로 미끄러져 들어가 앉도록 변경
+- **수정/추가된 파일**: [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - **원인**: "좌석 뒤 접근점"(등받이 뒤 1.2m)은 등받이 없는 의자(Player 씬) 기준 설계 — Maps 씬 부스 벤치는 등받이가 있어 접근점→좌석 마지막 구간이 등받이를 전신 관통
+  - `Customer`: 좌석 진입 경유지(EntryWaypoint)가 있는 좌석은 등받이 뒤 접근점 단계를 입장/퇴장 모두 생략 — [복도 진입점 → 좌석] 직선 옆면 진입 (진입 경유지 없는 좌석은 기존 접근점 방식 유지로 하위 호환)
+  - Maps 씬: 좌석 진입 경유지 5개를 (접근점 x) → (좌석 x, z=6.5)로 이동 — 이동이 좌석 x선을 벗어나지 않아 등받이(x축 평면)와 테이블을 구조적으로 가로지르지 않음
+  - 표면 높이 프로파일링으로 잔여 한계 확인: 옆면 진입 마지막 약 1.5m는 벤치 방석(높이 0.87m) 위를 통과해 하반신이 방석에 겹침 — 벤치 중앙 착석 구조상 불가피하며 등받이 전신 관통 대비 시각적으로 경미하여 수용 (개선하려면 착석 지점을 벤치 끝으로 이동 필요)
+  - 검증: 플레이 모드에서 입장 손님 2명이 좌석 x선상으로 착석(20.73/23.43 — 좌석 x와 0.03 오차), 퇴장 손님이 복도선(z=6.49) 경유 후 길가 소멸 확인. 콘솔 에러/경고 0건
+
+### 🕒 [2026-07-10 10:56] - 창고/주방 켄니 푸드킷 소품 흰색 렌더링 수정 (팔레트 텍스처 재연결)
+- **변경 목적**: 창고 진열 재료(치즈/양파 등)와 주방 소품이 원래 색을 잃고 흰색으로 보이는 문제 제보 수정
+- **수정/추가된 파일**: [M_KenneyColormap.mat](file:///C:/mainproject/Assets/Assets_Used/M_KenneyColormap.mat) (신규), Assets/Assets_Used 하위 fbx 20종 임포트 설정(.meta) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - **원인**: Kenney food-kit 모델들을 `Assets/Assets_Used/`로 복사할 때 팔레트 텍스처(`colormap.png`)가 함께 오지 않아, fbx 내장 재질의 외부 텍스처 링크가 끊겨 순백색 렌더링 (원본 텍스처는 `Assets_Zip/kenney_food-kit`에 존재)
+  - 팔레트 텍스처를 연결한 공용 재질 `M_KenneyColormap.mat` 신규 생성(Standard, 무광), Assets_Used의 fbx 20종(cheese, burger 4종, onion 2종, fries, meat-patty, 조리도구 등)에 임포터 Material Remap 적용
+  - **디버깅 (원인: 언팩된 씬 참조)**: 리매핑 후 흰색이 마젠타(참조 끊김)로 변화 — 씬 오브젝트들이 16단계에서 프리팹 언팩되어 fbx 내장 재질을 직접 참조하고 있었고, 리매핑으로 내장 재질이 생성되지 않자 null 참조가 됨. 씬 전체에서 null 재질 슬롯 렌더러 중 메시가 Assets_Used 출신인 169건에 공용 재질을 일괄 재할당해 해결 (시티팩 Building_N의 null 슬롯 5건은 무관한 기존 상태라 보존)
+  - 검증: 창고 선반 스크린샷으로 치즈(노랑)/양파(갈색)/토마토(빨강)/양상추(초록)/번(베이지) 색 복원 확인, 씬 내 텍스처 없는 흰색 재질 렌더러 0건(켄니 계열), 콘솔 에러/경고 0건
+  - 커밋 유의: fbx 20종의 .meta 변경 + 신규 .mat/.meta가 함께 커밋되어야 다른 팀원 환경에서도 색이 복원됨 (팀 룰 6-1)
+
+---
+
+## 📌 19단계: 창고 선반 정리 — 천판 재료 제거 + F키 꺼내기/되돌려놓기 상호작용
+
+### 사용자의 지시 프롬프트 원문
+> 사진에서 맨위는 물건을 놓는곳이 아니니까 배치한거 없애주고 이제 여기서 물건들을 f키를 누르면 물건을 빼고 다시 정리할 수 있게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 기존 아이템 픽업 시스템(Player_ItemPickup — F 줍기/1~5 슬롯/Q 버리기)을 재사용 — 선반 재료 71개에 PickupableItem 마커만 부착하고, "되돌려놓기(정리)"는 PickupableItem이 시작 시점 원위치(부모/위치/회전)를 기억했다가 복귀하는 방식으로 확장.
+- **의사결정**:
+  - **기존 시스템 재사용(DRY)**: 선반 전용 상호작용 클래스를 신설하지 않고 마커 컴포넌트 부착만으로 편입 — 인벤토리 UI/아이콘 생성(ItemIconGenerator)도 자동 연동.
+  - **F키 우선순위**: 손에 아이템을 들고 원위치 수평 2m 이내면 "되돌려놓기", 아니면 "줍기" — 한 키로 두 동작을 문맥에 따라 분기(별도 키 추가 없이 최소 UX).
+  - **수평 거리 판정 전환**: 기존 3D 거리 판정으로는 상단 칸(보드 높이 2.32m) 아이템이 플레이어 루트(y=0)에서 항상 2m 밖이라 집을 수 없음 → 줍기/되돌려놓기 모두 수평(XZ) 거리로 판정 변경.
+  - 원위치 스냅샷은 Awake 1회 캡처 — 중간에 Q로 바닥에 버렸다가 다시 주워도 "정리" 시에는 항상 최초 선반 자리로 복귀(정리 의미 보존).
+  - 검증: 플레이 모드 리플렉션 호출로 3케이스 확인 — ① 선반 앞 줍기 성공(onion, Hand_Right_jnt 부착), ② 원거리(10m) 되돌려놓기 거부, ③ 선반 앞 되돌려놓기 성공(원위치 오차 0.1 미만, 원부모 Shelf_B 복귀, 콜라이더 재활성, 인벤토리 슬롯 비움). 콘솔 에러/경고 0건.
+
+### 🕒 [2026-07-10 11:05] - 선반 천판 재료 15개 삭제, 선반 재료 F키 꺼내기/정리 시스템
+- **변경 목적**: 선반 천판(물건 놓는 칸 아님)에 잘못 배치된 재료 제거, 창고 선반 재료를 F키로 꺼내고 같은 키로 원래 자리에 되돌려놓는 정리 상호작용 추가
+- **수정/추가된 파일**: [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정), [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - `PickupableItem`: Awake에서 원위치(부모/위치/회전) 캡처, `OriginPosition` 프로퍼티와 `ReturnToOrigin()` 메서드 추가
+  - `Player_ItemPickup`: F키에 `TryReturnHeldItem()` 우선 분기 추가(들고 있는 아이템의 원위치 근처면 되돌려놓기), 줍기/되돌려놓기 거리 판정을 수평(XZ) 기준으로 변경(상단 칸 도달성)
+  - Maps 씬: Shelf_A/B/C 천판(y>3.0) 재료 15개 삭제(치즈 5, 토마토 5, 양상추 5), 남은 선반 재료 71개에 PickupableItem 부착
+
+### 🕒 [2026-07-10 11:08] - 음료 선반(Shelf_Drinks)에 동일 적용
+- **변경 목적**: 19단계 정리 시스템을 음료 선반에도 확장 적용 요청 반영
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - Shelf_Drinks 천판(y>3.0) 음료 6개 삭제, 남은 음료 48개에 PickupableItem 부착 (코드 변경 없음 — 기존 시스템 자동 편입)
+  - 검증: 플레이 모드에서 음료 줍기(SI_Food_Drink, 손 부착) → 되돌려놓기(원위치·원부모 Shelf_Drinks 복귀) 성공, 콘솔 에러/경고 0건
+
+### 🕒 [2026-07-10 11:17] - 줍기 대상 발광 하이라이트 + 인벤토리 선택 커서 분리
+- **변경 목적**: "지금 F를 누르면 뭘 집는지 알 수 없다" 문제 해결(대상 발광 강조), 손이 비어 있어도 1~5키로 인벤토리 슬롯 선택(커서 이동)이 가능하도록 개선
+- **수정/추가된 파일**: [Player_PickupHighlighter.cs](file:///C:/mainproject/Assets/Scripts/Player_PickupHighlighter.cs) (신규), [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정), [Inventory_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정), [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab) (수정)
+- **세부 변경점**:
+  - `Player_ItemPickup`: 매 프레임 줍기 후보를 계산해 `CurrentPickupCandidate`로 공개(되돌려놓기 가능 상황이면 후보 없음 — F 동작과 표시 일치), `TryPickup`이 같은 프레임의 후보를 그대로 사용, `SelectedSlotIndex`(선택 커서) 추가 — 1~5키는 빈 슬롯이어도 커서를 이동시키고 빈 슬롯 선택 시 손을 비움, 장착 시 커서 동기화
+  - `Player_PickupHighlighter`(신규): 줍기 후보의 렌더러에 재질 인스턴스를 만들어 에미션 발광 펄스(노랑, 사인 왕복) 적용, 후보 변경/비활성화 시 원본 공유 재질 복원 + 인스턴스 파기(누수 방지). 재질 인스턴스 방식이라 같은 공유 재질을 쓰는 다른 아이템에 영향 없음
+  - `Inventory_UI`: 슬롯 강조(slot--held)의 기준을 손에 든 슬롯 → 선택된 슬롯으로 변경
+  - Maps 씬 Player와 Player.prefab 양쪽에 Player_PickupHighlighter 부착
+  - 검증: 플레이 모드에서 선반 앞 이동 시 최근접 양파 1개만 노란 발광(스크린샷 확인, 에미션 키워드/색 수치 확인), 멀어지면 후보 해제 + 재질 원본 복구(_EMISSION 꺼짐, 인스턴스 아님) 확인. 콘솔 에러/경고 0건
+
+### 🕒 [2026-07-10 11:25] - 화면 중앙 십자 에임 + 조준 기반 줍기 대상 선택
+- **변경 목적**: 최근접 기준 선택이 "원하는 걸 못 가져가는" 문제 제보 — 화면 중앙 십자 에임으로 플레이어가 직접 조준한 아이템을 집도록 변경
+- **수정/추가된 파일**: [Crosshair_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Crosshair_UI.cs) (신규), [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정), [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab) (수정)
+- **세부 변경점**:
+  - `Player_ItemPickup`: 줍기 후보 선정을 최근접 방식 → 화면 중앙 레이캐스트(`FindAimedItem`)로 교체 — 카메라 뷰포트 중앙(0.5,0.5)에서 레이(사거리 8m, 트리거 무시)를 쏘아 첫 명중 콜라이더의 부모에서 PickupableItem 탐색, 다른 물체에 가려지면 후보 없음(자연스러운 가림 판정), 인벤토리 소지품·수평 2m 초과 아이템 제외. 카메라 부재 시 기존 최근접 방식 폴백. `Camera.main`은 Start 1회 캐싱(팀 룰 3-1), 폴더 네임스페이스(Scripts.Camera)와의 충돌로 UnityEngine.Camera 명시
+  - `Crosshair_UI`(신규): 화면 정중앙 십자(+) 에임을 코드로 조립(오버레이 캔버스 sortingOrder 500 — 페이드 999 아래, 12px 십자 바 2개 + 그림자로 밝은 배경 대비 확보, raycastTarget 비활성)
+  - Maps 씬 Player와 Player.prefab 양쪽에 Crosshair_UI 부착
+  - 검증: 플레이 모드에서 카메라 정조준 테스트 — 하단 칸 양파 조준 시 해당 양파가 후보+발광, 허공 조준 시 후보 없음, 윗칸 양파 몸통 조준 시 해당 양파로 전환(카메라가 보드보다 낮으면 보드가 가려 후보 제외되는 가림 판정 정상 확인). 게임 화면 스크린샷으로 십자 에임·조준 발광·인벤토리 선택 커서 동시 표시 확인. 콘솔 에러/경고 0건
+
+### 🕒 [2026-07-10 11:38] - 손에 든 아이템 세우기(가로로 눕는 문제 수정) + 십자 에임 확대
+- **변경 목적**: 콜라 등 아이템이 손 뼈대 축을 따라 가로로 눕게 들리는 문제 수정(모든 아이템 공통), 십자 에임이 작다는 피드백 반영
+- **수정/추가된 파일**: [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정), [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (주석 수정), [Crosshair_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Crosshair_UI.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정), [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab) (수정)
+- **세부 변경점**:
+  - **디버깅 (원인: 실행 순서)**: 장착 시 1회 세우기 보정은 이후 프레임에서 팔 애니메이션이 손 뼈대를 회전시키며 무효화(수직 0도→67.7도 관측). LateUpdate 매 프레임 보정으로 바꿔도 `Player_FirstPersonHand`(DefaultExecutionOrder 100)가 그 뒤에 팔을 카메라 앞으로 회전시켜 다시 기울어짐(37.8도) → `Player_ItemPickup`에 DefaultExecutionOrder(150)을 부여해 모든 팔 포즈 확정 후 최종 보정되도록 해결
+  - `Player_ItemPickup`: `KeepHeldItemUpright()`(LateUpdate) 신설 — 든 아이템을 매 프레임 월드 기준 수직(플레이어 바라보는 방향 + 아이템별 오프셋)으로 유지. 손 축 기반 localRotation 방식 제거
+  - `Crosshair_UI`: 십자 크기 12/2px → 18/3px (코드 기본값 + 씬/프리팹 직렬화 값 동시 갱신)
+  - 검증: 플레이 모드에서 줍기 직후·여러 프레임 경과 후 모두 수직 각도 0.0도 유지, 1인칭 화면에서 콜라가 빨대 위로 향하게 세워져 들림(스크린샷). 컴파일 직후 플레이 진입 시 1회 관측된 missing script/OrderManager 경고는 클린 세션 재현 테스트에서 0건으로 일시적 현상 확인. 콘솔 에러/경고 0건
+
+### 🕒 [2026-07-10 11:43] - 마우스 휠 인벤토리 슬롯 이동
+- **변경 목적**: 숫자 키(1~5) 외에 마우스 휠로도 인벤토리 슬롯을 이동할 수 있게 요청 반영
+- **수정/추가된 파일**: [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정)
+- **세부 변경점**:
+  - 슬롯 선택 공통 로직을 `SelectSlot(int)`으로 추출(DRY) — 숫자 키와 휠이 동일 동작 공유(커서 이동 + 아이템 있으면 장착 / 빈 칸·동일 슬롯이면 손 비움)
+  - `HandleScrollSelection()` 신설: `Mouse ScrollWheel` 축 입력으로 휠 위=이전 슬롯, 아래=다음 슬롯, 양 끝에서 반대편으로 순환(모듈러 연산)
+  - 검증: 플레이 모드 리플렉션 테스트 — 줍기 후 슬롯0 장착 → 슬롯1(빈칸) 선택 시 커서 이동+손 비움 → 슬롯0 재선택 시 재장착, 0에서 휠 위 순환 인덱스 4 확인. 콘솔 에러/경고 0건

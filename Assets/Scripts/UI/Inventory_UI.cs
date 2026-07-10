@@ -6,7 +6,7 @@ namespace Scripts.UI
     /// <summary>
     /// 화면 하단의 인벤토리 HUD(슬롯 1~5)를 갱신하는 스크립트.
     /// Player_ItemPickup의 인벤토리 상태를 매 프레임 읽어(폴링) 각 슬롯에 아이템 썸네일 이미지를 표시하고,
-    /// 현재 손에 든 슬롯을 강조 스타일(slot--held)로 표시한다.
+    /// 현재 선택된 슬롯(손이 비어 있어도 1~5키로 이동)을 강조 스타일(slot--held)로 표시한다.
     /// 썸네일은 ItemIconGenerator가 아이템별로 1회 촬영 후 캐싱한다.
     /// </summary>
     [RequireComponent(typeof(UIDocument))]
@@ -65,7 +65,7 @@ namespace Scripts.UI
                 _itemIcons[slotIndex].style.backgroundImage =
                     icon != null ? new StyleBackground(icon) : new StyleBackground(StyleKeyword.None);
 
-                if (slotIndex == _itemPickup.HeldSlotIndex)
+                if (slotIndex == _itemPickup.SelectedSlotIndex)
                 {
                     _slots[slotIndex].AddToClassList(HELD_CLASS);
                 }

@@ -20,6 +20,10 @@ namespace Gameplay
         [Header("동선 지점")]
         [SerializeField] private Transform _spawnPoint;
         [SerializeField] private Transform _exitPoint;
+
+        [Tooltip("정문 경유지 (길가→매장 안 순서). 비워두면 스폰 지점에서 좌석으로 직행한다")]
+        [SerializeField] private Transform[] _doorWaypoints;
+
         [SerializeField] private Seat[] _seats;
 
         [Header("스폰 규칙")]
@@ -73,7 +77,7 @@ namespace Gameplay
 
             // 외부 아트 에셋 프리팹 원본을 수정하지 않기 위해(팀 룰 4-2) Customer를 런타임에 부착한다
             Customer customer = instance.AddComponent<Customer>();
-            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn);
+            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints);
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
             instance.AddComponent<CustomerStatusUI>(); // 주문 말풍선 + 인내심 게이지
             _activeCustomers.Add(customer);

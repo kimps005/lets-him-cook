@@ -19,6 +19,9 @@ namespace Scripts
         [SerializeField] private float _jumpHeight = 1.2f;
         [SerializeField] private float _gravity = -20f;
 
+        [Header("넉백 설정")]
+        [SerializeField] private float _knockbackDecayPerSecond = 12f;
+
         [Header("대쉬 설정")]
         [SerializeField] private KeyCode _dashKey = KeyCode.LeftShift;
         [SerializeField] private float _dashSpeedMultiplier = 1.8f;
@@ -77,6 +80,7 @@ namespace Scripts
         private Quaternion _hipsBindLocalRotation;
 
         private Vector3 _verticalVelocity;
+        private Vector3 _knockbackVelocity;
         private float _walkCycle;
         private float _jumpPoseWeight;
 
@@ -168,6 +172,28 @@ namespace Scripts
             HandleLegSwing(walkSin);
             HandleArmSwing(walkSin);
             HandleBreath();
+        }
+
+        /// <summary>
+        /// 외부(차량 등)에서 넉백을 가한다. VehiclePatrol이 SendMessage("ApplyKnockback", ...)로 호출한다.
+        /// 수평 성분은 감쇠하는 넉백 속도로, 수직 성분은 기존 중력 처리 파이프라인(_verticalVelocity)로 넘긴다.
+        /// </summary>
+        /// <param name="velocity">넉백 속도 벡터 (수평 세기 + 위쪽 세기)</param>
+        public void ApplyKnockback(Vector3 velocity)
+        {
+            _knockbackVelocity = new Vector3(velocity.x, 0f, velocity.z);
+
+            if (velocity.y > 0f)
+            {
+                _verticalVelocity.y = velocity.y;
+            }
+
+            // 춤추는 중이었다면 즉시 취소한다. (춤 상태에서는 이동 처리가 생략되어 넉백이 적용되지 않기 때문)
+            if (_isDancing)
+            {
+                _isDancing = false;
+                ResetDancePose();
+            }
         }
 
         /// <summary>
@@ -384,7 +410,10 @@ namespace Scripts
 
             _verticalVelocity.y += _gravity * Time.deltaTime;
 
-            Vector3 finalMove = horizontalMove + new Vector3(0f, _verticalVelocity.y, 0f);
+            // 넉백 수평 속도는 매 프레임 0을 향해 감쇠시켜, 날아간 뒤 자연스럽게 멈추도록 한다.
+            _knockbackVelocity = Vector3.MoveTowards(_knockbackVelocity, Vector3.zero, _knockbackDecayPerSecond * Time.deltaTime);
+
+            Vector3 finalMove = horizontalMove + _knockbackVelocity + new Vector3(0f, _verticalVelocity.y, 0f);
             _controller.Move(finalMove * Time.deltaTime);
 
             return isMoving && isGrounded;

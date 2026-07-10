@@ -60,9 +60,14 @@ namespace Gameplay
         private bool _isInitialized;
         private Vector3 _seatApproachPoint; // 좌석 뒤 경유지 (입장/퇴장 공용)
         private bool _passedApproach;
+        private Vector3[] _doorPath; // 정문 경유지 (길가→매장 안 순서, 입장은 순방향/퇴장은 역방향 통과)
+        private int _doorIndex;
+        private Vector3 _seatEntryPoint; // 좌석 진입 경유지 (통로→좌석 꺾임 지점, 입장/퇴장 공용)
+        private bool _hasSeatEntry;
+        private bool _passedSeatEntry;
 
-        /// <summary>스포너가 생성 직후 호출해 좌석/출구/메뉴 후보를 주입한다.</summary>
-        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn)
+        /// <summary>스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지를 주입한다.</summary>
+        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null)
         {
             // 방어적 검증: 필수 참조가 없으면 FSM이 동작할 수 없으므로 즉시 비활성화한다
             if (seat == null || exitPoint == null || menuChoices == null || menuChoices.Length == 0)
@@ -78,6 +83,33 @@ namespace Gameplay
             _onDespawn = onDespawn;
             // 좌석이 바라보는 방향(테이블)의 반대편, 즉 의자 뒤쪽을 경유지로 삼는다
             _seatApproachPoint = seat.transform.position - seat.transform.forward * _seatApproachDistance;
+
+            // 좌석 진입 경유지(선택): 통로에서 좌석 쪽으로 꺾어 들어오는 지점 — 테이블/의자 대각선 관통 방지.
+            // 진입 경유지는 좌석과 같은 x선상(통로 위)에 두므로, 여기서 좌석까지는 의자 옆면으로
+            // 미끄러져 들어가는 직선이 된다. 이 경우 등받이 뒤 접근점을 거치면 오히려 등받이를
+            // 관통하게 되므로 접근점 단계를 건너뛴다.
+            _hasSeatEntry = seat.EntryWaypoint != null;
+            if (_hasSeatEntry)
+            {
+                _seatEntryPoint = seat.EntryWaypoint.position;
+                _passedApproach = true; // 등받이 뒤 접근점 생략 (옆면 진입)
+            }
+
+            // 정문 경유지는 선택 사항 — 없으면(빈 배열/null) 기존처럼 스폰 지점→좌석 직행 동선으로 동작한다
+            if (doorWaypoints != null && doorWaypoints.Length > 0)
+            {
+                _doorPath = new Vector3[doorWaypoints.Length];
+                for (int i = 0; i < doorWaypoints.Length; i++)
+                {
+                    _doorPath[i] = doorWaypoints[i].position;
+                }
+            }
+            else
+            {
+                _doorPath = new Vector3[0];
+            }
+            _doorIndex = 0;
+
             State = CustomerState.MovingToSeat;
             _isInitialized = true;
         }
@@ -102,6 +134,26 @@ namespace Gameplay
 
         private void UpdateMovingToSeat()
         {
+            // 길가에서 스폰된 경우: 정문 경유지(밖→안 순서)를 차례로 지나 매장에 들어온다
+            if (_doorIndex < _doorPath.Length)
+            {
+                if (MoveTowards(_doorPath[_doorIndex]))
+                {
+                    _doorIndex++;
+                }
+                return;
+            }
+
+            // 통로에서 좌석 쪽으로 꺾어 들어오는 진입 지점을 먼저 지난다 (테이블/의자 대각선 관통 방지)
+            if (_hasSeatEntry && !_passedSeatEntry)
+            {
+                if (MoveTowards(_seatEntryPoint))
+                {
+                    _passedSeatEntry = true;
+                }
+                return;
+            }
+
             // 테이블을 가로지르지 않도록 의자 뒤 경유지를 먼저 지난다
             if (!_passedApproach)
             {
@@ -190,12 +242,32 @@ namespace Gameplay
                 return;
             }
 
+            // 좌석 진입 지점을 역방향으로 지나 통로로 복귀한다
+            if (_hasSeatEntry && !_passedSeatEntry)
+            {
+                if (MoveTowards(_seatEntryPoint))
+                {
+                    _passedSeatEntry = true;
+                }
+                return;
+            }
+
+            // 정문 경유지를 입장의 역순(안→밖)으로 지나 길가로 나간다
+            if (_doorIndex >= 0 && _doorIndex < _doorPath.Length)
+            {
+                if (MoveTowards(_doorPath[_doorIndex]))
+                {
+                    _doorIndex--;
+                }
+                return;
+            }
+
             if (!MoveTowards(_exitPoint.position))
             {
                 return;
             }
 
-            // 출구 도착: 스포너에게 정리를 위임한다
+            // 길가 소멸 지점 도착: 스포너에게 정리를 위임한다
             _onDespawn?.Invoke(this);
         }
 
@@ -203,7 +275,9 @@ namespace Gameplay
         {
             // 퇴장 시작 시점에 좌석을 반납해 다음 손님이 배정될 수 있게 한다
             _seat.Release();
-            _passedApproach = false; // 퇴장 시 경유지 재사용
+            _passedApproach = _hasSeatEntry; // 옆면 진입 좌석은 등받이 뒤 접근점을 생략하고 바로 진입 지점으로 나간다
+            _passedSeatEntry = false; // 좌석 진입 지점도 역방향으로 재사용
+            _doorIndex = _doorPath.Length - 1; // 정문 경유지를 역방향(매장 안→길가)으로 재사용
             State = CustomerState.Leaving;
         }
 

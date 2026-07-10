@@ -4,14 +4,20 @@ namespace Scripts
 {
     /// <summary>
     /// 플레이어 주변의 PickupableItem을 감지하고, 상호작용 키(F) 입력 시 인벤토리(최대 5칸)에 수납한다.
-    /// 숫자 키(1~5)로 해당 슬롯의 아이템을 오른손 뼈대(Hand_Right_jnt)에 들거나 다시 집어넣고,
+    /// 숫자 키(1~5) 또는 마우스 휠로 슬롯을 선택해 아이템을 오른손 뼈대(Hand_Right_jnt)에 들거나 다시 집어넣고,
     /// 버리기 키(Q)로 손에 든 아이템을 인벤토리에서 빼서 바닥에 내려놓는다.
+    /// 실행 순서 150: 팔을 마지막으로 움직이는 Player_FirstPersonHand(100)보다 뒤에 LateUpdate가 돌아야
+    /// 손에 든 아이템 세우기 보정이 최종 팔 포즈 기준으로 적용된다.
     /// </summary>
+    [DefaultExecutionOrder(150)]
     public class Player_ItemPickup : MonoBehaviour
     {
         [Header("줍기 설정")]
         [SerializeField] private KeyCode _pickupKey = KeyCode.F;
         [SerializeField] private float _pickupRange = 2f;
+
+        [Tooltip("화면 중앙 조준 레이의 최대 사거리 — 3인칭 카메라가 뒤에 있어도 닿도록 여유를 둔다")]
+        [SerializeField] private float _aimRayDistance = 8f;
 
         [Header("버리기 설정")]
         [SerializeField] private KeyCode _dropKey = KeyCode.Q;
@@ -31,12 +37,20 @@ namespace Scripts
         private PickupableItem[] _itemsInScene;
         private readonly PickupableItem[] _inventory = new PickupableItem[INVENTORY_SIZE];
         private int _heldSlotIndex = -1;
+        private int _selectedSlotIndex;
+        private PickupableItem _pickupCandidate;
 
         /// <summary>현재 아이템을 손에 들고 있는지 여부. 1인칭 손 연출 등 외부 시스템이 구독한다.</summary>
         public bool IsHoldingItem => _heldSlotIndex >= 0;
 
         /// <summary>현재 손에 들고 있는 슬롯 인덱스(0~4). 아무것도 들지 않았으면 -1. 인벤토리 UI가 구독한다.</summary>
         public int HeldSlotIndex => _heldSlotIndex;
+
+        /// <summary>현재 선택된 슬롯 인덱스(0~4). 손이 비어 있어도 1~5키로 이동한다. 인벤토리 UI가 구독한다.</summary>
+        public int SelectedSlotIndex => _selectedSlotIndex;
+
+        /// <summary>지금 F키를 누르면 집게 될 줍기 후보. 없으면 null. 하이라이터가 구독한다.</summary>
+        public PickupableItem CurrentPickupCandidate => _pickupCandidate;
 
         /// <summary>
         /// 지정한 슬롯에 수납된 아이템을 반환한다. 빈 슬롯이거나 범위를 벗어나면 null.
@@ -60,17 +74,27 @@ namespace Scripts
             }
         }
 
+        // 폴더 네임스페이스(Scripts.Camera)와의 충돌을 피하기 위해 UnityEngine.Camera로 명시한다
+        private UnityEngine.Camera _camera;
+
         private void Start()
         {
             // 매 프레임 탐색 비용을 피하기 위해 씬에 존재하는 줍기 가능 아이템을 시작 시 1회 캐싱한다.
             _itemsInScene = FindObjectsByType<PickupableItem>(FindObjectsSortMode.None);
+            _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
         }
 
         private void Update()
         {
+            UpdatePickupCandidate();
+
             if (Input.GetKeyDown(_pickupKey))
             {
-                TryPickup();
+                // 손에 든 아이템의 원래 자리(선반 등) 근처라면 되돌려놓기를 우선하고, 아니면 줍기를 시도한다
+                if (!TryReturnHeldItem())
+                {
+                    TryPickup();
+                }
                 return;
             }
 
@@ -81,11 +105,85 @@ namespace Scripts
             }
 
             HandleSlotSelection();
+            HandleScrollSelection();
+        }
+
+        // 절차적 팔 애니메이션(Player_Movement)이 Update에서 손 뼈대를 회전시키므로,
+        // 그 뒤(LateUpdate)에 아이템을 월드 기준으로 다시 세워 항상 자연스럽게 들도록 한다.
+        private void LateUpdate()
+        {
+            KeepHeldItemUpright();
         }
 
         /// <summary>
-        /// 숫자 키(1~5) 입력을 감지해 해당 슬롯의 아이템을 든다.
-        /// 이미 들고 있는 슬롯의 키를 다시 누르면 아이템을 인벤토리에 집어넣는다.
+        /// 손에 든 아이템을 손 뼈대의 축 방향과 무관하게 월드 기준으로 똑바로 세운다.
+        /// (손 축을 그대로 따르면 콜라 등이 가로로 눕는 문제가 생긴다)
+        /// </summary>
+        private void KeepHeldItemUpright()
+        {
+            if (_heldSlotIndex < 0)
+            {
+                return;
+            }
+
+            Quaternion uprightFacing = Quaternion.Euler(0f, transform.eulerAngles.y, 0f);
+            _inventory[_heldSlotIndex].transform.rotation = uprightFacing * _inventory[_heldSlotIndex].HeldLocalRotation;
+        }
+
+        /// <summary>
+        /// 매 프레임 줍기 후보(F키를 누르면 집게 될 아이템)를 갱신한다.
+        /// 손에 든 아이템을 원위치에 되돌릴 수 있는 상황이면 F가 '정리'로 동작하므로 후보를 비운다.
+        /// </summary>
+        private void UpdatePickupCandidate()
+        {
+            if (_heldSlotIndex >= 0 &&
+                HorizontalSqrDistance(_inventory[_heldSlotIndex].OriginPosition) <= _pickupRange * _pickupRange)
+            {
+                _pickupCandidate = null;
+                return;
+            }
+
+            _pickupCandidate = FindAimedItem();
+        }
+
+        /// <summary>
+        /// 화면 중앙(십자 에임)에서 레이를 쏘아 조준한 아이템을 찾는다.
+        /// 다른 물체에 가려졌거나 줍기 범위(수평) 밖이면 null을 반환한다.
+        /// </summary>
+        private PickupableItem FindAimedItem()
+        {
+            // 카메라가 없는 예외 상황에서는 기존 최근접 방식으로 폴백한다
+            if (_camera == null)
+            {
+                return FindNearestItemInRange();
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return null;
+            }
+
+            PickupableItem item = hit.collider.GetComponentInParent<PickupableItem>();
+            if (item == null)
+            {
+                return null;
+            }
+
+            // 이미 인벤토리에 있거나, 조준은 됐지만 플레이어에게서 너무 먼 아이템은 제외
+            if (System.Array.IndexOf(_inventory, item) >= 0 ||
+                HorizontalSqrDistance(item.transform.position) > _pickupRange * _pickupRange)
+            {
+                return null;
+            }
+
+            return item;
+        }
+
+        /// <summary>
+        /// 숫자 키(1~5) 입력을 감지해 해당 슬롯을 선택한다. 손이 비어 있어도 선택 커서는 이동한다.
+        /// 아이템이 있는 슬롯이면 손에 들고, 이미 들고 있는 슬롯의 키를 다시 누르면 집어넣는다.
+        /// 빈 슬롯을 선택하면 손을 비운다.
         /// </summary>
         private void HandleSlotSelection()
         {
@@ -96,23 +194,74 @@ namespace Scripts
                     continue;
                 }
 
-                // 빈 슬롯을 선택하면 아무 일도 하지 않는다.
-                if (_inventory[slotIndex] == null)
-                {
-                    return;
-                }
-
-                if (slotIndex == _heldSlotIndex)
-                {
-                    Unequip();
-                }
-                else
-                {
-                    Equip(slotIndex);
-                }
-
+                SelectSlot(slotIndex);
                 return;
             }
+        }
+
+        /// <summary>
+        /// 마우스 휠로 선택 슬롯을 이전/다음으로 순환 이동한다. (숫자 키 선택과 동일한 동작)
+        /// </summary>
+        private void HandleScrollSelection()
+        {
+            float scroll = Input.GetAxis("Mouse ScrollWheel");
+            if (Mathf.Approximately(scroll, 0f))
+            {
+                return;
+            }
+
+            // 휠 위로 = 이전 슬롯, 아래로 = 다음 슬롯 (양 끝에서 반대편으로 순환)
+            int direction = scroll > 0f ? -1 : 1;
+            int newIndex = (_selectedSlotIndex + direction + INVENTORY_SIZE) % INVENTORY_SIZE;
+            SelectSlot(newIndex);
+        }
+
+        /// <summary>
+        /// 슬롯을 선택한다. 손에 든 것이 없어도 선택 커서는 항상 이동하며,
+        /// 아이템이 있는 슬롯이면 손에 들고, 빈 슬롯이거나 이미 들고 있는 슬롯이면 손을 비운다.
+        /// </summary>
+        private void SelectSlot(int slotIndex)
+        {
+            _selectedSlotIndex = slotIndex;
+
+            if (_inventory[slotIndex] == null || slotIndex == _heldSlotIndex)
+            {
+                Unequip();
+                return;
+            }
+
+            Equip(slotIndex);
+        }
+
+        /// <summary>
+        /// 손에 든 아이템의 원위치가 상호작용 범위 안이면 그 자리에 되돌려놓는다(선반 정리).
+        /// 되돌려놓기에 성공하면 true를 반환한다.
+        /// </summary>
+        private bool TryReturnHeldItem()
+        {
+            if (_heldSlotIndex < 0)
+            {
+                return false;
+            }
+
+            PickupableItem item = _inventory[_heldSlotIndex];
+            if (HorizontalSqrDistance(item.OriginPosition) > _pickupRange * _pickupRange)
+            {
+                return false;
+            }
+
+            _inventory[_heldSlotIndex] = null;
+            _heldSlotIndex = -1;
+
+            item.ReturnToOrigin();
+
+            // 줍기 시 꺼두었던 콜라이더를 다시 활성화하여 상태 대칭을 유지한다.
+            foreach (Collider itemCollider in item.GetComponentsInChildren<Collider>())
+            {
+                itemCollider.enabled = true;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -121,7 +270,8 @@ namespace Scripts
         /// </summary>
         private void TryPickup()
         {
-            PickupableItem target = FindNearestItemInRange();
+            // 같은 프레임에 갱신된 줍기 후보를 그대로 사용해 하이라이트 표시와 실제 줍기 대상을 일치시킨다
+            PickupableItem target = _pickupCandidate;
             if (target == null)
             {
                 return;
@@ -161,7 +311,8 @@ namespace Scripts
                     continue;
                 }
 
-                float sqrDistance = (item.transform.position - transform.position).sqrMagnitude;
+                // 선반 위쪽 칸(높이 2m 이상)의 아이템도 집을 수 있도록 수평 거리로만 판정한다
+                float sqrDistance = HorizontalSqrDistance(item.transform.position);
                 if (sqrDistance <= nearestSqrDistance)
                 {
                     nearestSqrDistance = sqrDistance;
@@ -170,6 +321,14 @@ namespace Scripts
             }
 
             return nearest;
+        }
+
+        /// <summary>플레이어와 지정 지점 사이의 수평(XZ) 제곱 거리를 반환한다.</summary>
+        private float HorizontalSqrDistance(Vector3 point)
+        {
+            Vector3 delta = point - transform.position;
+            delta.y = 0f;
+            return delta.sqrMagnitude;
         }
 
         /// <summary>
@@ -190,11 +349,12 @@ namespace Scripts
 
             PickupableItem item = _inventory[slotIndex];
             _heldSlotIndex = slotIndex;
+            _selectedSlotIndex = slotIndex; // 줍기 등으로 장착되면 선택 커서도 따라간다
 
             item.gameObject.SetActive(true);
             item.transform.SetParent(_handBone);
             item.transform.localPosition = item.HeldLocalPosition;
-            item.transform.localRotation = item.HeldLocalRotation;
+            // 회전은 LateUpdate에서 매 프레임 월드 기준으로 세워준다 (아래 KeepHeldItemUpright 참고)
         }
 
         /// <summary>

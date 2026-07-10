@@ -8,14 +8,37 @@ namespace Scripts
     /// </summary>
     public class PickupableItem : MonoBehaviour
     {
-        [Header("손에 쥐었을 때의 로컬 오프셋")]
+        [Header("손에 쥐었을 때의 오프셋")]
         [SerializeField] private Vector3 _heldLocalPosition = Vector3.zero;
         [SerializeField] private Vector3 _heldLocalEulerAngles = Vector3.zero;
 
         /// <summary>손 뼈대 기준 로컬 위치 오프셋.</summary>
         public Vector3 HeldLocalPosition => _heldLocalPosition;
 
-        /// <summary>손 뼈대 기준 로컬 회전 오프셋.</summary>
+        /// <summary>"똑바로 세워 든 자세(월드 기준)"에 곱해질 회전 오프셋. 기본값이면 아이템이 수직으로 선다.</summary>
         public Quaternion HeldLocalRotation => Quaternion.Euler(_heldLocalEulerAngles);
+
+        // 게임 시작 시점의 원위치(선반 자리 등) — "다시 정리하기"의 복귀 지점
+        private Vector3 _originPosition;
+        private Quaternion _originRotation;
+        private Transform _originParent;
+
+        /// <summary>원위치(월드 좌표). 되돌려놓기 거리 판정에 사용한다.</summary>
+        public Vector3 OriginPosition => _originPosition;
+
+        private void Awake()
+        {
+            _originPosition = transform.position;
+            _originRotation = transform.rotation;
+            _originParent = transform.parent;
+        }
+
+        /// <summary>아이템을 게임 시작 시점의 자리(부모/위치/회전)로 되돌려놓는다.</summary>
+        public void ReturnToOrigin()
+        {
+            transform.SetParent(_originParent);
+            transform.SetPositionAndRotation(_originPosition, _originRotation);
+            gameObject.SetActive(true);
+        }
     }
 }

@@ -789,3 +789,80 @@
 - **세부 변경점**:
   - SI_Prop_Counter_03(루트 프롭, 콜라이더 전무)에 MeshCollider 추가 — sharedMesh는 자체 MeshFilter에서 자동 연결
   - 검증: 레이캐스트 3방향 — 상단(윗면 y=1.48 명중), 수평(옆면 z=13.58 차단), 회색 조립 구역 조준(조립대 박스가 카운터보다 먼저 명중해 F 상호작용 유지) 확인
+
+## 📌 23단계: Maps 씬 프랍 배치 (대걸레 양동이·튀김기)
+
+### 사용자의 지시 프롬프트 원문
+> Maps 씬에 대걸레 같은 에셋 하나 배치해주고, 튀김기도 배치해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: SimpleShopInteriors 팩의 `SI_Prop_MopBin_01`(대걸레+양동이)과 `SI_Prop_Fryer`를 Maps 씬 주방/창고에 배치.
+- **의사결정**:
+  - 사용 프리팹은 `Assets_Used`로 복제해 쓰는 팀 컨벤션 유지 (MopBin 프리팹 복제)
+  - 배치 좌표는 `Physics.OverlapBox`(렌더러 AABB 기준)로 주변 벽·선반과의 겹침을 검사해 확정 — 초기 좌표가 서쪽 벽/선반과 수 cm 겹쳐 2회 보정
+  - 씬 내 다른 주방 기물과 동일하게 MeshCollider 부착
+
+### 🕒 [2026-07-10 16:28] - 튀김기·대걸레 양동이 배치
+- **변경 목적**: 주방에 튀김기, 창고에 대걸레(청소 도구) 프랍 추가 요청 반영
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정), [SI_Prop_MopBin_01.prefab](file:///C:/mainproject/Assets/Assets_Used/SI_Prop_MopBin_01.prefab) (신규 복제)
+- **세부 변경점**:
+  - `ZomBBistro_Map/Kitchen`에 SI_Prop_Fryer 배치 (10.24, 0, 23.72) — 조리대와 도마 카운터 사이 뒷벽 라인
+  - `ZomBBistro_Map/Storage`에 SI_Prop_MopBin_01 배치 (0.65, 0, 23.75) — 선반 옆 코너, 겹침 검사 통과 좌표
+  - 참고: Dining 구역에 기존 MopBin 1개가 이미 존재함 (중복 여부는 팀 판단 필요)
+
+## 📌 24단계: 오염 생성 시스템 + 손님 시스템 기획서(v5) 반영 + 신규 에셋 제작
+
+### 사용자의 지시 프롬프트 원문
+> 걸레만 있는 에셋은 없나 .. 그리고 감자 같은 에셋이랑 감자튀김 에셋도 만들어줘. 그리고 기획서 보고 오염 생성 규칙에 맞춰서 물 또는 소스가 생성되게 만들어줘. 근데 소스 에셋은 없거든? 바닥에 흘린 물 에셋 색깔 바꿔서 빨간색이랑 노란색 소스 에셋 만들어줘. 그리고 pdf 손님시스템 내용 보고 적용해줘. 팁은 달러 에셋이 있어. 쉬운 주문은 달러 하나만, 어려운 주문은 달러 뭉치로 해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 기획서 §4(오염 생성 규칙)를 `ContaminationSpawner`(40~50초 랜덤 주기, 영역 내 랜덤 스폰)로, §5(손님 시스템)를 기존 `Customer` FSM 확장(대기 90초+불만 10초, 식사 15초, 팁 생성·테이블 잠금, 만석 시 매장 밖 대기 줄)으로 구현.
+- **의사결정**:
+  - **소스 에셋**: WaterSpill이 공용 아틀라스 머티리얼을 쓰므로 색 틴트 대신 단색 신규 머티리얼(M_SauceSpill_Red/Yellow)로 교체한 복제 프리팹 2종 제작
+  - **팁 주입 경로**: Customer는 런타임 AddComponent라 직렬화 필드를 못 쓰므로, `TipSettings`(직렬화 클래스)를 CustomerSpawner가 보관하고 Initialize로 주입하는 DI 방식 채택
+  - **어려운 주문 판정**: `MenuItemData.ingredients.Count >= 5`(인스펙터 조정 가능) — 쉬움=MoneyStack_01(낱장), 어려움=MoneyStack_02(뭉치)
+  - **팁 수거**: 기존 F키 픽업 시스템 재사용 — 팁 프리팹에 PickupableItem+BoxCollider 부착, `OnTransformParentChanged`(손 뼈대 부착)를 수거 신호로 사용해 좌석 잠금 해제 후 Tip 컴포넌트만 제거
+  - **테이블 잠금**: Seat에 `HasTip`/`IsAvailable` 추가 — 점유 해제와 팁 잠금을 분리해 "팁 수거 전 테이블 사용 불가(60초 후 소멸)" 스펙 충족
+  - **만석 대기**: 손님을 좌석 없이 스폰(WaitingOutside 상태)해 정문 밖 대기 줄(간격 1.2m, 최대 3명)에 세우고, 스포너가 매 프레임 빈 좌석 발생 시 선착순 입장(AssignSeat) 처리
+  - **팁 배치 높이**: 좌석 전방 0.7m 지점에서 아래로 레이캐스트해 테이블 상판을 감지(실패 시 폴백 0.8m) — 테이블 모델별 높이 차이에 견고
+  - **걸레 단독 에셋**: 팩에 없어 프리미티브(실린더 자루+큐브 헤드) 조립 + PickupableItem으로 신규 제작 (사용자 선택)
+
+### 🕒 [2026-07-10 17:20] - 오염 생성/손님 시스템 구현 및 에셋 8종 제작·배치
+- **변경 목적**: 기획서 v5의 오염 생성 규칙(§4)·손님 시스템(§5) 반영 및 부족한 에셋(소스, 감자, 감자튀김, 걸레, 팁) 제작 요청 반영
+- **수정/추가된 파일**:
+  - [ContaminationSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/ContaminationSpawner.cs) (신규), [Tip.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Tip.cs) (신규 — TipSettings 포함)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정), [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정), [Seat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Seat.cs) (수정), [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정)
+  - 신규 프리팹: SI_Prop_SauceSpill_Red/Yellow, Potato, Fries, Mop, Tip_Dollar_Easy/Hard (모두 [Assets_Used](file:///C:/mainproject/Assets/Assets_Used/)) + 머티리얼 5종(M_SauceSpill_Red/Yellow, M_Potato, M_MopHandle/Head)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - `Restaurant/CleaningSystem` 오브젝트 신설 — ContaminationSpawner가 주방 바닥 영역(중심 13,0,21 / 15×2.6m)에 물/빨간소스/노란소스 중 하나를 40~50초 랜덤 주기로 생성
+  - Customer FSM: WaitingOutside 상태 추가, 대기 60→90초, 식사 8→15초, 인내심 소진 시 불만 상태(말풍선 붉은 틴트)로 10초 추가 대기 후 퇴장, 식사 완료 시 팁 생성
+  - 씬 샘플 배치: 감자(도마 카운터 위), 감자튀김(튀김 보온기 안), 대걸레(창고 양동이 옆)
+  - 검증(플레이 모드 10배속): 오염 7개 생성(주기·영역·3종 혼합 일치), 만석 밖 대기 3명→선착순 입장, 불만 상태 진입, 쉬운 주문(감자튀김)→낱장·어려운 주문(더블치즈버거 재료 7)→뭉치 팁 생성, 60초 후 자동 소멸+좌석 잠금 해제, 팁 존재 좌석 배정 차단 모두 로그/스크린샷으로 확인. 콘솔 에러·경고 0건
+
+## 📌 25단계: 대걸레 청소 기능 + 감자 재료화(줍기·썰기) + 감자 상자
+
+### 사용자의 지시 프롬프트 원문
+> 대걸레가 좀 더 커야해. 그리고 오염은 어떻게 지워? 감자는 오브젝트 화 해서 다른 재료들처럼 집을 수 있게하고 썰 수도 있게 해줘. 그리고 감자가 지금 너무 계란 같아. 반들반들하지 않게 텍스쳐 입혀서 감자처럼 해주고, 감자 담을 수 있는 상자? 같은거 만들거나 에셋에서 가져와서 감자들 배치해줘. 감자를 F 꾹 눌러서 썰면 썰린 감자(감자튀김 모양)가 되게 해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 오염 제거는 `Contamination` 마커 + `Player_MopCleaning`(대걸레 소지 중 F 홀드 1초, 사용자 선택)으로 구현. 감자는 `PickupableItem` 부착으로 기존 줍기 파이프라인에 편입하고, 도마 `IngredientProcessor`에 레시피(Potato→PotatoCut ×3)만 추가해 썰기를 재사용(DRY).
+- **의사결정**:
+  - **오염 탐색 비용**: 매 프레임 FindObjectsByType 대신 `Contamination`이 OnEnable/OnDisable로 정적 레지스트리에 자가 등록 — 청소 시스템은 O(n) 목록 순회만 수행
+  - **청소 연출**: F 홀드 진행도에 비례해 오염 스케일을 축소(닦이는 느낌), 키를 떼거나 대상이 바뀌면 원상 복구
+  - **감자 텍스처**: 에디터 스크립트로 펄린 노이즈 2계층(큰 얼룩+잔거칠기) + 고정 시드 감자눈 14개를 합성한 256px PNG를 생성해 적용, smoothness 0.03으로 반들거림 제거
+  - **썰린 감자**: 감자튀김 스틱(연노랑 큐브 5개 클러스터) 프리팹 — 도마 산출 규약(조각 스택 묶음, resultCount 3)을 그대로 따름
+  - **감자 상자**: 승인받은 카드보드 박스 에셋이 밀봉(닫힌) 모델로 확인되어, 같은 카드보드 톤의 오픈형 상자(PotatoCrate)를 프리미티브로 제작해 대체
+
+### 🕒 [2026-07-10 17:45] - 대걸레 확대·청소 구현, 감자 재료화 및 상자 배치
+- **변경 목적**: 청소 루프 완성(오염 제거 수단 부재 해소) 및 감자를 정식 재료(줍기/썰기)로 편입
+- **수정/추가된 파일**:
+  - [Contamination.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Contamination.cs) (신규), [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (신규)
+  - 프리팹: Mop(자루 1.3→1.7m 확대), Potato(텍스처+PickupableItem+크기 상향), PotatoCut(신규), PotatoCrate(신규), 오염 3종(Contamination 부착) — 모두 [Assets_Used](file:///C:/mainproject/Assets/Assets_Used/)
+  - 텍스처/머티리얼: T_Potato.png(신규 생성), M_Potato(수정), M_PotatoCut/M_PotatoCrate(신규)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - Player에 `Player_MopCleaning` 부착 — 대걸레 들고 오염 1.5m 내 F 홀드 1초로 제거
+  - 도마 IngredientProcessor에 Potato 레시피 추가 (기존 치즈·토마토·양파와 동일한 F 홀드 1.5초 썰기)
+  - 창고에 오픈형 감자 상자 + 감자 5개 배치 (대걸레 양동이 옆)
+  - 검증(플레이 모드): 감자 썰기 → Sliced_PotatoCut 묶음(3조각, UnitCount 3) 생성, 오염 강제 생성 → 레지스트리 등록 → FinishCleaning 제거 경로 정상, 콘솔 에러·경고 0건

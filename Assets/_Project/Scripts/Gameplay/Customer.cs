@@ -9,6 +9,7 @@ namespace Gameplay
     /// </summary>
     public enum CustomerState
     {
+        WaitingOutside, // 만석이라 매장 밖에서 자리가 나기를 대기 중
         MovingToSeat,   // 입장 후 좌석으로 이동 중
         Ordering,       // 착석 후 메뉴 고르는 중
         WaitingForFood, // 주문 완료, 음식 대기 중 (인내심 감소)
@@ -31,13 +32,17 @@ namespace Gameplay
         [Tooltip("좌석 뒤쪽 접근 지점까지의 거리 — 테이블/이웃 의자 관통 방지용 경유지")]
         [SerializeField] private float _seatApproachDistance = 1.2f;
 
-        [Header("타이밍 설정")]
+        [Header("타이밍 설정 (기획서 §5)")]
         [SerializeField] private float _orderingSeconds = 2f;   // 착석 후 주문까지 고민하는 시간
-        [SerializeField] private float _patienceSeconds = 60f;  // 음식 대기 한계 시간(인내심)
-        [SerializeField] private float _eatingSeconds = 8f;     // 식사 시간
+        [SerializeField] private float _patienceSeconds = 90f;  // 음식 기본 대기 시간(인내심) — 기획서 90초
+        [SerializeField] private float _grumbleSeconds = 10f;   // 인내심 소진 후 불만 상태 추가 대기 — 기획서 10초
+        [SerializeField] private float _eatingSeconds = 15f;    // 식사 시간 — 기획서 15초
 
         public CustomerState State { get; private set; }
         public Order CurrentOrder { get; private set; }
+
+        /// <summary>기본 대기 시간을 초과해 불만 상태(추가 10초 대기)인지 여부. 상태 UI가 구독한다.</summary>
+        public bool IsGrumbling => _isGrumbling && State == CustomerState.WaitingForFood;
 
         /// <summary>음식 대기 중 남은 인내심 비율(1→0). 대기 상태가 아니면 1을 반환한다.</summary>
         public float PatienceNormalized
@@ -48,6 +53,11 @@ namespace Gameplay
                 {
                     return 1f;
                 }
+                // 불만 상태(추가 대기)는 인내심이 이미 바닥난 상태이므로 0으로 표시한다
+                if (_isGrumbling)
+                {
+                    return 0f;
+                }
                 return Mathf.Clamp01(_stateTimer / _patienceSeconds);
             }
         }
@@ -56,8 +66,11 @@ namespace Gameplay
         private Transform _exitPoint;
         private MenuItemData[] _menuChoices;
         private Action<Customer> _onDespawn;
+        private TipSettings _tipSettings;
         private float _stateTimer;
         private bool _isInitialized;
+        private bool _isGrumbling;  // 기본 대기 시간 초과 후 불만 상태로 추가 대기 중인지
+        private Vector3 _waitPoint; // 만석일 때 매장 밖 대기 지점 (스포너가 갱신)
         private Vector3 _seatApproachPoint; // 좌석 뒤 경유지 (입장/퇴장 공용)
         private bool _passedApproach;
         private Vector3[] _doorPath; // 정문 경유지 (길가→매장 안 순서, 입장은 순방향/퇴장은 역방향 통과)
@@ -66,34 +79,25 @@ namespace Gameplay
         private bool _hasSeatEntry;
         private bool _passedSeatEntry;
 
-        /// <summary>스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지를 주입한다.</summary>
-        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null)
+        /// <summary>
+        /// 스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지/팁 설정을 주입한다.
+        /// seat이 null이면 만석 상태이므로 매장 밖 대기(WaitingOutside)에서 시작하며,
+        /// 이후 스포너가 AssignSeat으로 좌석을 배정해야 입장한다 (기획서 §5-①).
+        /// </summary>
+        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, TipSettings tipSettings = null)
         {
             // 방어적 검증: 필수 참조가 없으면 FSM이 동작할 수 없으므로 즉시 비활성화한다
-            if (seat == null || exitPoint == null || menuChoices == null || menuChoices.Length == 0)
+            if (exitPoint == null || menuChoices == null || menuChoices.Length == 0)
             {
                 Debug.LogError("[Customer] Initialize 인자가 유효하지 않습니다.", this);
                 enabled = false;
                 return;
             }
 
-            _seat = seat;
             _exitPoint = exitPoint;
             _menuChoices = menuChoices;
             _onDespawn = onDespawn;
-            // 좌석이 바라보는 방향(테이블)의 반대편, 즉 의자 뒤쪽을 경유지로 삼는다
-            _seatApproachPoint = seat.transform.position - seat.transform.forward * _seatApproachDistance;
-
-            // 좌석 진입 경유지(선택): 통로에서 좌석 쪽으로 꺾어 들어오는 지점 — 테이블/의자 대각선 관통 방지.
-            // 진입 경유지는 좌석과 같은 x선상(통로 위)에 두므로, 여기서 좌석까지는 의자 옆면으로
-            // 미끄러져 들어가는 직선이 된다. 이 경우 등받이 뒤 접근점을 거치면 오히려 등받이를
-            // 관통하게 되므로 접근점 단계를 건너뛴다.
-            _hasSeatEntry = seat.EntryWaypoint != null;
-            if (_hasSeatEntry)
-            {
-                _seatEntryPoint = seat.EntryWaypoint.position;
-                _passedApproach = true; // 등받이 뒤 접근점 생략 (옆면 진입)
-            }
+            _tipSettings = tipSettings;
 
             // 정문 경유지는 선택 사항 — 없으면(빈 배열/null) 기존처럼 스폰 지점→좌석 직행 동선으로 동작한다
             if (doorWaypoints != null && doorWaypoints.Length > 0)
@@ -109,9 +113,54 @@ namespace Gameplay
                 _doorPath = new Vector3[0];
             }
             _doorIndex = 0;
+            _isInitialized = true;
+
+            if (seat != null)
+            {
+                AssignSeat(seat);
+            }
+            else
+            {
+                // 만석: 스포너가 지정한 매장 밖 대기 지점으로 이동해 자리가 나기를 기다린다
+                _waitPoint = transform.position;
+                State = CustomerState.WaitingOutside;
+            }
+        }
+
+        /// <summary>만석 대기 중 줄 서는 위치를 지정/갱신한다. (앞사람이 입장하면 스포너가 다시 호출한다)</summary>
+        public void SetWaitPoint(Vector3 waitPoint)
+        {
+            _waitPoint = waitPoint;
+        }
+
+        /// <summary>
+        /// 좌석을 배정하고 입장 동선을 계산한다. 밖에서 대기하던 손님도 이 호출로 입장을 시작한다.
+        /// 호출 전에 스포너가 seat.Reserve()로 점유 처리를 해야 한다.
+        /// </summary>
+        public void AssignSeat(Seat seat)
+        {
+            if (seat == null)
+            {
+                Debug.LogError("[Customer] AssignSeat에 null 좌석이 전달되었습니다.", this);
+                return;
+            }
+
+            _seat = seat;
+            // 좌석이 바라보는 방향(테이블)의 반대편, 즉 의자 뒤쪽을 경유지로 삼는다
+            _seatApproachPoint = seat.transform.position - seat.transform.forward * _seatApproachDistance;
+
+            // 좌석 진입 경유지(선택): 통로에서 좌석 쪽으로 꺾어 들어오는 지점 — 테이블/의자 대각선 관통 방지.
+            // 진입 경유지는 좌석과 같은 x선상(통로 위)에 두므로, 여기서 좌석까지는 의자 옆면으로
+            // 미끄러져 들어가는 직선이 된다. 이 경우 등받이 뒤 접근점을 거치면 오히려 등받이를
+            // 관통하게 되므로 접근점 단계를 건너뛴다.
+            _hasSeatEntry = seat.EntryWaypoint != null;
+            if (_hasSeatEntry)
+            {
+                _seatEntryPoint = seat.EntryWaypoint.position;
+                _passedApproach = true; // 등받이 뒤 접근점 생략 (옆면 진입)
+            }
 
             State = CustomerState.MovingToSeat;
-            _isInitialized = true;
         }
 
         private void Update()
@@ -124,12 +173,20 @@ namespace Gameplay
             // 상태별 처리 분기 (FSM의 전이 로직은 각 Update* 메서드 내부에 있다)
             switch (State)
             {
+                case CustomerState.WaitingOutside: UpdateWaitingOutside(); break;
                 case CustomerState.MovingToSeat: UpdateMovingToSeat(); break;
                 case CustomerState.Ordering: UpdateOrdering(); break;
                 case CustomerState.WaitingForFood: UpdateWaitingForFood(); break;
                 case CustomerState.Eating: UpdateEating(); break;
                 case CustomerState.Leaving: UpdateLeaving(); break;
             }
+        }
+
+        private void UpdateWaitingOutside()
+        {
+            // 지정된 줄 위치까지 이동한 뒤 자리가 나기를 기다린다.
+            // 좌석 배정(AssignSeat)은 스포너가 빈 좌석을 감지해 호출한다.
+            MoveTowards(_waitPoint);
         }
 
         private void UpdateMovingToSeat()
@@ -207,23 +264,36 @@ namespace Gameplay
                 return;
             }
 
-            // 음식이 도착했으면 식사 시작
+            // 음식이 도착했으면 식사 시작 (불만 상태였더라도 음식이 나오면 해소된다)
             if (CurrentOrder.State == OrderState.Completed)
             {
                 Debug.Log($"[Customer] {name}: {CurrentOrder.Menu.displayName} 받고 식사 시작");
+                _isGrumbling = false;
                 _stateTimer = _eatingSeconds;
                 State = CustomerState.Eating;
                 return;
             }
 
-            // 인내심 감소, 소진 시 주문 취소 후 화내며 퇴장
             _stateTimer -= Time.deltaTime;
-            if (_stateTimer <= 0f)
+            if (_stateTimer > 0f)
             {
-                CurrentOrder.Cancel();
-                Debug.Log($"[Customer] {name}: 너무 오래 기다려서 화내며 퇴장!");
-                BeginLeaving();
+                return;
             }
+
+            // 기본 대기 시간(90초) 소진: 곧바로 나가지 않고 불만 표정으로 10초 더 기다린다 (기획서 §5-④)
+            if (!_isGrumbling)
+            {
+                _isGrumbling = true;
+                _stateTimer = _grumbleSeconds;
+                Debug.Log($"[Customer] {name}: 기본 대기 시간 초과 — 불만 상태로 {_grumbleSeconds}초 추가 대기");
+                return;
+            }
+
+            // 추가 대기까지 소진: 주문 취소 후 화내며 퇴장
+            _isGrumbling = false;
+            CurrentOrder.Cancel();
+            Debug.Log($"[Customer] {name}: 너무 오래 기다려서 화내며 퇴장!");
+            BeginLeaving();
         }
 
         private void UpdateEating()
@@ -234,8 +304,52 @@ namespace Gameplay
                 return;
             }
 
-            Debug.Log($"[Customer] {name}: 식사 완료, 퇴장");
+            Debug.Log($"[Customer] {name}: 식사 완료, 팁을 남기고 퇴장");
+            SpawnTip();
             BeginLeaving();
+        }
+
+        /// <summary>
+        /// 식사를 마친 테이블 위에 팁(달러)을 생성한다 (기획서 §5-⑥).
+        /// 쉬운 주문은 낱장, 어려운 주문(재료 수 기준)은 뭉치 프리팹을 사용하며,
+        /// 팁이 수거될 때까지 좌석(테이블)은 새 손님에게 배정되지 않는다.
+        /// </summary>
+        private void SpawnTip()
+        {
+            // 팁 설정이 주입되지 않았거나(구버전 호출) 주문 정보가 없으면 조용히 생략한다
+            if (_tipSettings == null || CurrentOrder == null || CurrentOrder.Menu == null)
+            {
+                return;
+            }
+
+            bool isHardOrder = CurrentOrder.Menu.ingredients != null &&
+                               CurrentOrder.Menu.ingredients.Count >= _tipSettings.hardOrderIngredientCount;
+            GameObject prefab = isHardOrder ? _tipSettings.hardTipPrefab : _tipSettings.easyTipPrefab;
+            if (prefab == null)
+            {
+                return;
+            }
+
+            // 좌석 앞(테이블 중심)의 상판 높이를 레이캐스트로 감지하고, 실패 시 폴백 높이를 쓴다
+            Vector3 tableCenter = _seat.transform.position + _seat.transform.forward * _tipSettings.tableDistance;
+            float surfaceY = _seat.transform.position.y + _tipSettings.fallbackTableHeight;
+            Vector3 rayOrigin = new Vector3(tableCenter.x, _seat.transform.position.y + 1.5f, tableCenter.z);
+            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 2f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                surfaceY = hit.point.y;
+            }
+
+            Vector3 tipPosition = new Vector3(tableCenter.x, surfaceY + 0.005f, tableCenter.z);
+            GameObject tipGo = Instantiate(prefab, tipPosition, Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f));
+            tipGo.name = prefab.name;
+
+            Tip tip = tipGo.GetComponent<Tip>();
+            if (tip != null)
+            {
+                tip.Initialize(_seat, _tipSettings.lifetimeSeconds);
+            }
+            _seat.PlaceTip();
+            Debug.Log($"[Customer] {name}: 팁 생성 ({(isHardOrder ? "어려운 주문 — 달러 뭉치" : "쉬운 주문 — 달러 낱장")})");
         }
 
         private void UpdateLeaving()

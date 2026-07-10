@@ -23,10 +23,15 @@ namespace Gameplay
         [SerializeField] private Color _patienceFullColor = new Color(0.3f, 0.85f, 0.3f);
         [SerializeField] private Color _patienceEmptyColor = new Color(0.9f, 0.25f, 0.2f);
 
+        [Header("말풍선 색상 (불만 상태 표시)")]
+        [SerializeField] private Color _bubbleNormalColor = new Color(1f, 1f, 1f, 0.85f);
+        [SerializeField] private Color _bubbleGrumbleColor = new Color(1f, 0.45f, 0.4f, 0.9f);
+
         private Customer _customer;
         private UnityEngine.Camera _mainCamera;
         private Transform _canvasRoot;
         private GameObject _bubbleRoot;
+        private Image _bubbleBackground;
         private RawImage _menuIcon;
         private GameObject _patienceRoot;
         private RectTransform _patienceFill;
@@ -66,6 +71,9 @@ namespace Gameplay
                 _iconAssigned = true;
             }
 
+            // 불만 상태(기본 대기 초과 후 추가 10초)면 말풍선을 붉게 물들여 표정 변화를 표현한다 (기획서 §5-④)
+            _bubbleBackground.color = _customer.IsGrumbling ? _bubbleGrumbleColor : _bubbleNormalColor;
+
             // 인내심 비율에 따라 바 길이와 색(초록→빨강)을 갱신한다
             float ratio = _customer.PatienceNormalized;
             Vector2 fillSize = _patienceFill.sizeDelta;
@@ -98,10 +106,10 @@ namespace Gameplay
             canvasRect.sizeDelta = new Vector2(100f, 130f);
             canvasRect.localScale = Vector3.one * 0.01f; // 100px ≈ 1m
 
-            // 말풍선: 반투명 흰 배경 + 메뉴 아이콘
+            // 말풍선: 반투명 흰 배경 + 메뉴 아이콘 (불만 상태에서는 붉게 틴트)
             _bubbleRoot = CreateUiElement("Bubble", canvasRect, new Vector2(0f, 32f), new Vector2(90f, 90f));
-            Image bubbleBackground = _bubbleRoot.AddComponent<Image>();
-            bubbleBackground.color = new Color(1f, 1f, 1f, 0.85f);
+            _bubbleBackground = _bubbleRoot.AddComponent<Image>();
+            _bubbleBackground.color = _bubbleNormalColor;
 
             GameObject iconGo = CreateUiElement(
                 "MenuIcon", _bubbleRoot.GetComponent<RectTransform>(), Vector2.zero, new Vector2(78f, 78f));

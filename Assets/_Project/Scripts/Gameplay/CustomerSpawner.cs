@@ -6,7 +6,7 @@ namespace Gameplay
 {
     /// <summary>
     /// 일정 간격으로 손님을 생성해 빈 좌석에 배정하고, 퇴장한 손님을 정리하는 스포너.
-    /// 만석이면 해당 주기의 스폰은 건너뛴다.
+    /// 만석이면 손님이 매장 밖(정문 앞)에서 줄을 서서 대기하다가 자리가 나면 입장한다 (기획서 §5-①).
     /// </summary>
     public class CustomerSpawner : MonoBehaviour
     {
@@ -30,7 +30,18 @@ namespace Gameplay
         [SerializeField] private float _spawnIntervalSeconds = 15f;
         [SerializeField] private float _firstSpawnDelaySeconds = 3f;
 
+        [Header("만석 시 매장 밖 대기 (기획서 §5-①)")]
+        [Tooltip("매장 밖에서 동시에 줄 설 수 있는 최대 인원 — 초과분은 스폰을 건너뛴다")]
+        [SerializeField] private int _maxWaitingOutside = 3;
+
+        [Tooltip("대기 줄에서 손님 사이의 간격(m)")]
+        [SerializeField] private float _waitingSpacing = 1.2f;
+
+        [Header("팁 규칙 (기획서 §5-⑥)")]
+        [SerializeField] private TipSettings _tipSettings;
+
         private readonly List<Customer> _activeCustomers = new List<Customer>();
+        private readonly List<Customer> _waitingCustomers = new List<Customer>(); // 매장 밖 대기 줄 (선착순)
         private float _spawnTimer;
 
         private void Start()
@@ -51,6 +62,9 @@ namespace Gameplay
 
         private void Update()
         {
+            // 자리가 나면 밖에서 기다리던 손님을 선착순으로 입장시킨다
+            TrySeatWaitingCustomers();
+
             _spawnTimer -= Time.deltaTime;
             if (_spawnTimer > 0f)
             {
@@ -64,12 +78,17 @@ namespace Gameplay
         private void TrySpawnCustomer()
         {
             Seat freeSeat = FindFreeSeat();
-            if (freeSeat == null)
+
+            // 만석: 대기 줄에 여유가 있으면 매장 밖에서 기다리는 손님으로 스폰한다
+            if (freeSeat == null && _waitingCustomers.Count >= _maxWaitingOutside)
             {
-                return; // 만석
+                return; // 대기 줄까지 가득 참
             }
 
-            freeSeat.Reserve();
+            if (freeSeat != null)
+            {
+                freeSeat.Reserve();
+            }
 
             GameObject prefab = _customerPrefabs[Random.Range(0, _customerPrefabs.Length)];
             GameObject instance = Instantiate(prefab, _spawnPoint.position, _spawnPoint.rotation, transform);
@@ -77,19 +96,71 @@ namespace Gameplay
 
             // 외부 아트 에셋 프리팹 원본을 수정하지 않기 위해(팀 룰 4-2) Customer를 런타임에 부착한다
             Customer customer = instance.AddComponent<Customer>();
-            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints);
+            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _tipSettings);
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
             instance.AddComponent<CustomerStatusUI>(); // 주문 말풍선 + 인내심 게이지
             _activeCustomers.Add(customer);
-            Debug.Log($"[CustomerSpawner] 손님 입장: {instance.name} (현재 {_activeCustomers.Count}명)");
+
+            if (freeSeat == null)
+            {
+                _waitingCustomers.Add(customer);
+                customer.SetWaitPoint(GetWaitPoint(_waitingCustomers.Count - 1));
+                Debug.Log($"[CustomerSpawner] 만석 — 손님 매장 밖 대기: {instance.name} (대기 {_waitingCustomers.Count}명)");
+            }
+            else
+            {
+                Debug.Log($"[CustomerSpawner] 손님 입장: {instance.name} (현재 {_activeCustomers.Count}명)");
+            }
+        }
+
+        /// <summary>빈 좌석이 생기면 대기 줄 맨 앞 손님부터 입장시키고, 남은 줄을 앞으로 당긴다.</summary>
+        private void TrySeatWaitingCustomers()
+        {
+            while (_waitingCustomers.Count > 0)
+            {
+                Seat freeSeat = FindFreeSeat();
+                if (freeSeat == null)
+                {
+                    return;
+                }
+
+                Customer next = _waitingCustomers[0];
+                _waitingCustomers.RemoveAt(0);
+                freeSeat.Reserve();
+                next.AssignSeat(freeSeat);
+                Debug.Log($"[CustomerSpawner] 대기 손님 입장: {next.name} (남은 대기 {_waitingCustomers.Count}명)");
+
+                // 줄 당기기: 남은 대기 손님들의 목표 지점을 한 칸씩 앞으로 갱신한다
+                for (int i = 0; i < _waitingCustomers.Count; i++)
+                {
+                    _waitingCustomers[i].SetWaitPoint(GetWaitPoint(i));
+                }
+            }
+        }
+
+        /// <summary>
+        /// 대기 줄 n번째 위치를 계산한다. 정문 바깥 경유지를 기준으로 스폰 지점(길가) 방향으로 늘어선다.
+        /// </summary>
+        private Vector3 GetWaitPoint(int queueIndex)
+        {
+            Vector3 anchor = _doorWaypoints != null && _doorWaypoints.Length > 0
+                ? _doorWaypoints[0].position
+                : _spawnPoint.position;
+
+            Vector3 lineDirection = _spawnPoint.position - anchor;
+            lineDirection.y = 0f;
+            lineDirection = lineDirection.sqrMagnitude > 0.001f ? lineDirection.normalized : Vector3.back;
+
+            return anchor + lineDirection * (_waitingSpacing * (queueIndex + 1));
         }
 
         private Seat FindFreeSeat()
         {
-            // 좌석 수가 적으므로 선형 탐색 O(n)으로 충분하다
+            // 좌석 수가 적으므로 선형 탐색 O(n)으로 충분하다.
+            // 팁이 남아 있는 테이블은 사용 불가이므로 IsAvailable로 판정한다 (기획서 §5-⑥)
             for (int i = 0; i < _seats.Length; i++)
             {
-                if (_seats[i] != null && !_seats[i].IsOccupied)
+                if (_seats[i] != null && _seats[i].IsAvailable)
                 {
                     return _seats[i];
                 }
@@ -100,6 +171,7 @@ namespace Gameplay
         private void HandleCustomerDespawn(Customer customer)
         {
             _activeCustomers.Remove(customer);
+            _waitingCustomers.Remove(customer); // 방어: 대기 중 파괴되는 예외 상황 대비
             Destroy(customer.gameObject);
         }
     }

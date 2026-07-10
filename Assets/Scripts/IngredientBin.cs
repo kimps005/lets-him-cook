@@ -1,0 +1,257 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Scripts
+{
+    /// <summary>
+    /// 진열대의 재료통 한 칸 (김밥천국식 재료 보관 방식).
+    /// 통마다 담을 수 있는 재료 1종이 지정되어 있으며, 재료를 손에 들고 통을 조준해 F를 누르면
+    /// 통에 채워지고(수량 +1), 빈손으로 조준해 F를 누르면 하나 꺼내 손에 들려준다(수량 -1).
+    /// 수량은 통 위에 실제 재료 모형이 쌓이는 것으로 시각화된다.
+    /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
+    /// "꺼내자마자 같은 프레임에 다시 처리되는" 이중 처리를 방지한다.
+    /// </summary>
+    [DefaultExecutionOrder(200)]
+    [RequireComponent(typeof(BoxCollider))]
+    public class IngredientBin : MonoBehaviour
+    {
+        [Header("재료통 설정")]
+        [Tooltip("이 접두사로 시작하는 이름의 아이템만 통에 넣을 수 있다")]
+        [SerializeField] private string _acceptedNamePrefix;
+
+        [Tooltip("꺼낼 때 생성하고 재고 시각화에 사용할 프리팹")]
+        [SerializeField] private GameObject _itemPrefab;
+
+        [Tooltip("꺼낸 아이템의 이름 (비워두면 접두사를 그대로 사용) — 다시 넣기가 가능하도록 접두사와 일치해야 한다")]
+        [SerializeField] private string _dispensedItemName;
+
+        [SerializeField] private int _maxCount = 10;
+        [SerializeField] private int _initialCount = 0;
+
+        [Header("라벨 설정")]
+        [Tooltip("칸 앞에 표시할 재료 이름 (예: 썰린 치즈)")]
+        [SerializeField] private string _displayName;
+        [SerializeField] private float _labelCharacterSize = 0.014f;
+
+        [Header("상호작용 설정")]
+        [SerializeField] private KeyCode _interactKey = KeyCode.F;
+        [SerializeField] private float _interactRange = 2f;
+        [SerializeField] private float _aimRayDistance = 8f;
+
+        private Player_ItemPickup _itemPickup;
+        private UnityEngine.Camera _camera;
+        private Collider _aimCollider;
+
+        // 재고 시각화 모형 리스트 — 리스트 길이가 곧 현재 수량이며, 순서가 곧 쌓인 순서다
+        private readonly List<GameObject> _stockVisuals = new List<GameObject>();
+
+        /// <summary>현재 통에 담긴 재료 수량.</summary>
+        public int Count => _stockVisuals.Count;
+
+        private void Start()
+        {
+            _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
+            _aimCollider = GetComponent<BoxCollider>();
+
+            // 방어적 검증: 필수 설정이 없으면 통이 동작할 수 없다
+            if (string.IsNullOrEmpty(_acceptedNamePrefix) || _itemPrefab == null)
+            {
+                Debug.LogWarning("[IngredientBin] 접두사/프리팹 설정이 비어 있어 비활성화합니다.", this);
+                enabled = false;
+                return;
+            }
+
+            // 씬에 저장돼 버린 이전 세션의 재고 모형 잔여물을 정리한다 (수량과 시각을 항상 일치시키기 위함)
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                Destroy(transform.GetChild(i).gameObject);
+            }
+
+            CreateLabel();
+
+            for (int i = 0; i < Mathf.Min(_initialCount, _maxCount); i++)
+            {
+                AddStockVisual();
+            }
+        }
+
+        /// <summary>칸 앞(직원 쪽)에 재료 이름 라벨을 만든다. 어떤 칸에 무엇이 들어가는지 표시.</summary>
+        private void CreateLabel()
+        {
+            if (string.IsNullOrEmpty(_displayName))
+            {
+                return;
+            }
+
+            var labelObject = new GameObject("Label");
+            labelObject.transform.SetParent(transform, false);
+            labelObject.transform.localPosition = new Vector3(0f, 0.35f, 0.38f); // 통 위 직원 쪽
+            labelObject.transform.localRotation = Quaternion.Euler(35f, 180f, 0f); // 직원 시선을 향해 기울임
+
+            var textMesh = labelObject.AddComponent<TextMesh>();
+            textMesh.text = _displayName;
+            textMesh.characterSize = _labelCharacterSize;
+            textMesh.fontSize = 64;
+            textMesh.anchor = TextAnchor.MiddleCenter;
+            textMesh.alignment = TextAlignment.Center;
+            textMesh.color = Color.white;
+
+            // 한글 표시를 위해 OS 폰트(맑은 고딕) 사용 — 실패 시 기본 폰트로 폴백
+            Font koreanFont = Font.CreateDynamicFontFromOSFont("Malgun Gothic", 64);
+            if (koreanFont != null)
+            {
+                textMesh.font = koreanFont;
+                labelObject.GetComponent<MeshRenderer>().material = koreanFont.material;
+            }
+        }
+
+        private void Update()
+        {
+            if (_itemPickup == null || !Input.GetKeyDown(_interactKey))
+            {
+                return;
+            }
+
+            // 플레이어가 통 근처에 있고, 화면 중앙 에임이 이 통을 조준하고 있을 때만 반응한다
+            Vector3 toPlayer = _itemPickup.transform.position - transform.position;
+            toPlayer.y = 0f;
+            if (toPlayer.sqrMagnitude > _interactRange * _interactRange || !IsAimedAt())
+            {
+                return;
+            }
+
+            if (_itemPickup.IsHoldingItem)
+            {
+                TryInsert();
+            }
+            else
+            {
+                TryDispense();
+            }
+        }
+
+        /// <summary>화면 중앙 레이가 이 통의 콜라이더에 먼저 닿는지 판정한다 (이웃 통과의 구분).</summary>
+        private bool IsAimedAt()
+        {
+            if (_camera == null || _aimCollider == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
+                && hit.collider == _aimCollider;
+        }
+
+        /// <summary>
+        /// 손에 든 아이템이 이 통의 재료이면 낱개 수만큼 통에 채운다.
+        /// 묶음(썰린 재료 여러 장)은 남은 공간만큼 부분 수납되고, 넘치는 조각은 손에 남는다.
+        /// </summary>
+        private void TryInsert()
+        {
+            int space = _maxCount - _stockVisuals.Count;
+            if (space <= 0)
+            {
+                return; // 통이 가득 참
+            }
+
+            PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
+            if (!held.name.StartsWith(_acceptedNamePrefix))
+            {
+                return; // 이 통의 재료가 아니다
+            }
+
+            int insertCount = Mathf.Min(space, held.UnitCount);
+            for (int i = 0; i < insertCount; i++)
+            {
+                AddStockVisual();
+            }
+
+            // 낱개 소모 — 전부 소모됐으면 실물 자체를 정리한다 (통은 "종류+수량"만 저장)
+            if (held.ConsumeUnits(insertCount) == 0)
+            {
+                PickupableItem item = _itemPickup.TakeHeldItem();
+                Destroy(item.gameObject);
+            }
+        }
+
+        /// <summary>통에서 재료를 하나 꺼내 실물 아이템으로 만들어 플레이어 손에 들려준다.</summary>
+        private void TryDispense()
+        {
+            if (_stockVisuals.Count == 0)
+            {
+                return; // 통이 비었다
+            }
+
+            GameObject item = Instantiate(_itemPrefab, transform.position + Vector3.up * 0.5f, Quaternion.identity);
+            item.name = string.IsNullOrEmpty(_dispensedItemName) ? _acceptedNamePrefix : _dispensedItemName;
+
+            // 내려놓기/쌓기 시 조준 대상이 될 수 있도록 콜라이더를 보장한다
+            if (item.GetComponentInChildren<Collider>() == null)
+            {
+                foreach (MeshFilter meshFilter in item.GetComponentsInChildren<MeshFilter>())
+                {
+                    meshFilter.gameObject.AddComponent<MeshCollider>();
+                }
+            }
+
+            PickupableItem pickupable = item.GetComponent<PickupableItem>();
+            if (pickupable == null)
+            {
+                pickupable = item.AddComponent<PickupableItem>();
+            }
+            pickupable.IsStackable = true;        // 같은 종류끼리 쌓기 허용 (가공 산출물과 동일 규약)
+            pickupable.OriginReturnEnabled = false; // 생성 지점(통 위)으로의 "되돌려놓기"는 통 넣기와 충돌하므로 차단
+
+            if (_itemPickup.TryGiveItem(pickupable))
+            {
+                RemoveTopStockVisual();
+            }
+            else
+            {
+                Destroy(item); // 인벤토리가 가득 차면 꺼내지 않는다 (재고 유지)
+            }
+        }
+
+        /// <summary>재고 모형 하나를 스택 맨 위에 추가한다. (콜라이더 제거 — 에임 레이는 통 콜라이더가 받는다)</summary>
+        private void AddStockVisual()
+        {
+            // 새 모형의 바닥이 현재 스택 꼭대기(비었으면 통 바닥)에 오도록 배치한다
+            float baseY = transform.position.y;
+            if (_stockVisuals.Count > 0)
+            {
+                Renderer topRenderer = _stockVisuals[_stockVisuals.Count - 1].GetComponentInChildren<Renderer>();
+                if (topRenderer != null)
+                {
+                    baseY = topRenderer.bounds.max.y;
+                }
+            }
+
+            GameObject visual = Instantiate(_itemPrefab, new Vector3(transform.position.x, baseY, transform.position.z), Quaternion.identity, transform);
+            foreach (Collider visualCollider in visual.GetComponentsInChildren<Collider>())
+            {
+                Destroy(visualCollider);
+            }
+
+            Renderer visualRenderer = visual.GetComponentInChildren<Renderer>();
+            if (visualRenderer != null)
+            {
+                // 프리팹 피벗이 모서리에 있어도 모형의 바운드 중심이 칸 중앙에 오도록 수평 정렬한다
+                Vector3 boundsOffset = visualRenderer.bounds.center - visual.transform.position;
+                visual.transform.position -= new Vector3(boundsOffset.x, 0f, boundsOffset.z);
+                visual.transform.position += Vector3.up * (baseY + 0.002f - visualRenderer.bounds.min.y);
+            }
+
+            _stockVisuals.Add(visual);
+        }
+
+        /// <summary>스택 맨 위의 재고 모형 하나를 제거한다.</summary>
+        private void RemoveTopStockVisual()
+        {
+            GameObject top = _stockVisuals[_stockVisuals.Count - 1];
+            _stockVisuals.RemoveAt(_stockVisuals.Count - 1);
+            Destroy(top);
+        }
+    }
+}

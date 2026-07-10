@@ -199,6 +199,14 @@ namespace Gameplay
 
         private void UpdateWaitingForFood()
         {
+            // 방어: 주문 참조가 유실된 경우(에디터 도메인 리로드 등) 매 프레임 예외를 던지는 대신 퇴장시킨다
+            if (CurrentOrder == null)
+            {
+                Debug.LogWarning($"[Customer] {name}: 대기 중 주문 참조가 유실되어 퇴장합니다.", this);
+                BeginLeaving();
+                return;
+            }
+
             // 음식이 도착했으면 식사 시작
             if (CurrentOrder.State == OrderState.Completed)
             {

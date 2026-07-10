@@ -23,6 +23,57 @@ namespace Scripts
         private Quaternion _originRotation;
         private Transform _originParent;
 
+        /// <summary>
+        /// 같은 종류끼리 쌓을 수 있는 아이템인지 여부.
+        /// 가공대(IngredientProcessor)가 산출물에만 true로 설정한다 — 선반 원물은 쌓기 대상이 아니다.
+        /// </summary>
+        public bool IsStackable { get; set; }
+
+        /// <summary>
+        /// F키 "원위치 되돌려놓기"의 대상이 되는지 여부.
+        /// 재료통(IngredientBin)에서 꺼낸 아이템은 생성 지점이 통 위라서 되돌려놓기가 의미가 없고
+        /// "통에 다시 넣기"와 충돌하므로, 통이 false로 설정한다.
+        /// </summary>
+        public bool OriginReturnEnabled { get; set; } = true;
+
+        /// <summary>이 아이템이 담고 있는 재료 낱개 수 (가공 산출 묶음이면 조각 수, 일반 아이템은 1).</summary>
+        public int UnitCount { get; private set; } = 1;
+
+        // 묶음일 때 낱개 조각의 시각 오브젝트 목록 (아래→위 순서). 단일 아이템이면 null.
+        private System.Collections.Generic.List<GameObject> _unitVisuals;
+
+        /// <summary>
+        /// 이 아이템을 여러 조각의 묶음으로 설정한다. 가공대(IngredientProcessor)가 산출 시 호출한다.
+        /// </summary>
+        /// <param name="unitVisuals">낱개 조각 오브젝트 목록 (아래→위 순서)</param>
+        public void SetAsBundle(System.Collections.Generic.List<GameObject> unitVisuals)
+        {
+            _unitVisuals = unitVisuals;
+            UnitCount = unitVisuals.Count;
+        }
+
+        /// <summary>
+        /// 낱개를 지정한 수만큼 소모한다(재료통에 넣을 때 사용). 묶음이면 위쪽 조각부터 시각적으로 제거된다.
+        /// 남은 낱개 수를 반환한다 — 0이면 호출자가 이 아이템 자체를 정리해야 한다.
+        /// </summary>
+        public int ConsumeUnits(int count)
+        {
+            int consumed = Mathf.Min(count, UnitCount);
+            UnitCount -= consumed;
+
+            if (_unitVisuals != null)
+            {
+                for (int i = 0; i < consumed && _unitVisuals.Count > 0; i++)
+                {
+                    GameObject top = _unitVisuals[_unitVisuals.Count - 1];
+                    _unitVisuals.RemoveAt(_unitVisuals.Count - 1);
+                    Destroy(top);
+                }
+            }
+
+            return UnitCount;
+        }
+
         /// <summary>원위치(월드 좌표). 되돌려놓기 거리 판정에 사용한다.</summary>
         public Vector3 OriginPosition => _originPosition;
 

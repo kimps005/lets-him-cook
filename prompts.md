@@ -866,3 +866,24 @@
   - 도마 IngredientProcessor에 Potato 레시피 추가 (기존 치즈·토마토·양파와 동일한 F 홀드 1.5초 썰기)
   - 창고에 오픈형 감자 상자 + 감자 5개 배치 (대걸레 양동이 옆)
   - 검증(플레이 모드): 감자 썰기 → Sliced_PotatoCut 묶음(3조각, UnitCount 3) 생성, 오염 강제 생성 → 레지스트리 등록 → FinishCleaning 제거 경로 정상, 콘솔 에러·경고 0건
+
+## 📌 26단계: AI 직원 전용 1인칭 카메라 (AICameraRig)
+
+### 사용자의 지시 프롬프트 원문
+> player 씬에 있는 player를 복사해서 ai로 대체 했어 이제 이거에 관해서 만들거니까 ai 전용 카메라를 다시 만들자 1인칭 시점만 있으면 되고 플레이어가 버튼을 눌러서 말로 명령을 내리면 ai 직원이 그걸 따르게 할거니까 이것도 생각하고 있어
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 기존 CameraRig(3인칭 토글·댄스 관찰·벽 충돌 포함 풀옵션)를 쓰지 않고, 1인칭 앵커 추적만 수행하는 경량 `AICameraRig`를 신규 작성. Player 씬에 별도 카메라 오브젝트(`AICamera`)로 배치.
+- **의사결정**:
+  - **의존성 최소화**: `Player_Movement`를 참조하지 않고 앵커 `Transform`만 참조 — 추후 음성 명령 기반 AI 이동 로직(예: NavMesh 에이전트)으로 교체돼도 카메라는 무수정 동작 (인터페이스 분리 원칙)
+  - **마우스 피치 유지(사용자 선택)**: 현재 AI에 Player_Movement가 남아 있어 WASD/마우스로 직접 조종하며 테스트하는 단계 — 상하 시점 조절을 남기고, AI 자율 이동 전환 시 이 부분만 걷어내면 됨
+  - **별도 카메라 배치(사용자 선택)**: Main Camera(기존 CameraRig)는 유지하고 depth 1 카메라를 추가 — 화면에는 depth가 높은 AI 1인칭이 표시됨. AudioListener는 Main Camera 것을 공유(중복 방지)
+  - **알려진 제약**: Player_ItemPickup·IngredientBin·BurgerAssembler는 `Camera.main`(MainCamera 태그)을 캐싱하므로, 태그가 없는 AICamera 기준이 아닌 구석에 멈춘 Main Camera 기준으로 조준 레이를 쏨 — AI 조작으로 상호작용 테스트가 필요해지는 시점에 MainCamera 태그 이전 여부 결정 필요
+
+### 🕒 [2026-07-13 13:17] - AICameraRig 신규 작성 및 Player 씬 AICamera 배치
+- **변경 목적**: Player 씬의 플레이어가 AI로 대체됨에 따라, AI 직원 관찰/개발용 1인칭 전용 카메라 구축
+- **수정/추가된 파일**: [AICameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/AICameraRig.cs) (신규), [Player.unity](file:///C:/mainproject/Assets/Scene/Player.unity) (수정)
+- **세부 변경점**:
+  - `AICameraRig`: LateUpdate에서 `_firstPersonAnchor` 위치·회전 추적 + 마우스 상하 피치(-60°~80°) 합성. 3인칭/댄스/토글/벽충돌 로직 전부 배제
+  - Player 씬에 `AICamera` 오브젝트 신설 (Camera depth 1 + AICameraRig, `AI/FirstPersonCameraAnchor` 연결, AudioListener 미부착)
+  - 검증(플레이 모드): AICamera 시점 스크린샷으로 AI 머리 높이 1인칭 시점(전방 바닥의 픽업 아이템들) 확인, 컴파일 에러·경고 0건

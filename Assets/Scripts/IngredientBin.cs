@@ -29,9 +29,13 @@ namespace Scripts
         [SerializeField] private int _initialCount = 0;
 
         [Header("라벨 설정")]
-        [Tooltip("칸 앞에 표시할 재료 이름 (예: 썰린 치즈)")]
+        [Tooltip("칸 앞뒤에 표시할 재료 이름 (예: 썰린 치즈)")]
         [SerializeField] private string _displayName;
         [SerializeField] private float _labelCharacterSize = 0.014f;
+
+        // 재고 모형을 쌓기 시작할 지점의 로컬 오프셋 — 칸 뒤쪽(조립대 방향, -z) 끝.
+        // 조립 동선이 진열대 뒤편에 있으므로 꺼내기 쉽도록 뒤에서부터 배치한다.
+        private static readonly Vector3 STOCK_LOCAL_OFFSET = new Vector3(0f, 0f, -1.1f);
 
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
@@ -68,7 +72,7 @@ namespace Scripts
                 Destroy(transform.GetChild(i).gameObject);
             }
 
-            CreateLabel();
+            CreateLabels();
 
             for (int i = 0; i < Mathf.Min(_initialCount, _maxCount); i++)
             {
@@ -76,18 +80,26 @@ namespace Scripts
             }
         }
 
-        /// <summary>칸 앞(직원 쪽)에 재료 이름 라벨을 만든다. 어떤 칸에 무엇이 들어가는지 표시.</summary>
-        private void CreateLabel()
+        /// <summary>칸 앞뒤 양면에 재료 이름 라벨을 만든다. 어떤 칸에 무엇이 들어가는지 표시.</summary>
+        private void CreateLabels()
         {
             if (string.IsNullOrEmpty(_displayName))
             {
                 return;
             }
 
-            var labelObject = new GameObject("Label");
+            // 손님 쪽(+z)과 조립대 쪽(-z) 각각 하나씩 — 뒤편 조립 동선에서도 읽을 수 있게 한다
+            CreateLabel("Label_Front", new Vector3(0f, 0.35f, 0.38f), Quaternion.Euler(35f, 180f, 0f));
+            CreateLabel("Label_Back", new Vector3(0f, 0.35f, -1.38f), Quaternion.Euler(35f, 0f, 0f));
+        }
+
+        /// <summary>지정한 위치/방향으로 재료 이름 TextMesh 라벨 하나를 생성한다.</summary>
+        private void CreateLabel(string objectName, Vector3 localPosition, Quaternion localRotation)
+        {
+            var labelObject = new GameObject(objectName);
             labelObject.transform.SetParent(transform, false);
-            labelObject.transform.localPosition = new Vector3(0f, 0.35f, 0.38f); // 통 위 직원 쪽
-            labelObject.transform.localRotation = Quaternion.Euler(35f, 180f, 0f); // 직원 시선을 향해 기울임
+            labelObject.transform.localPosition = localPosition;
+            labelObject.transform.localRotation = localRotation; // 보는 시선을 향해 기울임
 
             var textMesh = labelObject.AddComponent<TextMesh>();
             textMesh.text = _displayName;
@@ -113,10 +125,16 @@ namespace Scripts
                 return;
             }
 
-            // 플레이어가 통 근처에 있고, 화면 중앙 에임이 이 통을 조준하고 있을 때만 반응한다
-            Vector3 toPlayer = _itemPickup.transform.position - transform.position;
+            // 화면 중앙 에임이 이 통을 조준 중이고, 조준 지점이 플레이어와 충분히 가까울 때만 반응한다.
+            // 거리 기준을 통 피벗이 아닌 조준 지점으로 잡아, 칸이 깊어도 앞/뒤 어느 쪽에서든 상호작용된다.
+            if (!IsAimedAt(out Vector3 aimPoint))
+            {
+                return;
+            }
+
+            Vector3 toPlayer = _itemPickup.transform.position - aimPoint;
             toPlayer.y = 0f;
-            if (toPlayer.sqrMagnitude > _interactRange * _interactRange || !IsAimedAt())
+            if (toPlayer.sqrMagnitude > _interactRange * _interactRange)
             {
                 return;
             }
@@ -131,17 +149,27 @@ namespace Scripts
             }
         }
 
-        /// <summary>화면 중앙 레이가 이 통의 콜라이더에 먼저 닿는지 판정한다 (이웃 통과의 구분).</summary>
-        private bool IsAimedAt()
+        /// <summary>
+        /// 화면 중앙 레이가 이 통의 콜라이더에 먼저 닿는지 판정한다 (이웃 통과의 구분).
+        /// 닿았으면 조준 지점을 함께 돌려줘 거리 판정의 기준으로 쓴다.
+        /// </summary>
+        private bool IsAimedAt(out Vector3 aimPoint)
         {
+            aimPoint = Vector3.zero;
             if (_camera == null || _aimCollider == null)
             {
                 return false;
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
-                && hit.collider == _aimCollider;
+            if (Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
+                && hit.collider == _aimCollider)
+            {
+                aimPoint = hit.point;
+                return true;
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -217,6 +245,9 @@ namespace Scripts
         /// <summary>재고 모형 하나를 스택 맨 위에 추가한다. (콜라이더 제거 — 에임 레이는 통 콜라이더가 받는다)</summary>
         private void AddStockVisual()
         {
+            // 재고는 칸의 뒤쪽 끝(조립대 방향)에 쌓는다 — 뒤편에서 조립하며 꺼내기 쉽게
+            Vector3 anchor = transform.TransformPoint(STOCK_LOCAL_OFFSET);
+
             // 새 모형의 바닥이 현재 스택 꼭대기(비었으면 통 바닥)에 오도록 배치한다
             float baseY = transform.position.y;
             if (_stockVisuals.Count > 0)
@@ -228,7 +259,7 @@ namespace Scripts
                 }
             }
 
-            GameObject visual = Instantiate(_itemPrefab, new Vector3(transform.position.x, baseY, transform.position.z), Quaternion.identity, transform);
+            GameObject visual = Instantiate(_itemPrefab, new Vector3(anchor.x, baseY, anchor.z), Quaternion.identity, transform);
             foreach (Collider visualCollider in visual.GetComponentsInChildren<Collider>())
             {
                 Destroy(visualCollider);

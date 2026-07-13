@@ -78,6 +78,7 @@ namespace Gameplay
         private Vector3 _seatEntryPoint; // 좌석 진입 경유지 (통로→좌석 꺾임 지점, 입장/퇴장 공용)
         private bool _hasSeatEntry;
         private bool _passedSeatEntry;
+        private GameObject _deliveredFood; // 서빙된 음식 모형 — 손님이 떠날 때 함께 정리한다
 
         /// <summary>
         /// 스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지/팁 설정을 주입한다.
@@ -131,6 +132,15 @@ namespace Gameplay
         public void SetWaitPoint(Vector3 waitPoint)
         {
             _waitPoint = waitPoint;
+        }
+
+        /// <summary>
+        /// 서빙 시스템(ServingTray)이 테이블에 놓은 음식 모형을 등록한다.
+        /// 등록된 모형은 손님이 떠날 때(BeginLeaving) 테이블에서 함께 정리된다.
+        /// </summary>
+        public void ReceiveFood(GameObject foodModel)
+        {
+            _deliveredFood = foodModel;
         }
 
         /// <summary>
@@ -395,6 +405,13 @@ namespace Gameplay
 
         private void BeginLeaving()
         {
+            // 식사를 마친(또는 취소된) 테이블 위 음식 모형을 정리한다
+            if (_deliveredFood != null)
+            {
+                Destroy(_deliveredFood);
+                _deliveredFood = null;
+            }
+
             // 퇴장 시작 시점에 좌석을 반납해 다음 손님이 배정될 수 있게 한다
             _seat.Release();
             _passedApproach = _hasSeatEntry; // 옆면 진입 좌석은 등받이 뒤 접근점을 생략하고 바로 진입 지점으로 나간다

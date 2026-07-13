@@ -280,6 +280,13 @@ namespace Scripts
                 return null;
             }
 
+            // 빈손 전용 줍기 대상(서빙 트레이 등)은 아이템을 든 동안 조준 대상에서 제외한다
+            // — 음식을 든 채 트레이를 조준한 F가 "트레이 줍기"가 아닌 "트레이에 적재"로 동작하게 한다
+            if (item.AimPickupRequiresEmptyHand && _heldSlotIndex >= 0)
+            {
+                return null;
+            }
+
             // 이미 인벤토리에 있거나, 조준은 됐지만 플레이어에게서 너무 먼 아이템은 제외
             if (System.Array.IndexOf(_inventory, item) >= 0 ||
                 HorizontalSqrDistance(item.transform.position) > _pickupRange * _pickupRange)

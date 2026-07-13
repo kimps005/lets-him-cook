@@ -36,6 +36,12 @@ namespace Scripts
         /// </summary>
         public bool OriginReturnEnabled { get; set; } = true;
 
+        /// <summary>
+        /// true면 빈손일 때만 에임 줍기(F)의 대상이 된다.
+        /// 서빙 트레이처럼 "아이템을 든 채 조준-F"가 별도 동작(적재)으로 쓰이는 오브젝트가 설정한다.
+        /// </summary>
+        public bool AimPickupRequiresEmptyHand { get; set; }
+
         /// <summary>이 아이템이 담고 있는 재료 낱개 수 (가공 산출 묶음이면 조각 수, 일반 아이템은 1).</summary>
         public int UnitCount { get; private set; } = 1;
 

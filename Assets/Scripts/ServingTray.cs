@@ -52,6 +52,7 @@ namespace Scripts
         [SerializeField] private MachineMenuMapping[] _machineMenus;
 
         private Player_ItemPickup _itemPickup;
+        private Actor _playerActor; // F키 입력부가 공용 함수(TryLoadFrom/TryServeFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
         private PickupableItem _trayPickupable;
 
@@ -72,6 +73,7 @@ namespace Scripts
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
 
             // 방어적 검증: 슬롯 앵커가 없으면 적재가 불가능하므로 경고 후 비활성화한다
@@ -92,12 +94,13 @@ namespace Scripts
             }
 
             // 플레이어가 이 트레이를 들고 있으면: 근처의 기다리는 손님에게 서빙을 시도한다
-            if (IsTrayHeld())
+            // (로직 본문은 AI와 같은 공용 함수를 호출한다 — F는 조준으로 대상을 정한 뒤 위임만 한다)
+            if (IsTrayHeldBy(_playerActor))
             {
                 // 같은 프레임의 F가 이미 "조준한 아이템 줍기"로 소비됐다면 서빙하지 않는다
                 if (_itemPickup.CurrentPickupCandidate == null)
                 {
-                    TryServeNearbyCustomer();
+                    TryServeFrom(_playerActor);
                 }
                 return;
             }
@@ -106,9 +109,9 @@ namespace Scripts
             // 같은 프레임의 F가 "트레이 위 음식 줍기"로 소비된 직후라면 관여하지 않는다 —
             // 방금 집은 음식이 곧바로 트레이에 재적재되는 이중 처리를 막는다. (서빙 가드와 동일 규약)
             if (_itemPickup.CurrentPickupCandidate == null &&
-                _itemPickup.IsHoldingItem && IsPlayerInRange(transform.position) && IsAimedAt())
+                _playerActor.IsHoldingItem && IsActorInRange(_playerActor, transform.position) && IsAimedAt())
             {
-                TryLoadHeldItem();
+                TryLoadFrom(_playerActor);
             }
         }
 
@@ -127,11 +130,10 @@ namespace Scripts
             }
         }
 
-        /// <summary>플레이어가 이 트레이를 지금 손에 들고 있는지 판정한다.</summary>
-        private bool IsTrayHeld()
+        /// <summary>행위자가 이 트레이를 지금 손에 들고 있는지 판정한다.</summary>
+        private bool IsTrayHeldBy(Actor actor)
         {
-            return _itemPickup.IsHoldingItem &&
-                   _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex) == _trayPickupable;
+            return actor.IsHoldingItem && actor.HeldItem == _trayPickupable;
         }
 
         /// <summary>화면 중앙 레이가 트레이(또는 트레이 위 음식)에 닿는지 판정한다.</summary>
@@ -147,22 +149,31 @@ namespace Scripts
                 && hit.collider.transform.IsChildOf(transform);
         }
 
-        /// <summary>손에 든 아이템이 서빙 가능한 완성 음식이면 빈 슬롯에 적재한다.</summary>
-        private void TryLoadHeldItem()
+        /// <summary>
+        /// 행위자가 손에 든 완성 음식을 빈 슬롯에 적재한다 — F키/AI 공용 진입점.
+        /// 실패 사유: hand_empty / not_food(완성 음식 아님) / tray_full.
+        /// </summary>
+        public ActionResult TryLoadFrom(Actor actor)
         {
-            PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
+            if (!actor.IsHoldingItem)
+            {
+                return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
+            }
+
+            PickupableItem held = actor.HeldItem;
             if (!IsServableName(held.name))
             {
-                return; // 완성 음식이 아닌 아이템(재료 등)은 트레이에 올릴 수 없다
+                return ActionResult.Fail(ActionResult.REASON_NOT_FOOD,
+                    held.name + "은(는) 완성 음식이 아님 — 버거/포장 감자튀김/콜라만 적재 가능");
             }
 
             int slotIndex = FindFreeSlotIndex();
             if (slotIndex < 0)
             {
-                return; // 트레이가 가득 찼다
+                return ActionResult.Fail(ActionResult.REASON_TRAY_FULL, "슬롯 " + _loadedItems.Length + "칸 모두 사용 중");
             }
 
-            PickupableItem item = _itemPickup.TakeHeldItem();
+            PickupableItem item = actor.TakeHeldItem();
             item.transform.SetParent(_slotAnchors[slotIndex], true);
             item.transform.rotation = Quaternion.identity;
             AlignToAnchor(item, _slotAnchors[slotIndex].position);
@@ -180,13 +191,16 @@ namespace Scripts
 
             _loadedItems[slotIndex] = item;
             Debug.Log($"[ServingTray] 적재: {item.name} (슬롯 {slotIndex + 1}/{_loadedItems.Length})");
+            return ActionResult.Ok(item.name + " 적재 (슬롯 " + (slotIndex + 1) + "/" + _loadedItems.Length + ")", transform);
         }
 
         /// <summary>
-        /// 서빙 반경 안에서 음식을 기다리는 손님 중, 트레이 위 음식과 주문이 일치하는
-        /// 가장 가까운 손님에게 음식을 전달한다. (F 입력 시에만 탐색하므로 매 프레임 비용 없음)
+        /// 행위자(이 트레이를 든 사람)의 서빙 반경 안에서 음식을 기다리는 손님 중, 트레이 위 음식과
+        /// 주문이 일치하는 가장 가까운 손님에게 음식을 전달한다 — F키/AI 공용 진입점.
+        /// 실패 사유: no_customer(반경 내 주문 일치 대기 손님 없음).
+        /// (호출 시에만 탐색하므로 매 프레임 비용 없음)
         /// </summary>
-        private void TryServeNearbyCustomer()
+        public ActionResult TryServeFrom(Actor actor)
         {
             Customer target = null;
             float bestSqrDistance = _serveRange * _serveRange;
@@ -198,7 +212,7 @@ namespace Scripts
                     continue;
                 }
 
-                Vector3 delta = customer.transform.position - _itemPickup.transform.position;
+                Vector3 delta = customer.transform.position - actor.transform.position;
                 delta.y = 0f;
                 if (delta.sqrMagnitude <= bestSqrDistance && FindLoadedItemIndex(customer.CurrentOrder.Menu) >= 0)
                 {
@@ -209,7 +223,8 @@ namespace Scripts
 
             if (target == null)
             {
-                return;
+                return ActionResult.Fail(ActionResult.REASON_NO_CUSTOMER,
+                    "반경 " + _serveRange + "m 내에 트레이 음식과 주문이 일치하는 대기 손님 없음");
             }
 
             int itemIndex = FindLoadedItemIndex(target.CurrentOrder.Menu);
@@ -228,6 +243,7 @@ namespace Scripts
             target.CurrentOrder.Complete();
             target.ReceiveFood(food.gameObject);
             Debug.Log($"[ServingTray] 서빙 완료: {food.name} → {target.name} ({target.CurrentOrder.Menu.displayName})");
+            return ActionResult.Ok("서빙 완료: " + food.name + " → " + target.CurrentOrder.Menu.displayName, target.transform);
         }
 
         /// <summary>음식 모형을 손님 앞 테이블 상판 위에 놓는다. (팁 생성과 동일한 상판 감지 방식)</summary>
@@ -348,10 +364,10 @@ namespace Scripts
                 anchor.z - bounds.center.z);
         }
 
-        /// <summary>플레이어가 지정 지점의 상호작용 범위(수평) 안에 있는지 판정한다.</summary>
-        private bool IsPlayerInRange(Vector3 point)
+        /// <summary>행위자가 지정 지점의 상호작용 범위(수평) 안에 있는지 판정한다.</summary>
+        private bool IsActorInRange(Actor actor, Vector3 point)
         {
-            Vector3 delta = _itemPickup.transform.position - point;
+            Vector3 delta = actor.transform.position - point;
             delta.y = 0f;
             return delta.sqrMagnitude <= _interactRange * _interactRange;
         }

@@ -59,7 +59,7 @@ namespace Scripts
         [Tooltip("재료가 놓일 가공대 위 지점 (비워두면 가공대 자신의 위치 + 위로 0.05m)")]
         [SerializeField] private Transform _itemAnchor;
 
-        [Tooltip("슬롯별 재료 배치 지점 — 개수가 용량보다 적으면 첫 지점을 공유한다 (비워두면 기본 지점 사용)")]
+        [Tooltip("슬롯별 재료 배치 지점 — 한 지점에는 재료/완성품이 하나만 놓인다 (비워두면 기본 지점 사용)")]
         [SerializeField] private Transform[] _slotAnchors;
 
         [Tooltip("가공 결과물이 놓일 지점 (비워두면 재료 지점과 동일) — 히터처럼 투입/산출 위치를 나눌 때 사용")]
@@ -80,12 +80,17 @@ namespace Scripts
         [SerializeField] private float _shakeSpeed = 40f;
 
         private Player_ItemPickup _itemPickup;
+        private Actor _playerActor; // F키 입력부가 공용 함수(TryPlaceFrom)에 넘기는 플레이어 행위자
         private readonly List<ProcessingSlot> _slots = new List<ProcessingSlot>(); // 올린 순서 유지 (FIFO)
-        private int _resultCursor; // 결과 지점 순환 인덱스
+        private PickupableItem[] _resultOccupants; // 결과 지점별 점유물 — 집어가기 전까지 그 자리를 막는다
+        private PickupableItem[] _anchorResultOccupants; // 슬롯 앵커 위에 남은 완성품 — 치우기 전까지 그 슬롯에 새 재료를 못 올린다
 
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _playerActor = PlayerActor.GetOrAttach(_itemPickup);
+            _resultOccupants = new PickupableItem[_resultAnchors != null ? _resultAnchors.Length : 0];
+            _anchorResultOccupants = new PickupableItem[_slotAnchors != null && _slotAnchors.Length > 0 ? _slotAnchors.Length : 1];
 
             // 방어적 검증: 레시피가 비어 있으면 가공대가 아무 일도 할 수 없으므로 경고 후 비활성화한다
             if (_recipes == null || _recipes.Length == 0)
@@ -120,11 +125,11 @@ namespace Scripts
                 return;
             }
 
-            // F를 누른 순간: 손에 든 가공 가능한 재료를 가공대 위에 올린다.
+            // F를 누른 순간: 손에 든 가공 가능한 재료를 가공대 위에 올린다 (AI와 같은 공용 함수 호출).
             // 재입력 모드에서는 올릴 것이 없을 때(빈손 등) 가장 오래된 재료를 즉시 가공한다.
             if (Input.GetKeyDown(_interactKey))
             {
-                bool placed = TryPlaceIngredient();
+                bool placed = _playerActor != null && TryPlaceFrom(_playerActor).Success;
                 if (!placed && _processOnPress && _slots.Count > 0 && !IsAimingAtPickupable())
                 {
                     FinishProcessing(_slots[0]);
@@ -173,40 +178,90 @@ namespace Scripts
             return _itemPickup.CurrentPickupCandidate != null;
         }
 
-        /// <summary>손에 든 아이템이 가공 가능한 재료이고 빈 슬롯이 있으면 가공대 위로 옮긴다. 올렸으면 true.</summary>
-        private bool TryPlaceIngredient()
+        /// <summary>
+        /// 행위자(플레이어/AI)가 손에 든 재료를 가공대 위에 올린다 — F키와 AI 명령의 공용 진입점.
+        /// 실패 사유: hand_empty(빈손) / station_full(용량 초과) / wrong_item(가공 불가 재료) /
+        /// occupied(완성품 미수거로 빈 앵커 없음).
+        /// </summary>
+        public ActionResult TryPlaceFrom(Actor actor)
         {
-            if (_slots.Count >= Mathf.Max(1, _capacity) || !_itemPickup.IsHoldingItem)
+            if (!actor.IsHoldingItem)
             {
-                return false;
+                return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
             }
 
-            PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
-            if (FindRecipe(held.name).resultPrefab == null)
+            if (_slots.Count >= Mathf.Max(1, _capacity))
             {
-                return false; // 가공할 수 없는 아이템은 올리지 않는다
+                return ActionResult.Fail(ActionResult.REASON_STATION_FULL,
+                    "동시 가공 한도 " + Mathf.Max(1, _capacity) + "개");
+            }
+
+            PickupableItem held = actor.HeldItem;
+            Recipe recipe = FindRecipe(held.name);
+            if (recipe.resultPrefab == null)
+            {
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                    held.name + "은(는) 이 가공대에서 가공할 수 없음");
+            }
+
+            // 재료가 가공 중이거나 완성품이 아직 놓여 있는 앵커는 점유 상태 —
+            // 빈 앵커가 하나도 없으면 완성품을 먼저 치워야 새 재료를 올릴 수 있다
+            int freeAnchorIndex;
+            if (!TryFindFreeAnchorIndex(out freeAnchorIndex))
+            {
+                return ActionResult.Fail(ActionResult.REASON_OCCUPIED, "완성품을 먼저 치워야 새 재료를 올릴 수 있음");
             }
 
             var slot = new ProcessingSlot
             {
-                item = _itemPickup.TakeHeldItem(),
+                item = actor.TakeHeldItem(),
                 timer = 0f,
-                anchorIndex = FindFreeAnchorIndex(),
+                anchorIndex = freeAnchorIndex,
             };
             slot.item.transform.SetPositionAndRotation(GetSlotAnchorPosition(slot.anchorIndex), Quaternion.identity);
             AlignPlacedItemToSurface(slot);
             _slots.Add(slot);
             // 콜라이더는 줍기 시점에 꺼진 상태를 유지한다 — 에임 줍기 대상에서 제외되어
             // 가공용 F 홀드가 "다시 줍기"와 충돌하지 않는다.
-            return true;
+            return ActionResult.Ok(held.name + " 투입 → " + _resultNamePrefix + recipe.resultPrefab.name, transform);
         }
 
-        /// <summary>아직 어떤 재료도 점유하지 않은 슬롯 앵커 번호를 찾는다.</summary>
-        private int FindFreeAnchorIndex()
+        /// <summary>
+        /// 재입력 모드(히터 포장) 전용: 가장 오래 올려져 있던 재료를 즉시 가공 완료한다.
+        /// 실패 사유: nothing_to_process(올려진 재료 없음) / output_full(결과 선반 가득).
+        /// </summary>
+        public ActionResult TryProcessOldest()
         {
-            int anchorCount = _slotAnchors != null && _slotAnchors.Length > 0 ? _slotAnchors.Length : 1;
-            for (int index = 0; index < anchorCount; index++)
+            if (!_processOnPress)
             {
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM, "재입력(포장) 방식 가공대가 아님");
+            }
+
+            if (_slots.Count == 0)
+            {
+                return ActionResult.Fail(ActionResult.REASON_NOTHING_TO_PROCESS, "올려진 재료 없음");
+            }
+
+            return FinishProcessing(_slots[0])
+                ? ActionResult.Ok("포장 완료", transform)
+                : ActionResult.Fail(ActionResult.REASON_OUTPUT_FULL, "결과 선반이 가득 참 — 먼저 치워야 함");
+        }
+
+        /// <summary>
+        /// 가공 중인 재료도, 아직 안 치운 완성품도 없는 빈 슬롯 앵커 번호를 찾는다.
+        /// 모든 앵커가 점유 중이면 false — 완성품을 치우기 전까지 새 재료 배치가 막힌다.
+        /// </summary>
+        private bool TryFindFreeAnchorIndex(out int freeIndex)
+        {
+            ReleaseTakenAnchorResults();
+            for (int index = 0; index < _anchorResultOccupants.Length; index++)
+            {
+                // 완성품이 아직 그 자리에 남아 있으면 점유 상태 (파괴된 점유물은 유니티 null 판정으로 자동 해제)
+                if (_anchorResultOccupants[index] != null)
+                {
+                    continue;
+                }
+
                 bool occupied = false;
                 foreach (ProcessingSlot slot in _slots)
                 {
@@ -218,10 +273,12 @@ namespace Scripts
                 }
                 if (!occupied)
                 {
-                    return index;
+                    freeIndex = index;
+                    return true;
                 }
             }
-            return 0; // 앵커가 용량보다 적으면 첫 지점을 공유한다
+            freeIndex = -1;
+            return false;
         }
 
         /// <summary>
@@ -247,15 +304,24 @@ namespace Scripts
         /// <summary>
         /// 가공 완료: 원물을 파괴하고 결과 조각들을 "하나의 묶음"으로 가공대 위에 쌓아 생성한다.
         /// 묶음은 F 한 번에 통째로 들리며(UnitCount = 조각 수), 재료통에 넣으면 조각 수만큼 채워진다.
+        /// 결과 선반이 가득 차 완료를 보류하면 false를 반환한다.
         /// </summary>
-        private void FinishProcessing(ProcessingSlot processingSlot)
+        private bool FinishProcessing(ProcessingSlot processingSlot)
         {
+            // 결과 배치 지점 확보 — 결과 지점 배열을 쓰는 가공대(히터 포장 선반)는
+            // 모든 자리가 차 있으면 완료를 보류한다 (원물은 가공대 위에 그대로 남는다)
+            Vector3 resultAnchor;
+            int resultSlotIndex;
+            if (!TryGetResultAnchor(processingSlot.anchorIndex, out resultAnchor, out resultSlotIndex))
+            {
+                return false;
+            }
+
             Recipe recipe = FindRecipe(processingSlot.item.name);
             Destroy(processingSlot.item.gameObject);
             _slots.Remove(processingSlot);
 
             int count = Mathf.Max(1, recipe.resultCount);
-            Vector3 resultAnchor = GetResultAnchorPosition(processingSlot.anchorIndex);
 
             // 묶음의 부모 오브젝트 — 이름이 재료통 허용 접두사와 매칭 규약의 기준이 된다
             GameObject bundle = new GameObject(_resultNamePrefix + recipe.resultPrefab.name);
@@ -295,7 +361,20 @@ namespace Scripts
             pickupable.IsStackable = true;
             pickupable.SetAsBundle(unitVisuals);
 
+            if (resultSlotIndex >= 0)
+            {
+                _resultOccupants[resultSlotIndex] = pickupable; // 집어갈 때까지 이 자리는 점유 상태
+            }
+            else if ((_resultAnchors == null || _resultAnchors.Length == 0) && _resultAnchor == null)
+            {
+                // 결과물이 가공하던 슬롯 자리(튀김 바스켓, 컵 앵커 등)에 그대로 남는 경우 —
+                // 집어갈 때까지 그 슬롯을 점유해 새 재료가 겹쳐 올라가지 않게 한다
+                int occupantIndex = Mathf.Min(processingSlot.anchorIndex, _anchorResultOccupants.Length - 1);
+                _anchorResultOccupants[occupantIndex] = pickupable;
+            }
+
             Debug.Log($"[IngredientProcessor] 가공 완료: {recipe.resultPrefab.name} x{count} (묶음)");
+            return true;
         }
 
         /// <summary>가공하는 동안 재료를 좌우로 흔들어 진행 중임을 보여준다.</summary>
@@ -346,22 +425,81 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 결과물 배치 지점. 결과 지점 배열이 있으면 완료 순서대로 돌아가며 사용하고(히터 앞 선반),
-        /// 단일 결과 앵커가 있으면 그 지점을, 둘 다 없으면 "가공된 슬롯 자리"에 그대로 놓는다
-        /// (튀긴 감자가 자기 바스켓에, 구운 패티가 굽던 자리에 남는 동작).
+        /// 결과물이 놓일 지점을 정한다.
+        /// - 결과 지점 배열이 있으면(히터 앞 선반): 결과물이 남아 있지 않은 빈 자리를 찾고,
+        ///   모든 자리가 차 있으면 false를 반환해 가공 완료 자체를 보류시킨다.
+        /// - 배열이 없으면: 단일 결과 앵커 또는 "가공된 슬롯 자리"에 그대로 놓는다 (항상 성공 —
+        ///   튀긴 감자가 자기 바스켓에, 구운 패티가 굽던 자리에 남는 동작).
         /// </summary>
-        private Vector3 GetResultAnchorPosition(int slotAnchorIndex)
+        private bool TryGetResultAnchor(int slotAnchorIndex, out Vector3 position, out int resultSlotIndex)
         {
+            resultSlotIndex = -1;
+
             if (_resultAnchors != null && _resultAnchors.Length > 0)
             {
-                Transform anchor = _resultAnchors[_resultCursor % _resultAnchors.Length];
-                _resultCursor++;
-                if (anchor != null)
+                ReleaseTakenResults();
+                for (int i = 0; i < _resultAnchors.Length; i++)
                 {
-                    return anchor.position;
+                    // 파괴된 점유물은 유니티 null 판정으로 자동으로 빈 자리 취급된다
+                    if (_resultAnchors[i] != null && _resultOccupants[i] == null)
+                    {
+                        resultSlotIndex = i;
+                        position = _resultAnchors[i].position;
+                        return true;
+                    }
+                }
+                position = Vector3.zero;
+                return false; // 결과 선반이 가득 참 — 추가 배치 불가
+            }
+
+            position = _resultAnchor != null ? _resultAnchor.position : GetSlotAnchorPosition(slotAnchorIndex);
+            return true;
+        }
+
+        /// <summary>
+        /// 플레이어가 집어간 결과물의 자리를 비워 다음 배치를 허용한다.
+        /// 선반 위 결과물은 부모 없이 생성되므로, 부모가 생겼다면 손/트레이로 옮겨진 것이다.
+        /// </summary>
+        private void ReleaseTakenResults()
+        {
+            for (int i = 0; i < _resultOccupants.Length; i++)
+            {
+                if (_resultOccupants[i] != null && _resultAnchors[i] != null &&
+                    HasOccupantLeft(_resultOccupants[i], _resultAnchors[i].position))
+                {
+                    _resultOccupants[i] = null;
                 }
             }
-            return _resultAnchor != null ? _resultAnchor.position : GetSlotAnchorPosition(slotAnchorIndex);
+        }
+
+        /// <summary>
+        /// 슬롯 앵커 위 완성품이 자리를 떠났으면 그 슬롯 점유를 해제한다.
+        /// 파괴된 완성품은 유니티 null 판정으로 TryFindFreeAnchorIndex에서 자동으로 빈 자리 취급된다.
+        /// </summary>
+        private void ReleaseTakenAnchorResults()
+        {
+            for (int i = 0; i < _anchorResultOccupants.Length; i++)
+            {
+                if (_anchorResultOccupants[i] != null &&
+                    HasOccupantLeft(_anchorResultOccupants[i], GetSlotAnchorPosition(i)))
+                {
+                    _anchorResultOccupants[i] = null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 완성품이 원래 놓인 자리를 떠났는지 판정한다 — 아래 셋 중 하나면 자리가 비워진 것이다.
+        /// ① 부모가 생김(플레이어 손/트레이로 이동) ② 비활성화됨(인벤토리 수납)
+        /// ③ 앵커에서 0.5m 이상 떨어짐(다른 곳에 내려놓음)
+        /// </summary>
+        private static bool HasOccupantLeft(PickupableItem occupant, Vector3 anchorPosition)
+        {
+            if (occupant.transform.parent != null || !occupant.gameObject.activeInHierarchy)
+            {
+                return true;
+            }
+            return (occupant.transform.position - anchorPosition).sqrMagnitude > 0.25f;
         }
     }
 }

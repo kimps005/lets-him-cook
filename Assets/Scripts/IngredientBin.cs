@@ -43,6 +43,7 @@ namespace Scripts
         [SerializeField] private float _aimRayDistance = 8f;
 
         private Player_ItemPickup _itemPickup;
+        private Actor _playerActor; // F키 입력부가 공용 함수(TakeFrom/InsertFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
 
@@ -55,6 +56,7 @@ namespace Scripts
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
             _aimCollider = GetComponent<BoxCollider>();
 
@@ -139,13 +141,14 @@ namespace Scripts
                 return;
             }
 
-            if (_itemPickup.IsHoldingItem)
+            // 로직 본문은 AI와 같은 공용 함수를 호출한다 — F는 조준으로 대상을 정한 뒤 위임만 한다
+            if (_playerActor.IsHoldingItem)
             {
-                TryInsert();
+                InsertFrom(_playerActor);
             }
             else
             {
-                TryDispense();
+                TakeFrom(_playerActor);
             }
         }
 
@@ -173,21 +176,28 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 손에 든 아이템이 이 통의 재료이면 낱개 수만큼 통에 채운다.
+        /// 행위자가 손에 든 아이템이 이 통의 재료이면 낱개 수만큼 통에 채운다 — F키/AI 공용 진입점.
         /// 묶음(썰린 재료 여러 장)은 남은 공간만큼 부분 수납되고, 넘치는 조각은 손에 남는다.
+        /// 실패 사유: hand_empty / bin_full / wrong_item.
         /// </summary>
-        private void TryInsert()
+        public ActionResult InsertFrom(Actor actor)
         {
+            if (!actor.IsHoldingItem)
+            {
+                return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
+            }
+
             int space = _maxCount - _stockVisuals.Count;
             if (space <= 0)
             {
-                return; // 통이 가득 참
+                return ActionResult.Fail(ActionResult.REASON_BIN_FULL, "최대 " + _maxCount + "개");
             }
 
-            PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
+            PickupableItem held = actor.HeldItem;
             if (!held.name.StartsWith(_acceptedNamePrefix))
             {
-                return; // 이 통의 재료가 아니다
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                    "이 통의 재료(" + _displayName + ")가 아님: " + held.name);
             }
 
             int insertCount = Mathf.Min(space, held.UnitCount);
@@ -199,17 +209,22 @@ namespace Scripts
             // 낱개 소모 — 전부 소모됐으면 실물 자체를 정리한다 (통은 "종류+수량"만 저장)
             if (held.ConsumeUnits(insertCount) == 0)
             {
-                PickupableItem item = _itemPickup.TakeHeldItem();
+                PickupableItem item = actor.TakeHeldItem();
                 Destroy(item.gameObject);
             }
+
+            return ActionResult.Ok(_displayName + " " + insertCount + "개 수납 (재고 " + Count + "/" + _maxCount + ")", transform);
         }
 
-        /// <summary>통에서 재료를 하나 꺼내 실물 아이템으로 만들어 플레이어 손에 들려준다.</summary>
-        private void TryDispense()
+        /// <summary>
+        /// 통에서 재료를 하나 꺼내 실물 아이템으로 만들어 행위자 손에 들려준다 — F키/AI 공용 진입점.
+        /// 실패 사유: bin_empty / hands_full(손·인벤토리 가득).
+        /// </summary>
+        public ActionResult TakeFrom(Actor actor)
         {
             if (_stockVisuals.Count == 0)
             {
-                return; // 통이 비었다
+                return ActionResult.Fail(ActionResult.REASON_BIN_EMPTY, _displayName + " 재고 없음");
             }
 
             GameObject item = Instantiate(_itemPrefab, transform.position + Vector3.up * 0.5f, Quaternion.identity);
@@ -232,14 +247,14 @@ namespace Scripts
             pickupable.IsStackable = true;        // 같은 종류끼리 쌓기 허용 (가공 산출물과 동일 규약)
             pickupable.OriginReturnEnabled = false; // 생성 지점(통 위)으로의 "되돌려놓기"는 통 넣기와 충돌하므로 차단
 
-            if (_itemPickup.TryGiveItem(pickupable))
+            if (!actor.TryReceiveItem(pickupable))
             {
-                RemoveTopStockVisual();
+                Destroy(item); // 손(인벤토리)이 가득 차면 꺼내지 않는다 (재고 유지)
+                return ActionResult.Fail(ActionResult.REASON_HANDS_FULL);
             }
-            else
-            {
-                Destroy(item); // 인벤토리가 가득 차면 꺼내지 않는다 (재고 유지)
-            }
+
+            RemoveTopStockVisual();
+            return ActionResult.Ok(item.name + " 꺼냄 (재고 " + Count + "/" + _maxCount + ")", transform);
         }
 
         /// <summary>재고 모형 하나를 스택 맨 위에 추가한다. (콜라이더 제거 — 에임 레이는 통 콜라이더가 받는다)</summary>

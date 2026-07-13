@@ -1305,3 +1305,97 @@
   - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — 적재 분기 F 소비 가드)
 - **세부 변경점**:
   - 검증(플레이 모드): 트레이+버거 적재 상태에서 줍기 시뮬레이션 → 가드 차단으로 트레이가 손에 유지, 버거 개별 줍기도 정상, 콘솔 에러·경고 0건
+
+
+## 📌 47단계: 히터 감자 두 줄 배치 + 포장 선반 가득 참 차단
+
+### 사용자의 지시 프롬프트
+> 여기에 감자 5개 배치하는거 일자가 아니라 앞에 2개 뒤에 3개로 두줄 배치로 바꿔줘 그리고 앞에 캡을 씌어서 배치하는거 5개가 꽉 채워져 있으면 추가로 배치 안되게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **배치 변경**: 히터(SI_Prop_FriesHeater_01)의 투입 슬롯 HeatSlot_1~5가 일자 한 줄(로컬 z -0.2, x ±0.52 간격 0.26)이어서 앞줄 2개(로컬 z -0.05, x ±0.175) / 뒷줄 3개(로컬 z -0.35, x 0·±0.35)의 두 줄 격자로 재배치. 임시 마커 스크린샷으로 박스 내부 수납 확인.
+- **문제 진단(Root Cause)**: 포장 결과물(Packed_Fries)이 놓이는 앞 선반(ResultSlot_1~5)은 `_resultCursor` 단순 순환(모듈러 인덱싱)이라 5자리가 모두 차 있어도 기존 결과물 위에 겹쳐 계속 생성됐다.
+- **해결 방안**: 순환 커서를 **점유 추적 배열**(`_resultOccupants`)로 교체 — 결과물 생성 시 자리를 점유로 기록하고, 부모가 생기면(줍기 시 SetParent(_handBone) 규약) 자리를 해제한다. `TryGetResultAnchor`가 빈 자리 탐색에 실패하면 `FinishProcessing`이 완료를 보류해 원물이 히터 위에 남는다(파괴·유실 없음). 결과 앵커 배열을 쓰지 않는 그릴/튀김기 경로는 기존 동작 그대로.
+
+### 🕒 [2026-07-13 17:45] - 히터 슬롯 두 줄 재배치 및 포장 선반 점유 가드
+- **변경 목적**: 히터 감자 5개를 앞 2 / 뒤 3 두 줄로 배치하고, 포장 결과물 선반 5자리가 가득 차면 추가 포장(배치)이 안 되게 차단
+- **수정/추가된 파일**:
+  - [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — _resultCursor 순환 제거, _resultOccupants 점유 추적·TryGetResultAnchor/ReleaseTakenResults 도입, 가득 참 시 FinishProcessing 보류)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — HeatSlot_1~5 두 줄 좌표 이동)
+- **세부 변경점**:
+  - HeatSlot_1·2 앞줄(월드 z 23.95), HeatSlot_3·4·5 뒷줄(월드 z 24.25)로 이동 — 박스 내부 수납 스크린샷 확인
+  - 검증(플레이 모드, 리플렉션): 빈 선반→슬롯 0 배치 성립, 5자리 점유→배치 차단(false), 하나 집어감(부모 생성)→해당 자리 재사용, 하나 파괴→유니티 null 판정으로 자리 해제, 콘솔 에러·경고 0건
+
+
+## 📌 48단계: 가공대 슬롯 점유 가드 — 완성품을 치워야 새 재료 투입 가능
+
+### 사용자의 지시 프롬프트
+> 감자 튀김기 하나 당 하나씩만 들어가게 해줘 지금 튀김기가 3개가 있으니 각 튀김기당 하나씩 해서 총 3개만 되게 하고 콜라도 음료 따라진 컵이 있어도 그 위에 빈컵이 놔지는데 이것도 안놔지고 음료가 따라진 컵을 치워야 빈컵을 놀 수 있게 해줘. 다른 방식들도 각 구역에 다 된 것들을 먼저 치워야 넣어야 하는것들을 넣을 수 있게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **문제 진단(Root Cause)**: 결과 앵커 배열을 쓰지 않는 가공대(튀김기·콜라 디스펜서·그릴·도마)는 가공 완료 시 결과물이 **가공하던 슬롯 자리**(바스켓/컵 앵커)에 남는데, 완료 순간 처리 목록(`_slots`)에서 제거되어 그 슬롯이 빈 자리로 판정된다. 그래서 튀겨진 감자·채워진 콜라가 그대로 있어도 그 위에 새 재료가 겹쳐 올라갔다.
+- **해결 방안**: 47단계에서 포장 선반에 도입한 점유 추적 규약을 슬롯 앵커에도 대칭 적용 — 슬롯 앵커별 완성품 점유 배열(`_anchorResultOccupants`)을 추가하고, 결과물이 슬롯 자리에 남는 경우 그 슬롯을 점유로 기록한다. 배치 시 빈 앵커 탐색(`TryFindFreeAnchorIndex`)이 가공 중 재료와 미수거 완성품을 모두 점유로 취급하며, 빈 앵커가 없으면 배치 자체가 거부된다. 점유 해제는 완성품에 부모가 생기거나(손/트레이로 이동) 파괴될 때(유니티 null 판정) 자동으로 이뤄진다.
+- **의사결정**:
+  - **씬 무수정**: 튀김기(용량 3·바스켓 앵커 3)·콜라(용량 1) 등 씬 설정은 이미 요구 개수와 일치 — 스크립트 한 파일 수정으로 5개 가공대 전부에 일괄 적용(설정 기반 공용 가공대 설계의 이점).
+  - **앵커 공유 폴백 제거**: 기존 "앵커가 용량보다 적으면 첫 지점 공유" 폴백은 겹침 배치의 원인이므로 제거 — 현재 씬의 모든 가공대는 용량과 앵커 수가 일치해 영향 없음.
+  - **히터 무영향**: 결과 앵커 배열을 쓰는 히터는 완성품이 앞 선반으로 옮겨지므로 투입 슬롯은 기존대로 즉시 재사용 가능(47단계 선반 가드가 이미 담당).
+
+### 🕒 [2026-07-13 18:26] - 가공대 슬롯 앵커 완성품 점유 가드 적용
+- **변경 목적**: 튀김기 바스켓당 감자 1개(총 3개) 제한, 콜라 완성 컵 위 빈 컵 겹침 방지 등 "완성품을 먼저 치워야 새 재료 투입" 규칙 전면 적용
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — _anchorResultOccupants 점유 배열, TryFindFreeAnchorIndex 도입, FinishProcessing 슬롯 점유 기록, ReleaseTakenAnchorResults 해제)
+- **세부 변경점**:
+  - FindFreeAnchorIndex(항상 성공, 공유 폴백) → TryFindFreeAnchorIndex(가공 중 + 미수거 완성품 점유 검사, 실패 시 배치 거부)로 교체
+  - FinishProcessing: 결과 앵커 배열/단일 결과 앵커가 없는 가공대는 완성품 묶음을 해당 슬롯 앵커 점유물로 기록
+  - 검증(플레이 모드, 리플렉션): 튀김기 3앵커 완성품 점유 → 배치 거부(False), 1개 수거(부모 생성) → 그 앵커만 해제(idx 1), 1개 파괴 → 유니티 null 판정 해제(idx 2), 콜라 완성 컵 점유 → 거부 / 수거 → 허용 전부 확인, 수정 코드발 콘솔 에러·경고 0건
+
+
+## 📌 49단계: 슬롯 점유 해제 판정 보강 — "자리를 떠났는가" 기준으로 전환
+
+### 사용자의 지시 프롬프트
+> 지금 썬것들을 재료보관함에 옮겨야 새로운게 놔지는데 이게 아니라 도마 위에 있는것만 치워도 새로운걸 놀 수 있는걸로 바꿔주
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **문제 진단(Root Cause)**: 48단계의 점유 해제 조건이 "완성품에 부모가 생겼는지"(손/트레이 이동) 하나뿐이었다. 썬 묶음을 집은 뒤 숫자 키로 슬롯을 바꾸면 인벤토리 수납 상태(부모 없음 + 비활성, Player_ItemPickup.Unequip)가 되어 해제 조건을 영원히 통과하지 못하고, 재료보관함 투입(오브젝트 파괴) 시에만 유니티 null 판정으로 해제됐던 것.
+- **해결 방안**: 해제 판정을 "완성품이 원래 자리에 아직 있는가"로 전환 — 공용 헬퍼 `HasOccupantLeft`가 ① 부모 생성(손/트레이) ② 비활성화(인벤토리 수납) ③ 앵커에서 0.5m 이상 이격(다른 곳에 내려놓음) 중 하나라도 성립하면 자리를 떠난 것으로 본다. 어떤 경로로 치웠든 도마(가공대)에서 사라지기만 하면 즉시 새 재료를 올릴 수 있다.
+- **의사결정**: 같은 부모-생성 단일 조건을 쓰던 히터 포장 선반 해제(`ReleaseTakenResults`)도 동일 결함(수납 시 자리 고착)이 있어 같은 헬퍼로 통일(DRY) — 두 점유 체계의 해제 규약이 하나로 수렴.
+
+### 🕒 [2026-07-13 18:34] - 점유 해제 판정 HasOccupantLeft 헬퍼 통일
+- **변경 목적**: 썬 재료를 도마에서 집기만 해도(수납 포함) 새 재료를 올릴 수 있게 해제 조건 확대
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — HasOccupantLeft 헬퍼 신설, 슬롯 앵커/결과 선반 해제 로직 교체)
+- **세부 변경점**:
+  - 해제 조건: 부모 생성 단일 → 부모 생성 ∨ 비활성(수납) ∨ 앵커 0.5m 이상 이격 3중 판정
+  - 검증(플레이 모드, 리플렉션): 도마 완성품이 자리에 있으면 거부(False), 수납(비활성)/1.2m 이동/부모 생성 각각 즉시 해제(True) 확인, 콘솔 에러·경고 0건
+
+
+## 📌 50단계: AI 연동 리팩토링 — InteractionSystem 공용 API (대상 ID + Actor + ActionResult)
+
+### 사용자의 지시 프롬프트 원문
+> 인벤토리는 없는게 더 좋을거 같아 계산하는게 복잡해지니까 AI_Movement에 있는 코드 [AI 연동 관련 리팩토링 요청 — 이번 주 최우선] 지금 구현된 상호작용(잡기/굽기/썰기/조립)이 F키 핸들러 안에 로직으로 박혀 있는데, AI 직원이 같은 동작을 호출할 수 있어야 해서 아래처럼 구조 변경이 필요해. (중략) F키 핸들러 안의 로직을 전부 InteractionSystem의 public 함수로 옮기고, F키는 그 함수를 한 줄로 호출만 하게 만들기. 함수는 (대상 ID, 행위자 Actor)를 받고, void 금지 ActionResult(성공/실패+이유) 반환, 대상은 조준이 아니라 ID로 찾기. AI 경로에는 조준·시선 조건 절대 넣지 말 것. 이게 다 적용 되게 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **해결 방안**: 상호작용을 3계층으로 재구성 — ① `Actor` 추상화(PlayerActor/AIActor 어댑터)로 "누가 하는지"를 인자화, ② 각 스테이션의 F 핸들러 로직 본문을 Actor를 받는 public 함수(`TryPlaceFrom`/`TakeFrom`/`InsertFrom`/`TryPlaceIngredientFrom`/`TryLoadFrom`/`TryServeFrom`/`TakeTrayFrom` 등, 전부 `ActionResult` 반환)로 이관, ③ `InteractionSystem` 싱글턴이 오브젝트 ID 조회(`InteractableId` 정적 레지스트리) + 거리 판정(IsNear, 반경 1.5m, 콜라이더 바운드 최근접점 기준)만으로 그 함수들을 호출하는 verb API(PickUp/PutDown/Cut/Grill/Fry/FillDrink/Pack/Assemble/LoadTray/Serve/TakeTray/PlaceTray/ReturnTray)를 제공.
+- **의사결정**:
+  - **입구 2개 분리**: 플레이어 F키는 기존 조준(레이캐스트)으로 대상을 정한 뒤 같은 공용 함수를 호출만 하고(각 스테이션 Update가 어댑터 역할), AI는 `AIExecutor.Do(action, objectId)` → InteractionSystem 경로로 조준·시선 조건 없이 호출한다. 실행순서(150/200) 기반 F 소비 가드가 얽혀 있어 플레이어 입력 중앙화는 의도적으로 보류 — 로직 본문 공유라는 목적은 달성하면서 기존 플레이 동작 회귀 위험을 차단.
+  - **AI 인벤토리 배제**: 사용자 결정에 따라 AI는 한 손에 하나만 (AIActor → AI_Movement에 신설한 TakeHeldItem/TryReceiveItem 위임). 실패 시 hands_full 반환.
+  - **실패 사유 상수화**: ActionResult에 REASON_ 상수 22종(too_far/hands_full/wrong_item/ingredient_not_cut/ingredient_not_cooked 등) — 학습 라벨 일관성을 위해 호출부 문자열 하드코딩 금지. Assemble은 생재료 투입 시 "무슨 가공이 부족한지"(생패티→그릴, 치즈→도마)를 사유+힌트로 반환.
+  - **시선은 연출로만**: 액션 성공 확정 후 AIExecutor가 FaceTarget(0.2초 회전)을 재생 — 판정에 관여하지 않아 학습 데이터 노이즈 없음. ActionResult.Target 필드가 연출 대상을 전달.
+  - **move_to**: NavMesh 없이 직선 조향(손님 이동과 동일 규약) + 콜라이더 바운드 기준 도착 판정(1.2m) + 1초 무진행 시 정지(막힘 감지). 설비를 우회하는 경로 탐색은 미지원 — VLM이 경유지를 주거나 추후 NavMesh 도입 필요(알려진 제약).
+  - **디버깅 1**: AI_Movement의 디버그 키보드(_debugControlEnabled)가 매 프레임 SetMoveInput(0)으로 executor 주행을 덮어쓰는 충돌 발견 → 씬 값 비활성화(32단계 설계의 "VLM 연동 시 체크 해제" 시점 도래) + 주행 중 DebugControlSuppressed 가드 추가.
+  - **디버깅 2**: 조리대 위 아이템(구운 패티)이 피벗 기준 거리로는 1.5m 밖이라 집기 실패 → 아이템 탐색/도착 판정을 IsNear와 동일한 "콜라이더 바운드 최근접점 수평 거리"로 통일.
+
+### 🕒 [2026-07-13 19:14] - InteractionSystem 공용 API 구축·스테이션 5종 Actor 파라미터화·AI 실행기
+- **변경 목적**: AI 직원이 플레이어와 같은 상호작용 로직을 (대상 ID, Actor) 함수 호출로 수행할 수 있게 하는 아키텍처 전환 — 서버(VLM) 연동의 선행 조건
+- **수정/추가된 파일**:
+  - [ActionResult.cs](file:///C:/mainproject/Assets/Scripts/ActionResult.cs) (신규 — 성공/실패+사유 구조체, REASON_ 상수 22종)
+  - [Actor.cs](file:///C:/mainproject/Assets/Scripts/Actor.cs) (신규 — 행위자 추상화), [PlayerActor.cs](file:///C:/mainproject/Assets/Scripts/PlayerActor.cs) / [AIActor.cs](file:///C:/mainproject/Assets/Scripts/AIActor.cs) (신규 — 어댑터)
+  - [InteractableId.cs](file:///C:/mainproject/Assets/Scripts/InteractableId.cs) (신규 — 오브젝트 ID 정적 레지스트리)
+  - [InteractionSystem.cs](file:///C:/mainproject/Assets/Scripts/InteractionSystem.cs) (신규 — verb API 13종 + 아이템 카테고리 ID→이름 접두사 테이블)
+  - [AIExecutor.cs](file:///C:/mainproject/Assets/Scripts/AIExecutor.cs) (신규 — Do(action, objectId) 명령 실행기, move_to 직선 조향, FaceTarget 연출)
+  - [AIDebugCommand.cs](file:///C:/mainproject/Assets/Scripts/AIDebugCommand.cs) (신규 — 키보드 없이 ContextMenu로 AI 명령 실행)
+  - [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) / [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) / [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) / [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) / [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정 — F 핸들러 로직 본문을 Actor 파라미터 public 함수로 이관, 플레이어 직접 참조 제거)
+  - [AI_Movement.cs](file:///C:/mainproject/Assets/Scripts/AI_Movement.cs) (수정 — TakeHeldItem/TryReceiveItem 손 API, DebugControlSuppressed 가드)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — InteractableId 16개 부착, Player에 PlayerActor, AI에 AIActor/AIExecutor/AIDebugCommand, InteractionSystem 오브젝트 신설, AI 디버그 키보드 비활성화)
+- **세부 변경점**:
+  - 오브젝트 ID 명명 규칙 확정: 스테이션 7종(cutting_board/grill/fryer/soda_dispenser/heater/assembly_table/tray_station) + 재료통 9종(bin_*) + 아이템 카테고리 23종(무접미사=원물, _sliced/_cooked/_fried/_packed=가공 상태)
+  - 검증(플레이 모드, 키보드 무사용 API 호출): 생패티 pick_up→grill 투입→3초 자동 굽기→move_to로 접근→구운 패티 pick_up→조립대 assemble(1층: 패티) 전체 사이클 성공. 실패 사유 검증 — too_far(11.57m), hands_full, ingredient_not_cooked(생패티 조립 시 "그릴에 먼저 구워야 함" 힌트), not_a_tray, bin_empty, take_tray/place_tray 정상. 콘솔 에러·경고 0건
+  - 알려진 제약: move_to는 직선 조향이라 설비 우회 불가(막히면 1초 후 현 위치 정지), 재료 레시피 확인 결과 양상추·피클은 썰기 없이 원물 사용, 베이컨은 BaconRaw→그릴 3초→Cooked_Bacon으로 베이컨버거에 사용

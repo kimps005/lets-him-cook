@@ -38,6 +38,7 @@ namespace Scripts
         [SerializeField] private Transform[] _placementSpots;
 
         private Player_ItemPickup _itemPickup;
+        private Actor _playerActor; // F키 입력부가 공용 함수(TakeTrayFrom 등)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
 
         // 스택에 쌓인 트레이 (아래→위 순서, 맨 뒤가 맨 위)
@@ -70,6 +71,7 @@ namespace Scripts
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
 
             // 방어적 검증: 필수 참조가 없으면 스테이션이 동작할 수 없으므로 경고 후 비활성화한다
@@ -105,24 +107,25 @@ namespace Scripts
                 return;
             }
 
-            bool holdingTray = TryGetHeldTray(out PickupableItem heldTray);
+            // 로직 본문은 AI와 같은 공용 함수를 호출한다 — F는 조준으로 동작을 고른 뒤 위임만 한다
+            bool holdingTray = TryGetHeldTray(_playerActor, out PickupableItem _);
 
             if (aimed == _stackCollider)
             {
                 if (holdingTray)
                 {
-                    ReturnTrayToStack(heldTray); // 트레이 반납: 스택 맨 위에 쌓기
+                    ReturnTrayFrom(_playerActor); // 트레이 반납: 스택 맨 위에 쌓기
                 }
-                else if (!_itemPickup.IsHoldingItem)
+                else if (!_playerActor.IsHoldingItem)
                 {
-                    PopTopTrayToHand();          // 트레이 빼기: 맨 위부터 차례대로
+                    TakeTrayFrom(_playerActor);   // 트레이 빼기: 맨 위부터 차례대로
                 }
                 return;
             }
 
             if (aimed == _placementCollider && holdingTray)
             {
-                PlaceTrayOnSpot(heldTray);       // 트레이 배치: 왼쪽부터 빈 자리에
+                PlaceTrayFrom(_playerActor);      // 트레이 배치: 왼쪽부터 빈 자리에
             }
         }
 
@@ -157,16 +160,11 @@ namespace Scripts
             return hit.collider;
         }
 
-        /// <summary>플레이어가 지금 서빙 트레이를 손에 들고 있으면 반환한다.</summary>
-        private bool TryGetHeldTray(out PickupableItem heldTray)
+        /// <summary>행위자가 지금 서빙 트레이를 손에 들고 있으면 반환한다.</summary>
+        private static bool TryGetHeldTray(Actor actor, out PickupableItem heldTray)
         {
             heldTray = null;
-            if (!_itemPickup.IsHoldingItem)
-            {
-                return false;
-            }
-
-            PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
+            PickupableItem held = actor.HeldItem;
             if (held == null || held.GetComponent<ServingTray>() == null)
             {
                 return false;
@@ -176,51 +174,74 @@ namespace Scripts
             return true;
         }
 
-        /// <summary>스택 맨 위 트레이를 꺼내 플레이어 손에 들려준다.</summary>
-        private void PopTopTrayToHand()
+        /// <summary>
+        /// 스택 맨 위 트레이를 꺼내 행위자 손에 들려준다 — F키/AI 공용 진입점.
+        /// 실패 사유: stack_empty / hands_full(손·인벤토리 가득).
+        /// </summary>
+        public ActionResult TakeTrayFrom(Actor actor)
         {
             if (_stackedTrays.Count == 0)
             {
-                return; // 스택이 비었다
+                return ActionResult.Fail(ActionResult.REASON_STACK_EMPTY, "트레이 모음이 비어 있음");
             }
 
             PickupableItem top = _stackedTrays[_stackedTrays.Count - 1];
-            if (!_itemPickup.TryGiveItem(top))
+            if (!actor.TryReceiveItem(top))
             {
-                return; // 인벤토리가 가득 차면 스택에 그대로 둔다
+                return ActionResult.Fail(ActionResult.REASON_HANDS_FULL); // 스택에 그대로 둔다
             }
 
             _stackedTrays.RemoveAt(_stackedTrays.Count - 1);
             Debug.Log($"[TrayStation] 트레이 꺼내기 (남은 스택 {_stackedTrays.Count})");
+            return ActionResult.Ok("트레이 꺼냄 (남은 스택 " + _stackedTrays.Count + ")", transform);
         }
 
-        /// <summary>손에 든 트레이를 스택 맨 위에 반납한다.</summary>
-        private void ReturnTrayToStack(PickupableItem heldTray)
+        /// <summary>
+        /// 손에 든 트레이를 스택 맨 위에 반납한다 — F키/AI 공용 진입점.
+        /// 실패 사유: not_a_tray(트레이를 들고 있지 않음).
+        /// </summary>
+        public ActionResult ReturnTrayFrom(Actor actor)
         {
-            _itemPickup.TakeHeldItem();
+            if (!TryGetHeldTray(actor, out PickupableItem heldTray))
+            {
+                return ActionResult.Fail(ActionResult.REASON_NOT_A_TRAY);
+            }
+
+            actor.TakeHeldItem();
             heldTray.transform.SetParent(transform, true);
             _stackedTrays.Add(heldTray);
             SetTrayColliders(heldTray, false); // 스택 안에서는 개별 조준 차단 (스테이션 박스가 조준을 받는다)
             RestackTray(_stackedTrays.Count - 1);
             Debug.Log($"[TrayStation] 트레이 반납 (스택 {_stackedTrays.Count})");
+            return ActionResult.Ok("트레이 반납 (스택 " + _stackedTrays.Count + ")", transform);
         }
 
-        /// <summary>손에 든 트레이를 배치 구역의 빈 자리(왼쪽부터)에 놓는다.</summary>
-        private void PlaceTrayOnSpot(PickupableItem heldTray)
+        /// <summary>
+        /// 손에 든 트레이를 배치 구역의 빈 자리(왼쪽부터)에 놓는다 — F키/AI 공용 진입점.
+        /// 실패 사유: not_a_tray / spots_full(자리 3개 모두 사용 중).
+        /// </summary>
+        public ActionResult PlaceTrayFrom(Actor actor)
         {
+            if (!TryGetHeldTray(actor, out PickupableItem heldTray))
+            {
+                return ActionResult.Fail(ActionResult.REASON_NOT_A_TRAY);
+            }
+
             int spotIndex = System.Array.IndexOf(_placedTrays, null);
             if (spotIndex < 0)
             {
-                return; // 모든 자리가 찼다 (최대 배치 수 초과)
+                return ActionResult.Fail(ActionResult.REASON_SPOTS_FULL,
+                    "배치 자리 " + _placedTrays.Length + "곳 모두 사용 중");
             }
 
-            _itemPickup.TakeHeldItem();
+            actor.TakeHeldItem();
             heldTray.transform.SetParent(transform, true);
             heldTray.transform.rotation = Quaternion.identity;
             heldTray.transform.position = _placementSpots[spotIndex].position;
             SetTrayColliders(heldTray, true); // 배치된 트레이는 다시 조준(적재/줍기) 대상이 된다
             _placedTrays[spotIndex] = heldTray;
             Debug.Log($"[TrayStation] 트레이 배치 (자리 {spotIndex + 1}/{_placedTrays.Length})");
+            return ActionResult.Ok("트레이 배치 (자리 " + (spotIndex + 1) + "/" + _placedTrays.Length + ")", transform);
         }
 
         /// <summary>스택의 모든 트레이를 층 순서대로 정렬하고 콜라이더를 꺼서 개별 조준을 막는다.</summary>

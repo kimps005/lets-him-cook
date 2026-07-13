@@ -96,6 +96,12 @@ namespace Scripts
         /// <summary>현재 댄스(감정표현) 동작 중인지 여부.</summary>
         public bool IsDancing => _isDancing;
 
+        /// <summary>
+        /// true면 디버그 키보드 조작을 일시 정지한다. AIExecutor가 move_to로 주행하는 동안 설정해,
+        /// 디버그 입력(매 프레임 SetMoveInput 덮어쓰기)이 API 주행과 충돌하지 않게 한다.
+        /// </summary>
+        public bool DebugControlSuppressed { get; set; }
+
         private void Awake()
         {
             _controller = GetComponent<CharacterController>();
@@ -152,7 +158,7 @@ namespace Scripts
 
         private void Update()
         {
-            if (_debugControlEnabled)
+            if (_debugControlEnabled && !DebugControlSuppressed)
             {
                 HandleDebugInput();
             }
@@ -209,27 +215,53 @@ namespace Scripts
         /// </summary>
         public bool TryPickup()
         {
-            if (_heldItem != null || _handBone == null)
+            if (_heldItem != null)
             {
                 return false;
             }
 
-            PickupableItem target = FindNearestItemInRange();
-            if (target == null)
+            return TryReceiveItem(FindNearestItemInRange());
+        }
+
+        /// <summary>
+        /// 아이템을 AI의 오른손에 들려준다 (Actor 규약). AI는 인벤토리 없이 한 손에 하나만 들므로
+        /// 이미 들고 있으면 실패(false)한다.
+        /// </summary>
+        public bool TryReceiveItem(PickupableItem item)
+        {
+            if (item == null || _heldItem != null || _handBone == null)
             {
                 return false;
             }
 
             // 손 안에서 물리 충돌을 일으키지 않도록 콜라이더를 비활성화한다. (Player_ItemPickup과 동일한 규약)
-            foreach (Collider itemCollider in target.GetComponentsInChildren<Collider>())
+            foreach (Collider itemCollider in item.GetComponentsInChildren<Collider>())
             {
                 itemCollider.enabled = false;
             }
 
-            target.transform.SetParent(_handBone);
-            target.transform.localPosition = target.HeldLocalPosition;
-            _heldItem = target;
+            item.gameObject.SetActive(true);
+            item.transform.SetParent(_handBone);
+            item.transform.localPosition = item.HeldLocalPosition;
+            _heldItem = item;
             return true;
+        }
+
+        /// <summary>
+        /// 손에 든 아이템의 소유권을 꺼내 넘긴다 (Actor 규약). 들고 있지 않으면 null.
+        /// 콜라이더는 꺼진 상태로 유지된다 — 받는 쪽(스테이션)이 필요 시 되살린다.
+        /// </summary>
+        public PickupableItem TakeHeldItem()
+        {
+            if (_heldItem == null)
+            {
+                return null;
+            }
+
+            PickupableItem item = _heldItem;
+            _heldItem = null;
+            item.transform.SetParent(null);
+            return item;
         }
 
         /// <summary>

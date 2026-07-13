@@ -63,7 +63,19 @@ namespace Scripts
             ("올인원버거", new[] { "패티", "치즈", "토마토", "양상추", "양파", "피클" }),
         };
 
+        // 원물(가공 전) 재료 접두사 → 어떤 가공이 부족한지 매핑 — Assemble 실패 사유의 정밀화에 사용.
+        // AI가 "생패티를 조립하려다 실패"했을 때 재계획(굽기부터)에 필요한 단서를 준다.
+        private static readonly (string namePrefix, string reason, string hint)[] RAW_INGREDIENT_TABLE =
+        {
+            ("SI_Food_Ingredients_Patty", ActionResult.REASON_INGREDIENT_NOT_COOKED, "생패티는 그릴(grill)에 먼저 구워야 함"),
+            ("BaconRaw", ActionResult.REASON_INGREDIENT_NOT_COOKED, "생베이컨은 그릴(grill)에 먼저 구워야 함"),
+            ("cheese", ActionResult.REASON_INGREDIENT_NOT_CUT, "치즈는 도마(cutting_board)에 먼저 썰어야 함"),
+            ("SI_Food_Organic_Tomato", ActionResult.REASON_INGREDIENT_NOT_CUT, "토마토는 도마(cutting_board)에 먼저 썰어야 함"),
+            ("onion", ActionResult.REASON_INGREDIENT_NOT_CUT, "양파는 도마(cutting_board)에 먼저 썰어야 함"),
+        };
+
         private Player_ItemPickup _itemPickup;
+        private Actor _playerActor; // F키 입력부가 공용 함수(TryPlaceIngredientFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
 
@@ -77,6 +89,7 @@ namespace Scripts
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
             _aimCollider = GetComponent<BoxCollider>();
         }
@@ -103,7 +116,8 @@ namespace Scripts
                 return;
             }
 
-            TryPlaceIngredient();
+            // 로직 본문은 AI와 같은 공용 함수를 호출한다 — F는 조준으로 대상을 정한 뒤 위임만 한다
+            TryPlaceIngredientFrom(_playerActor);
         }
 
         /// <summary>화면 중앙 레이가 이 조립대의 콜라이더에 먼저 닿는지 판정한다. (IngredientBin과 동일 방식)</summary>
@@ -120,24 +134,42 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 손에 든 아이템이 버거 재료이면 스택 맨 위에 쌓는다.
+        /// 행위자가 손에 든 버거 재료를 스택 맨 위에 쌓는다 — F키/AI 공용 진입점.
         /// 번(위)을 올렸다면 그 즉시 조립을 완성 처리한다.
+        /// 실패 사유: hand_empty / occupied(완성 버거 미수거) / ingredient_not_cooked·ingredient_not_cut
+        /// (가공 안 된 원물 — Detail에 필요한 가공 단계 명시) / not_ingredient(버거 재료 아님).
         /// </summary>
-        private void TryPlaceIngredient()
+        public ActionResult TryPlaceIngredientFrom(Actor actor)
         {
-            if (_finishedBurger != null)
+            if (!actor.IsHoldingItem)
             {
-                return; // 완성된 버거를 먼저 치워야 다음 조립을 시작할 수 있다
+                return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
             }
 
-            PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
+            if (_finishedBurger != null)
+            {
+                return ActionResult.Fail(ActionResult.REASON_OCCUPIED,
+                    "완성된 버거(" + _finishedBurger.name + ")를 먼저 치워야 다음 조립 가능");
+            }
+
+            PickupableItem held = actor.HeldItem;
             string key = FindIngredientKey(held.name);
             if (key == null)
             {
-                return; // 버거 재료가 아닌 아이템은 쌓을 수 없다
+                // 가공 전 원물이면 "무슨 가공이 부족한지"를 정확히 알려준다 (AI 재계획 단서)
+                foreach ((string namePrefix, string reason, string hint) in RAW_INGREDIENT_TABLE)
+                {
+                    if (held.name.StartsWith(namePrefix))
+                    {
+                        return ActionResult.Fail(reason, hint);
+                    }
+                }
+
+                return ActionResult.Fail(ActionResult.REASON_NOT_INGREDIENT,
+                    held.name + "은(는) 버거 재료가 아님 — 허용: 번위/번아래/구운패티/구운베이컨/썰린치즈/썰린토마토/양상추/썰린양파/피클");
             }
 
-            PickupableItem item = _itemPickup.TakeHeldItem();
+            PickupableItem item = actor.TakeHeldItem();
             item.transform.SetParent(transform);
             item.transform.rotation = Quaternion.identity;
             AlignToStackTop(item);
@@ -149,8 +181,11 @@ namespace Scripts
 
             if (key == TOP_BUN_KEY)
             {
-                FinishAssembly();
+                string burgerName = FinishAssembly();
+                return ActionResult.Ok("조립 완성: " + burgerName, transform);
             }
+
+            return ActionResult.Ok("쌓음(" + _stackedKeys.Count + "층): " + string.Join("→", _stackedKeys), transform);
         }
 
         /// <summary>
@@ -186,8 +221,9 @@ namespace Scripts
         /// <summary>
         /// 조립 완성: 쌓인 순서로 버거 이름을 판정하고, 스택 전체를 하나의 묶음 오브젝트로 합친다.
         /// 각 층의 PickupableItem 컴포넌트는 제거해 버거가 "한 덩어리"로만 조준/줍기되게 한다.
+        /// 판정된 버거 이름을 반환한다.
         /// </summary>
-        private void FinishAssembly()
+        private string FinishAssembly()
         {
             string burgerName = MatchRecipeName();
             int layerCount = _stackedKeys.Count;
@@ -220,6 +256,7 @@ namespace Scripts
             _finishedBurger = pickupable;
 
             Debug.Log($"[BurgerAssembler] 버거 완성: {burger.name} ({layerCount}층)");
+            return burgerName;
         }
 
         /// <summary>

@@ -16,7 +16,8 @@ namespace Data
         Lettuce,   // 양상추
         Tomato,    // 토마토
         Onion,     // 양파
-        Pickle     // 피클
+        Pickle,    // 피클
+        Bacon      // 베이컨 (두 줄 한 세트)
     }
 
     /// <summary>

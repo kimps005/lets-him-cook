@@ -469,7 +469,9 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 손에 든 아이템을 인벤토리에서 완전히 제거하고, 플레이어 전방 발밑 바닥에 내려놓는다.
+        /// 손에 든 아이템을 인벤토리에서 완전히 제거하고 내려놓는다.
+        /// 화면 중앙으로 조준한 지점이 상호작용 범위 안의 윗면(테이블 상판 등)이면 그 위에 올려놓고,
+        /// 아니면 기존처럼 플레이어 전방 발밑 바닥에 놓는다.
         /// </summary>
         private void DropHeldItem()
         {
@@ -485,18 +487,33 @@ namespace Scripts
 
             item.transform.SetParent(null);
 
-            // 플레이어의 발 높이(루트 y)를 바닥 기준으로 삼아 전방 0.6m 지점에 수평으로 놓는다.
+            // 기본값: 플레이어의 발 높이(루트 y)를 바닥 기준으로 전방 0.6m 지점
             Vector3 dropPosition = transform.position + transform.forward * 0.6f;
+            float surfaceY = transform.position.y;
+
+            // 조준 지점이 범위 안의 "위를 향한 면"이면 그 표면 위에 놓는다 (테이블/카운터 등)
+            if (_camera != null)
+            {
+                Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+                if (Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore) &&
+                    hit.normal.y > 0.5f &&
+                    HorizontalSqrDistance(hit.point) <= _pickupRange * _pickupRange)
+                {
+                    dropPosition = hit.point;
+                    surfaceY = hit.point.y;
+                }
+            }
+
             item.transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y, 0f);
             item.transform.position = dropPosition;
 
-            // 렌더러 바운즈 기준으로 아이템의 밑면이 바닥에 밀착되도록 y를 보정한다.
+            // 렌더러 바운즈 기준으로 아이템의 밑면이 표면에 밀착되도록 y를 보정한다.
             Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
             if (itemRenderer != null)
             {
                 float bottomOffset = itemRenderer.bounds.min.y - item.transform.position.y;
                 item.transform.position = new Vector3(
-                    dropPosition.x, transform.position.y - bottomOffset + 0.001f, dropPosition.z);
+                    dropPosition.x, surfaceY - bottomOffset + 0.001f, dropPosition.z);
             }
 
             // 줍기 시 꺼두었던 콜라이더를 다시 활성화하여 상태 대칭을 유지한다.

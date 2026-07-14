@@ -1,0 +1,159 @@
+using System;
+using UnityEngine;
+
+namespace Gameplay
+{
+    /// <summary>
+    /// 하루의 단계.
+    /// </summary>
+    public enum DayPhase
+    {
+        Preparation, // 08:00~10:00 — 재고 정리/재료 손질 (손님 없음)
+        Open,        // 10:00~18:00 — 영업 (17:30 주문 마감)
+        Closed       // 18:00~      — 마감 (시계 정지, 재료 신청 후 집에서 취침 → 다음날)
+    }
+
+    /// <summary>
+    /// 게임 내 하루 시계를 관리하는 싱글턴.
+    /// 준비(08→10시)는 현실 5분, 영업(10→18시)은 현실 10분으로 단계마다 배속이 다르며,
+    /// 18시에 시계가 멈추고(마감) 집에서 자면(SleepToNextDay) 다음날 08시로 넘어간다.
+    /// 스포너/조명/HUD 등은 이벤트와 CurrentHour를 구독한다.
+    /// </summary>
+    public class TimeManager : MonoBehaviour
+    {
+        public static TimeManager Instance { get; private set; }
+
+        // 하루 일정 상수 (기획: 준비 08~10시, 영업 10~18시, 주문 마감 17:30)
+        private const float DAY_START_HOUR = 8f;
+        private const float OPEN_HOUR = 10f;
+        private const float LAST_ORDER_HOUR = 17.5f;
+        private const float CLOSE_HOUR = 18f;
+
+        [Header("단계별 현실 소요 시간(분)")]
+        [Tooltip("준비 시간(08~10시)이 현실에서 걸리는 분")]
+        [SerializeField] private float _preparationRealMinutes = 5f;
+
+        [Tooltip("영업 시간(10~18시)이 현실에서 걸리는 분")]
+        [SerializeField] private float _openRealMinutes = 10f;
+
+        /// <summary>현재 게임 시각 (시 단위, 예: 17.5 = 17시 30분).</summary>
+        public float CurrentHour { get; private set; } = DAY_START_HOUR;
+
+        /// <summary>1일차부터 시작하는 날짜.</summary>
+        public int Day { get; private set; } = 1;
+
+        /// <summary>현재 하루 단계.</summary>
+        public DayPhase Phase { get; private set; } = DayPhase.Preparation;
+
+        /// <summary>신규 손님 주문을 받을 수 있는 시간대인지 (영업 중 & 17:30 이전).</summary>
+        public bool IsOpenForOrders => Phase == DayPhase.Open && CurrentHour < LAST_ORDER_HOUR;
+
+        /// <summary>
+        /// 퇴근(취침) 가능 여부 — 마감 시간이 지났고, 접수된 주문이 전부 처리(완료/취소)된 상태.
+        /// 마감 전에 받은 주문은 다 처리해야 집에 갈 수 있다.
+        /// </summary>
+        public bool CanSleep => Phase == DayPhase.Closed &&
+            (OrderManager.Instance == null || OrderManager.Instance.ActiveOrderCount == 0);
+
+        /// <summary>주문 마감(17:30) 시각에 1회 발행 — 스포너가 미주문 손님을 정리한다.</summary>
+        public event Action LastOrderReached;
+
+        /// <summary>영업 종료(18:00) 시각에 1회 발행 — 스포너가 남은 손님을 정리한다.</summary>
+        public event Action BusinessClosed;
+
+        /// <summary>취침 후 새로운 날(08:00)이 시작될 때 발행 — 택배 배달 등이 구독한다.</summary>
+        public event Action DayStarted;
+
+        private bool _lastOrderNotified;
+
+        private void Awake()
+        {
+            // 싱글턴 중복 생성 방어
+            if (Instance != null && Instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            Instance = this;
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this)
+            {
+                Instance = null;
+            }
+        }
+
+        private void Update()
+        {
+            // 마감 단계에서는 시계가 멈춘다 — 취침(SleepToNextDay)으로만 다음날로 넘어간다
+            if (Phase == DayPhase.Closed)
+            {
+                return;
+            }
+
+            // 단계별 배속: (게임 시간 폭) / (현실 소요 초)
+            float hoursPerSecond = Phase == DayPhase.Preparation
+                ? (OPEN_HOUR - DAY_START_HOUR) / (_preparationRealMinutes * 60f)
+                : (CLOSE_HOUR - OPEN_HOUR) / (_openRealMinutes * 60f);
+
+            CurrentHour += hoursPerSecond * Time.deltaTime;
+
+            // 단계 전이 판정 (경계 시각을 지나치면 정확히 경계로 스냅)
+            if (Phase == DayPhase.Preparation && CurrentHour >= OPEN_HOUR)
+            {
+                Phase = DayPhase.Open;
+                Debug.Log($"[TimeManager] {Day}일차 영업 시작 (10:00)");
+            }
+            else if (Phase == DayPhase.Open)
+            {
+                if (!_lastOrderNotified && CurrentHour >= LAST_ORDER_HOUR)
+                {
+                    _lastOrderNotified = true;
+                    Debug.Log($"[TimeManager] 주문 마감 (17:30) — 신규 주문 접수 중지");
+                    LastOrderReached?.Invoke();
+                }
+
+                if (CurrentHour >= CLOSE_HOUR)
+                {
+                    CurrentHour = CLOSE_HOUR;
+                    Phase = DayPhase.Closed;
+                    Debug.Log($"[TimeManager] 영업 종료 (18:00)");
+                    BusinessClosed?.Invoke();
+                }
+            }
+        }
+
+        /// <summary>
+        /// 취침 처리: 다음날 08:00으로 넘어간다 (Home_Entrance의 암전 중에 호출된다).
+        /// 마감 전이거나 처리 안 된 주문이 남아 있으면 무시한다 — 받은 주문은 다 처리해야 퇴근할 수 있다.
+        /// </summary>
+        public void SleepToNextDay()
+        {
+            if (!CanSleep)
+            {
+                if (Phase == DayPhase.Closed)
+                {
+                    Debug.Log($"[TimeManager] 아직 처리할 주문이 {OrderManager.Instance.ActiveOrderCount}건 남아 퇴근할 수 없습니다");
+                }
+                return;
+            }
+
+            Day++;
+            CurrentHour = DAY_START_HOUR;
+            Phase = DayPhase.Preparation;
+            _lastOrderNotified = false;
+            Debug.Log($"[TimeManager] {Day}일차 아침 (08:00) — 재고 정리 시간");
+            DayStarted?.Invoke();
+        }
+
+        /// <summary>HUD 표기용 "HH:MM" 문자열.</summary>
+        public string GetClockText()
+        {
+            int hour = Mathf.FloorToInt(CurrentHour);
+            int minute = Mathf.FloorToInt((CurrentHour - hour) * 60f);
+            return $"{hour:D2}:{minute:D2}";
+        }
+    }
+}

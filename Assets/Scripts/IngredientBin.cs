@@ -53,6 +53,27 @@ namespace Scripts
         /// <summary>현재 통에 담긴 재료 수량.</summary>
         public int Count => _stockVisuals.Count;
 
+        /// <summary>통의 최대 수용량. 신청 UI가 수량 상한으로 사용한다.</summary>
+        public int MaxCount => _maxCount;
+
+        /// <summary>재료 표시 이름. 신청 UI가 항목명으로 사용한다.</summary>
+        public string DisplayName => _displayName;
+
+        /// <summary>
+        /// 재고를 지정 수만큼 입고한다 (택배 배달 등 외부 공급 전용).
+        /// 최대치를 넘는 초과분은 버려지며, 실제 입고된 수를 반환한다.
+        /// </summary>
+        public int AddStock(int count)
+        {
+            int space = _maxCount - _stockVisuals.Count;
+            int added = Mathf.Clamp(count, 0, space);
+            for (int i = 0; i < added; i++)
+            {
+                AddStockVisual();
+            }
+            return added;
+        }
+
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();

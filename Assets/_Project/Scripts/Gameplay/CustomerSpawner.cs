@@ -17,6 +17,10 @@ namespace Gameplay
         [Tooltip("손님이 주문할 수 있는 메뉴 목록")]
         [SerializeField] private MenuItemData[] _menuChoices;
 
+        [Tooltip("세트메뉴(버거 1종 + 감자튀김 + 콜라)를 주문할 확률 (0~1)")]
+        [Range(0f, 1f)]
+        [SerializeField] private float _setMenuChance = 0.3f;
+
         [Header("동선 지점")]
         [SerializeField] private Transform _spawnPoint;
         [SerializeField] private Transform _exitPoint;
@@ -65,6 +69,56 @@ namespace Gameplay
             }
 
             _spawnTimer = _firstSpawnDelaySeconds;
+
+            // 시간 시스템이 있으면 주문 마감/영업 종료/기상 시각에 손님을 정리한다 (없으면 상시 영업 폴백)
+            if (TimeManager.Instance != null)
+            {
+                TimeManager.Instance.LastOrderReached += HandleLastOrderReached;
+                TimeManager.Instance.BusinessClosed += HandleLastOrderReached; // 18:00에도 미주문 손님만 정리 — 주문 손님은 다 처리해야 퇴근 가능
+                TimeManager.Instance.DayStarted += HandleDayStarted;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (TimeManager.Instance != null)
+            {
+                TimeManager.Instance.LastOrderReached -= HandleLastOrderReached;
+                TimeManager.Instance.BusinessClosed -= HandleLastOrderReached;
+                TimeManager.Instance.DayStarted -= HandleDayStarted;
+            }
+        }
+
+        /// <summary>
+        /// 주문 마감(17:30)/영업 종료(18:00): 아직 주문하지 못한 손님(밖 대기 포함)만 돌려보낸다.
+        /// 접수된 주문의 손님은 남는다 — 전부 서빙해야 퇴근(취침)할 수 있다.
+        /// </summary>
+        private void HandleLastOrderReached()
+        {
+            _waitingCustomers.Clear(); // 대기 줄은 전원 미주문이므로 목록째 비운다 (아래에서 개별 퇴장 처리)
+            foreach (Customer customer in _activeCustomers)
+            {
+                if (customer != null && customer.CurrentOrder == null)
+                {
+                    customer.ForceLeave();
+                }
+            }
+        }
+
+        /// <summary>새 아침(취침 후): 어제의 잔여 손님(식사 중/퇴장 중)을 모두 정리하고 하루를 깨끗하게 시작한다.</summary>
+        private void HandleDayStarted()
+        {
+            _waitingCustomers.Clear();
+            // ForceLeave가 아닌 즉시 제거 — 밤 사이 손님이 매장에 남아 있는 상태를 만들지 않는다
+            for (int i = _activeCustomers.Count - 1; i >= 0; i--)
+            {
+                Customer customer = _activeCustomers[i];
+                if (customer != null)
+                {
+                    customer.ForceLeave();      // 좌석 반납/주문 취소 등 정리 절차를 거친 뒤
+                    HandleCustomerDespawn(customer); // 곧바로 오브젝트를 제거한다 (밤 스킵이라 걸어 나갈 시간이 없음)
+                }
+            }
         }
 
         private void Update()
@@ -79,6 +133,13 @@ namespace Gameplay
             }
 
             _spawnTimer = _spawnIntervalSeconds;
+
+            // 주문 가능 시간(영업 중 & 17:30 이전)에만 새 손님이 온다 (시간 시스템 없으면 상시 영업)
+            if (TimeManager.Instance != null && !TimeManager.Instance.IsOpenForOrders)
+            {
+                return;
+            }
+
             TrySpawnCustomer();
         }
 
@@ -103,7 +164,7 @@ namespace Gameplay
 
             // 외부 아트 에셋 프리팹 원본을 수정하지 않기 위해(팀 룰 4-2) Customer를 런타임에 부착한다
             Customer customer = instance.AddComponent<Customer>();
-            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _tipSettings, _orderCounter, _counterGapWaypoint);
+            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _tipSettings, _orderCounter, _counterGapWaypoint, _setMenuChance);
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
             instance.AddComponent<CustomerStatusUI>(); // 주문번호 배지 + 인내심 게이지
             _activeCustomers.Add(customer);

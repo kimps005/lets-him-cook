@@ -134,6 +134,15 @@ namespace Scripts
 
         private void Update()
         {
+            // 방어: 에디터 도메인 리로드 등으로 손 슬롯이 유실/파괴된 아이템을 가리키면
+            // 매 프레임 예외를 던지는 대신 손 상태를 초기화한다 (Customer의 주문 유실 방어와 동일 규약)
+            if (_heldSlotIndex >= 0 && _inventory[_heldSlotIndex] == null)
+            {
+                Debug.LogWarning("[Player_ItemPickup] 손에 든 아이템 참조가 유실되어 손 상태를 초기화합니다.", this);
+                _inventory[_heldSlotIndex] = null;
+                _heldSlotIndex = -1;
+            }
+
             UpdatePickupCandidate();
 
             if (Input.GetKeyDown(_pickupKey))
@@ -486,6 +495,24 @@ namespace Scripts
             if (_heldSlotIndex < 0)
             {
                 return;
+            }
+
+            // 쓰레기통을 조준한 Q는 내려놓기가 아니라 폐기다.
+            // (서빙 트레이는 개수가 정해진 비품이므로 폐기 대상에서 제외 — 일반 내려놓기로 넘어간다)
+            if (_camera != null && _inventory[_heldSlotIndex].GetComponent<ServingTray>() == null)
+            {
+                Ray trashRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+                if (Physics.Raycast(trashRay, out RaycastHit trashHit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore) &&
+                    trashHit.collider.GetComponentInParent<TrashBin>() != null &&
+                    HorizontalSqrDistance(trashHit.point) <= _pickupRange * _pickupRange)
+                {
+                    PickupableItem trashedItem = _inventory[_heldSlotIndex];
+                    _inventory[_heldSlotIndex] = null;
+                    _heldSlotIndex = -1;
+                    Destroy(trashedItem.gameObject);
+                    Debug.Log($"[Player_ItemPickup] 쓰레기통에 폐기: {trashedItem.name}");
+                    return;
+                }
             }
 
             PickupableItem item = _inventory[_heldSlotIndex];

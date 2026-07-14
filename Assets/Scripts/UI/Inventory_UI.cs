@@ -18,8 +18,43 @@ namespace Scripts.UI
         /// <summary>손에 든 슬롯 강조용 USS 클래스 이름.</summary>
         private const string HELD_CLASS = "slot--held";
 
+        // 내부 오브젝트 이름 접두사 → 화면 표시용 한글 이름 매핑.
+        // StartsWith로 앞에서부터 대조하므로 더 긴(구체적인) 접두사가 반드시 먼저 와야 한다.
+        // (버거는 "Burger_" 뒤가 이미 한글 이름이라 접두사만 잘라 그대로 쓴다)
+        private static readonly (string namePrefix, string displayName)[] DISPLAY_NAME_TABLE =
+        {
+            ("Packed_Fries", "감자튀김"),
+            ("Filled_Cola", "콜라"),
+            ("Cooked_meat-patty", "구운 패티"),
+            ("Cooked_Bacon", "구운 베이컨"),
+            ("Sliced_SI_Food_Ingredients_Cheese", "썰린 치즈"),
+            ("Sliced_SI_Food_Ingredients_Onion", "썰린 양파"),
+            ("Sliced_SI_Food_Ingredients_Tomato", "썰린 토마토"),
+            ("SI_Food_Ingredients_BunBottom", "빵(아래)"),
+            ("SI_Food_Ingredients_BunTop", "빵(위)"),
+            ("SI_Food_Ingredients_Cheese", "치즈"),
+            ("SI_Food_Ingredients_Gerkin", "피클"),
+            ("SI_Food_Ingredients_Lettuce", "양상추"),
+            ("SI_Food_Ingredients_Onion", "양파"),
+            ("SI_Food_Ingredients_Patty", "생패티"),
+            ("SI_Food_Ingredients_Tomato", "토마토"),
+            ("SI_Food_Organic_Tomato", "토마토"),
+            ("BaconRaw", "생베이컨"),
+            ("Bacon", "베이컨"),
+            ("PotatoFried", "튀긴 감자"),
+            ("PotatoCut", "썰린 감자"),
+            ("Potato", "감자"),
+            ("Fried_", "튀긴 감자"),
+            ("Fries", "감자튀김"),
+            ("Cola", "빈 컵"),
+            ("ServingTray", "트레이"),
+            ("Mop", "대걸레"),
+        };
+
         private VisualElement[] _slots;
         private VisualElement[] _itemIcons;
+        private Label[] _itemNameLabels;
+        private Font _koreanFont; // UI Toolkit 기본 폰트에는 한글 글리프가 없어 OS 폰트를 지정한다
 
         private void Awake()
         {
@@ -35,12 +70,46 @@ namespace Scripts.UI
             VisualElement root = GetComponent<UIDocument>().rootVisualElement;
             _slots = new VisualElement[Player_ItemPickup.INVENTORY_SIZE];
             _itemIcons = new VisualElement[Player_ItemPickup.INVENTORY_SIZE];
+            _itemNameLabels = new Label[Player_ItemPickup.INVENTORY_SIZE];
+
+            // 한글 표시용 OS 폰트를 1회만 생성해 모든 라벨이 공유한다 (재료통 라벨과 동일 규약)
+            if (_koreanFont == null)
+            {
+                _koreanFont = Font.CreateDynamicFontFromOSFont("Malgun Gothic", 12);
+            }
 
             for (int slotIndex = 0; slotIndex < Player_ItemPickup.INVENTORY_SIZE; slotIndex++)
             {
                 _slots[slotIndex] = root.Q<VisualElement>("slot-" + slotIndex);
                 _itemIcons[slotIndex] = root.Q<VisualElement>("slot-" + slotIndex + "-icon");
+                _itemNameLabels[slotIndex] = CreateNameLabel(_slots[slotIndex], _koreanFont);
             }
+        }
+
+        /// <summary>슬롯 하단에 아이템 이름을 표시할 라벨을 코드로 만들어 붙인다.</summary>
+        private static Label CreateNameLabel(VisualElement slot, Font koreanFont)
+        {
+            if (slot == null)
+            {
+                return null;
+            }
+
+            var label = new Label(string.Empty);
+            label.pickingMode = PickingMode.Ignore; // 클릭 판정에 관여하지 않는 순수 표시용
+            label.style.position = Position.Absolute;
+            label.style.left = 0;
+            label.style.right = 0;
+            label.style.bottom = 2;
+            label.style.unityTextAlign = TextAnchor.MiddleCenter;
+            label.style.fontSize = 11;
+            label.style.color = Color.white;
+            label.style.textShadow = new TextShadow { offset = new Vector2(1f, 1f), color = new Color(0f, 0f, 0f, 0.8f) };
+            if (koreanFont != null)
+            {
+                label.style.unityFontDefinition = new StyleFontDefinition(FontDefinition.FromFont(koreanFont));
+            }
+            slot.Add(label);
+            return label;
         }
 
         private void Update()
@@ -65,6 +134,12 @@ namespace Scripts.UI
                 _itemIcons[slotIndex].style.backgroundImage =
                     icon != null ? new StyleBackground(icon) : new StyleBackground(StyleKeyword.None);
 
+                // 슬롯 하단에 아이템의 한글 이름을 표시해 무엇을 들고 있는지 알 수 있게 한다
+                if (_itemNameLabels[slotIndex] != null)
+                {
+                    _itemNameLabels[slotIndex].text = item != null ? GetDisplayName(item.name) : string.Empty;
+                }
+
                 if (slotIndex == _itemPickup.SelectedSlotIndex)
                 {
                     _slots[slotIndex].AddToClassList(HELD_CLASS);
@@ -74,6 +149,25 @@ namespace Scripts.UI
                     _slots[slotIndex].RemoveFromClassList(HELD_CLASS);
                 }
             }
+        }
+
+        /// <summary>내부 오브젝트 이름을 화면 표시용 한글 이름으로 바꾼다. 매핑에 없으면 원래 이름 그대로.</summary>
+        private static string GetDisplayName(string itemName)
+        {
+            // 완성 버거는 "Burger_" 뒤가 이미 한글 이름(치즈버거 등)이므로 접두사만 잘라낸다
+            if (itemName.StartsWith("Burger_"))
+            {
+                return itemName.Substring("Burger_".Length);
+            }
+
+            foreach ((string namePrefix, string displayName) in DISPLAY_NAME_TABLE)
+            {
+                if (itemName.StartsWith(namePrefix))
+                {
+                    return displayName;
+                }
+            }
+            return itemName;
         }
     }
 }

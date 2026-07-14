@@ -4,9 +4,9 @@ namespace Scripts
 {
     /// <summary>
     /// AI 직원의 이동·상호작용·모션 기능(API)을 담당하는 스크립트.
-    /// 최종적으로는 VLM(비전-언어 모델)이 public 메서드(SetMoveInput/RotateBy/TryPickup/TryPlace/StartDance 등)를
+    /// 최종적으로는 VLM(비전-언어 모델)이 public 메서드(SetMoveInput/RotateBy/TryPickup/TryPlace 등)를
     /// 호출해 AI를 조종하며, 개발 단계에서는 디버그 키보드 조작(_debugControlEnabled)으로 같은 API를 검증한다.
-    /// 점프·대쉬·인벤토리는 의도적으로 제외 — 이동·상호작용(줍기/배치)·모션(숨쉬기/걷기 스윙/댄스)만 제공한다.
+    /// 점프·대쉬·인벤토리는 의도적으로 제외 — 이동·상호작용(줍기/배치)·모션(숨쉬기/걷기 스윙)만 제공한다.
     /// 애니메이션 클립이 없는 프로젝트 특성상 Player_Movement와 동일하게 뼈대(Transform)를 직접 제어한다.
     /// 카메라는 AICameraRig(1인칭 앵커 추적 + 피치)를 그대로 사용하고, 몸통 좌우 회전(yaw)만 이 스크립트가 담당한다.
     /// </summary>
@@ -41,25 +41,9 @@ namespace Scripts
         [Header("Walk 팔 스윙 설정")]
         [SerializeField] private float _armSwingAngle = 30f;
 
-        [Header("댄스 설정")]
-        [SerializeField] private float _danceArmSwingAngle = 55f;
-        [SerializeField] private float _danceArmSwingSpeed = 10f;
-        [SerializeField] private float _danceArmJitterAngle = 20f;
-        [SerializeField] private float _danceArmJitterSpeed = 22f;
-        [SerializeField] private float _danceLegSwingAngle = 22f;
-        [SerializeField] private float _danceLegSwingSpeed = 9f;
-        [SerializeField] private float _danceHipSwayAngle = 18f;
-        [SerializeField] private float _danceHipSwaySpeed = 13f;
-        [SerializeField] private float _danceBounceHeight = 0.12f;
-        [SerializeField] private float _danceBounceSpeed = 11f;
-        [SerializeField] private float _danceCycleDuration = 2.4f;
-        [SerializeField] private float _danceSpinDuration = 0.6f;
-        [SerializeField] private float _danceSpinArmRaiseAngle = 160f;
-
         [Header("디버그 키보드 조작 (VLM 연동 시 체크 해제)")]
         [SerializeField] private bool _debugControlEnabled = true;
         [SerializeField] private KeyCode _debugInteractKey = KeyCode.F;
-        [SerializeField] private KeyCode _debugDanceKey = KeyCode.G;
         [SerializeField] private float _debugMouseYawSensitivity = 2f;
 
         private CharacterController _controller;
@@ -71,30 +55,20 @@ namespace Scripts
         private Transform _upperLegRight;
         private Transform _upperArmLeft;
         private Transform _upperArmRight;
-        private Transform _hipsBone;
 
         private Vector3 _chestInitialLocalPosition;
         private Quaternion _upperLegLeftBindLocalRotation;
         private Quaternion _upperLegRightBindLocalRotation;
         private Quaternion _upperArmLeftBindLocalRotation;
         private Quaternion _upperArmRightBindLocalRotation;
-        private Quaternion _hipsBindLocalRotation;
 
         private float _walkCycle;
-
-        private bool _isDancing;
-        private bool _isInSpinPhase;
-        private bool _danceSpinUsesRightArm;
-        private float _danceTimer;
 
         /// <summary>현재 아이템을 손에 들고 있는지 여부. VLM 브리지·행동 로직이 구독한다.</summary>
         public bool IsHoldingItem => _heldItem != null;
 
         /// <summary>현재 손에 든 아이템. 없으면 null.</summary>
         public PickupableItem HeldItem => _heldItem;
-
-        /// <summary>현재 댄스(감정표현) 동작 중인지 여부.</summary>
-        public bool IsDancing => _isDancing;
 
         /// <summary>
         /// true면 디버그 키보드 조작을 일시 정지한다. AIExecutor가 move_to로 주행하는 동안 설정해,
@@ -123,7 +97,6 @@ namespace Scripts
             _upperLegRight = transform.Find("Hips_jnt/UpperLeg_Right_jnt");
             _upperArmLeft = transform.Find("Hips_jnt/Spine_jnt/Spine_jnt 1/Chest_jnt/Shoulder_Left_jnt/Arm_Left_jnt");
             _upperArmRight = transform.Find("Hips_jnt/Spine_jnt/Spine_jnt 1/Chest_jnt/Shoulder_Right_jnt/Arm_Right_jnt");
-            _hipsBone = transform.Find("Hips_jnt");
 
             if (_chestBone != null)
             {
@@ -149,11 +122,6 @@ namespace Scripts
             {
                 _upperArmRightBindLocalRotation = _upperArmRight.localRotation;
             }
-
-            if (_hipsBone != null)
-            {
-                _hipsBindLocalRotation = _hipsBone.localRotation;
-            }
         }
 
         private void Update()
@@ -161,18 +129,6 @@ namespace Scripts
             if (_debugControlEnabled && !DebugControlSuppressed)
             {
                 HandleDebugInput();
-            }
-
-            // 이동 입력이 들어오면 댄스를 자동 취소한다. (Player_Movement와 동일한 규칙)
-            if (_isDancing && _moveInput.sqrMagnitude > 0.01f)
-            {
-                StopDance();
-            }
-
-            if (_isDancing)
-            {
-                HandleDance();
-                return;
             }
 
             bool isWalking = ApplyMovement();
@@ -318,41 +274,10 @@ namespace Scripts
             return true;
         }
 
-        /// <summary>
-        /// 댄스(감정표현)를 시작한다. 이동 입력이 들어오면 자동으로 취소된다.
-        /// </summary>
-        public void StartDance()
-        {
-            if (_isDancing)
-            {
-                return;
-            }
-
-            _isDancing = true;
-            _danceTimer = 0f;
-            _isInSpinPhase = false;
-            _danceSpinUsesRightArm = true;
-            _moveInput = Vector2.zero;
-        }
-
-        /// <summary>
-        /// 댄스를 종료하고 자세를 원래대로 복원한다.
-        /// </summary>
-        public void StopDance()
-        {
-            if (!_isDancing)
-            {
-                return;
-            }
-
-            _isDancing = false;
-            ResetDancePose();
-        }
-
         // ─────────────────────────── 내부 로직 ───────────────────────────
 
         /// <summary>
-        /// 디버그 키보드 조작: WASD → SetMoveInput, 마우스 좌우 → RotateBy, F → 줍기/배치, G → 댄스 토글.
+        /// 디버그 키보드 조작: WASD → SetMoveInput, 마우스 좌우 → RotateBy, F → 줍기/배치.
         /// 실제 기능은 전부 public API를 경유하므로 VLM 연동 시 이 블록만 꺼지면 된다.
         /// </summary>
         private void HandleDebugInput()
@@ -369,18 +294,6 @@ namespace Scripts
                 else
                 {
                     TryPlace();
-                }
-            }
-
-            if (Input.GetKeyDown(_debugDanceKey))
-            {
-                if (_isDancing)
-                {
-                    StopDance();
-                }
-                else
-                {
-                    StartDance();
                 }
             }
         }
@@ -482,131 +395,6 @@ namespace Scripts
 
             float breathOffset = Mathf.Sin(Time.time * _breathSpeed) * _breathHeight;
             _chestBone.localPosition = _chestInitialLocalPosition + new Vector3(0f, breathOffset, 0f);
-        }
-
-        /// <summary>
-        /// 댄스 사이클을 진행시킨다. 사이클 끝부분에서는 한 손을 뻗으며 제자리 회전하는 스핀 동작을 넣고,
-        /// 스핀이 끝날 때마다 다음 사이클에서는 반대쪽 손으로 스핀하도록 교대한다. (Player_Movement와 동일)
-        /// </summary>
-        private void HandleDance()
-        {
-            _danceTimer += Time.deltaTime;
-
-            float spinStartTime = _danceCycleDuration - _danceSpinDuration;
-            bool shouldSpinNow = _danceTimer >= spinStartTime;
-
-            if (shouldSpinNow)
-            {
-                _isInSpinPhase = true;
-                HandleDanceSpin(_danceTimer - spinStartTime);
-            }
-            else
-            {
-                if (_isInSpinPhase)
-                {
-                    _isInSpinPhase = false;
-                    _danceSpinUsesRightArm = !_danceSpinUsesRightArm;
-                }
-
-                HandleDanceBase();
-            }
-
-            if (_danceTimer >= _danceCycleDuration)
-            {
-                _danceTimer -= _danceCycleDuration;
-            }
-        }
-
-        /// <summary>
-        /// 기본 댄스 스텝: 팔과 다리를 좌우로 흔들고, 엉덩이를 좌우로 스윙하며, 가슴을 위아래로 통통 튄다.
-        /// </summary>
-        private void HandleDanceBase()
-        {
-            float t = Time.time;
-            float armSwing = Mathf.Sin(t * _danceArmSwingSpeed) * _danceArmSwingAngle;
-            float armJitter = Mathf.Sin(t * _danceArmJitterSpeed) * _danceArmJitterAngle;
-            float legSwing = Mathf.Sin(t * _danceLegSwingSpeed) * _danceLegSwingAngle;
-            float hipSway = Mathf.Sin(t * _danceHipSwaySpeed) * _danceHipSwayAngle;
-            float bounce = Mathf.Abs(Mathf.Sin(t * _danceBounceSpeed)) * _danceBounceHeight;
-
-            if (_upperArmLeft != null && _upperArmRight != null)
-            {
-                Quaternion neutralLeft = _upperArmLeft.parent.rotation * _upperArmLeftBindLocalRotation;
-                Quaternion neutralRight = _upperArmRight.parent.rotation * _upperArmRightBindLocalRotation;
-
-                // 큰 스윙 위에 빠른 잔진동을 얹어 팔이 정신없이 흔들리는 느낌을 준다.
-                Quaternion leftMotion = Quaternion.AngleAxis(-armSwing, transform.forward) * Quaternion.AngleAxis(armJitter, transform.right);
-                Quaternion rightMotion = Quaternion.AngleAxis(armSwing, transform.forward) * Quaternion.AngleAxis(-armJitter, transform.right);
-
-                _upperArmLeft.rotation = leftMotion * neutralLeft;
-                _upperArmRight.rotation = rightMotion * neutralRight;
-            }
-
-            if (_upperLegLeft != null && _upperLegRight != null)
-            {
-                Quaternion neutralLeft = _upperLegLeft.parent.rotation * _upperLegLeftBindLocalRotation;
-                Quaternion neutralRight = _upperLegRight.parent.rotation * _upperLegRightBindLocalRotation;
-                _upperLegLeft.rotation = Quaternion.AngleAxis(legSwing, transform.right) * neutralLeft;
-                _upperLegRight.rotation = Quaternion.AngleAxis(-legSwing, transform.right) * neutralRight;
-            }
-
-            if (_hipsBone != null)
-            {
-                Quaternion neutralHips = _hipsBone.parent.rotation * _hipsBindLocalRotation;
-                _hipsBone.rotation = Quaternion.AngleAxis(hipSway, transform.forward) * neutralHips;
-            }
-
-            if (_chestBone != null)
-            {
-                _chestBone.localPosition = _chestInitialLocalPosition + new Vector3(0f, bounce, 0f);
-            }
-        }
-
-        /// <summary>
-        /// 스핀 동작: 캐릭터를 제자리에서 360도 회전시키면서, 한쪽 손을 위로 뻗어 올린다.
-        /// 팔을 뻗는 각도는 스핀 도중 사인 곡선으로 부드럽게 올라갔다 내려온다.
-        /// </summary>
-        private void HandleDanceSpin(float elapsedInSpin)
-        {
-            float spinSpeedDegPerSec = 360f / _danceSpinDuration;
-            transform.Rotate(Vector3.up, spinSpeedDegPerSec * Time.deltaTime, Space.World);
-
-            float progress = Mathf.Clamp01(elapsedInSpin / _danceSpinDuration);
-            float raiseAngle = Mathf.Sin(progress * Mathf.PI) * _danceSpinArmRaiseAngle;
-
-            if (_upperArmLeft != null && _upperArmRight != null)
-            {
-                Quaternion neutralLeft = _upperArmLeft.parent.rotation * _upperArmLeftBindLocalRotation;
-                Quaternion neutralRight = _upperArmRight.parent.rotation * _upperArmRightBindLocalRotation;
-                Quaternion raisedLeft = Quaternion.AngleAxis(-raiseAngle, transform.right) * neutralLeft;
-                Quaternion raisedRight = Quaternion.AngleAxis(-raiseAngle, transform.right) * neutralRight;
-
-                _upperArmLeft.rotation = _danceSpinUsesRightArm ? neutralLeft : raisedLeft;
-                _upperArmRight.rotation = _danceSpinUsesRightArm ? raisedRight : neutralRight;
-            }
-
-            if (_upperLegLeft != null && _upperLegRight != null)
-            {
-                _upperLegLeft.rotation = _upperLegLeft.parent.rotation * _upperLegLeftBindLocalRotation;
-                _upperLegRight.rotation = _upperLegRight.parent.rotation * _upperLegRightBindLocalRotation;
-            }
-
-            if (_hipsBone != null)
-            {
-                _hipsBone.rotation = _hipsBone.parent.rotation * _hipsBindLocalRotation;
-            }
-        }
-
-        /// <summary>
-        /// 댄스 상태를 벗어날 때 엉덩이 뼈대를 바인드 포즈로 되돌린다.
-        /// (팔/다리/가슴은 평상시 이동 로직이 매 프레임 다시 계산하므로 별도 리셋이 필요 없다.)
-        /// </summary>
-        private void ResetDancePose()
-        {
-            if (_hipsBone != null)
-            {
-                _hipsBone.localRotation = _hipsBindLocalRotation;
-            }
         }
 
         /// <summary>

@@ -80,6 +80,7 @@ namespace Scripts
         private Actor _playerActor; // F키 입력부가 공용 함수(TryPlaceIngredientFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
+        private BoxCollider _aimExtension; // 스택이 높아져도 조준이 성립하도록 조립 중에만 켜지는 위쪽 확장 콜라이더
 
         // 조립 중인 재료 스택 (아래→위) — 아이템 실물과 재료 키 두 리스트는 항상 같은 길이를 유지한다
         private readonly List<PickupableItem> _stackedItems = new List<PickupableItem>();
@@ -94,6 +95,17 @@ namespace Scripts
             _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
             _aimCollider = GetComponent<BoxCollider>();
+
+            // 조준 확장 콜라이더: 기본 박스(높이 6cm)는 재료가 몇 층만 쌓여도 시선이 그 위를 지나
+            // F가 무시되는 원인이 된다. 기본 박스를 키우면 스택 앵커(콜라이더 윗면)와 완성 버거
+            // 줍기 조준이 깨지므로, 별도 콜라이더를 위에 얹고 조립이 진행 중일 때만 켠다.
+            BoxCollider baseBox = (BoxCollider)_aimCollider;
+            const float EXTENSION_HEIGHT = 1.0f;
+            _aimExtension = gameObject.AddComponent<BoxCollider>();
+            _aimExtension.center = baseBox.center
+                + Vector3.up * (baseBox.size.y * 0.5f + EXTENSION_HEIGHT * 0.5f);
+            _aimExtension.size = new Vector3(baseBox.size.x, EXTENSION_HEIGHT, baseBox.size.z);
+            _aimExtension.enabled = false;
         }
 
         private void Update()
@@ -102,6 +114,7 @@ namespace Scripts
             if (_finishedBurger != null && _finishedBurger.transform.parent != transform)
             {
                 _finishedBurger = null;
+                UpdateAimExtension();
             }
 
             // 빈손 F(완성된 버거 줍기)는 Player_ItemPickup의 에임 줍기가 담당하므로 여기서는 관여하지 않는다
@@ -132,7 +145,16 @@ namespace Scripts
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
             return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
-                && hit.collider == _aimCollider;
+                && (hit.collider == _aimCollider || hit.collider == _aimExtension);
+        }
+
+        /// <summary>조준 확장 콜라이더는 조립이 진행 중(재료가 쌓였고 완성 버거가 없음)일 때만 켠다.</summary>
+        private void UpdateAimExtension()
+        {
+            if (_aimExtension != null)
+            {
+                _aimExtension.enabled = _stackedItems.Count > 0 && _finishedBurger == null;
+            }
         }
 
         /// <summary>
@@ -171,6 +193,13 @@ namespace Scripts
                     held.name + "은(는) 버거 재료가 아님 — 허용: 번위/번아래/구운패티/구운베이컨/썰린치즈/썰린토마토/양상추/썰린양파/피클");
             }
 
+            // 번(위)은 마무리 전용 — 번(아래) + 속재료가 1개 이상 쌓인 뒤에만 올릴 수 있다
+            if (key == TOP_BUN_KEY && (_stackedKeys.Count < 2 || _stackedKeys[0] != BOTTOM_BUN_KEY))
+            {
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                    "번(위)은 번(아래)와 속재료를 쌓은 뒤 마지막에만 올릴 수 있음");
+            }
+
             PickupableItem item = actor.TakeHeldItem();
             item.transform.SetParent(transform);
             item.transform.rotation = Quaternion.identity;
@@ -184,9 +213,11 @@ namespace Scripts
             if (key == TOP_BUN_KEY)
             {
                 string burgerName = FinishAssembly();
+                UpdateAimExtension(); // 완성 버거가 남아 있는 동안 확장을 꺼서 버거 줍기 조준과 겹치지 않게 한다
                 return ActionResult.Ok("조립 완성: " + burgerName, transform);
             }
 
+            UpdateAimExtension(); // 스택이 생겼으니 위쪽 조준 확장을 켠다
             return ActionResult.Ok("쌓음(" + _stackedKeys.Count + "층): " + string.Join("→", _stackedKeys), transform);
         }
 

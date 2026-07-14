@@ -293,6 +293,13 @@ namespace Scripts
                 return ActionResult.Fail(ActionResult.REASON_NOT_A_TRAY, "트레이를 들고 있어야 서빙 가능");
             }
 
+            // AI 서빙 규칙: 서빙 깔개(ServingMat)에서 집어온 트레이만 서빙할 수 있다
+            if (!heldTray.TakenFromServingMat)
+            {
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                    "서빙 깔개에서 집어온 트레이만 서빙 가능 — 트레이를 깔개에 올렸다가 가져올 것");
+            }
+
             return heldTray.TryServeFrom(actor);
         }
 

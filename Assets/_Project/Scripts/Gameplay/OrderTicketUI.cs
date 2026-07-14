@@ -215,12 +215,19 @@ namespace Gameplay
                 "대기", 12, FontStyle.Normal, new Color(1f, 1f, 1f, 0.9f), TextAnchor.MiddleRight);
             stateLabel.rectTransform.offsetMax = new Vector2(-8f, 0f);
 
-            // 본문: 주문한 메뉴 이름
+            // 본문: 주문한 품목 이름 — 세트메뉴는 품목별로 줄바꿈해 나열하고 폰트를 줄인다
+            bool isSetOrder = order.Items.Count > 1;
+            string[] itemNames = new string[order.Items.Count];
+            for (int i = 0; i < order.Items.Count; i++)
+            {
+                itemNames[i] = order.Items[i] != null ? order.Items[i].displayName : "?";
+            }
+
             GameObject bodyGo = CreateChildRect("Menu", rootRect,
                 new Vector2(0.5f, 0f), new Vector2(0f, (TICKET_HEIGHT - HEADER_HEIGHT) * 0.5f),
                 new Vector2(TICKET_WIDTH - 12f, TICKET_HEIGHT - HEADER_HEIGHT));
             Text menuLabel = CreateText("Text", bodyGo.GetComponent<RectTransform>(),
-                order.Menu != null ? order.Menu.displayName : "?", 18, FontStyle.Bold, _bodyTextColor, TextAnchor.MiddleCenter);
+                string.Join("\n", itemNames), isSetOrder ? 13 : 18, FontStyle.Bold, _bodyTextColor, TextAnchor.MiddleCenter);
             menuLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
 
             TicketView view = new TicketView

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Data;
 
 namespace Gameplay
@@ -15,12 +16,17 @@ namespace Gameplay
     }
 
     /// <summary>
-    /// 손님 한 명이 발행한 주문 1건.
+    /// 손님 한 명이 발행한 주문 1건. 단품이면 품목 1개, 세트메뉴면 여러 품목(버거+감자튀김+콜라)을 담는다.
     /// 손님(발행자)과 AI 직원(처리자)이 공유하는 런타임 데이터이다.
     /// </summary>
     public class Order
     {
-        public MenuItemData Menu { get; private set; }
+        /// <summary>주문한 품목 목록. 단품은 1개, 세트메뉴는 [버거, 감자튀김, 콜라] 순서로 담긴다.</summary>
+        public IReadOnlyList<MenuItemData> Items { get; private set; }
+
+        /// <summary>대표 메뉴 (세트면 첫 품목인 버거). 팁 난이도 판정 등 단일 메뉴 전제 코드와의 호환용.</summary>
+        public MenuItemData Menu => Items.Count > 0 ? Items[0] : null;
+
         public Customer Customer { get; private set; }
         public OrderState State { get; private set; }
 
@@ -30,12 +36,23 @@ namespace Gameplay
         /// <summary>상태가 실제로 바뀔 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
         public event Action<Order> StateChanged;
 
-        public Order(MenuItemData menu, Customer customer, int number)
+        public Order(IReadOnlyList<MenuItemData> items, Customer customer, int number)
         {
-            Menu = menu;
+            Items = items;
             Customer = customer;
             Number = number;
             State = OrderState.Pending;
+        }
+
+        /// <summary>주문 품목들을 "이름+이름" 형태로 요약한다. 로그/주문서 표기용.</summary>
+        public string GetSummary()
+        {
+            string[] names = new string[Items.Count];
+            for (int i = 0; i < Items.Count; i++)
+            {
+                names[i] = Items[i] != null ? Items[i].displayName : "?";
+            }
+            return string.Join("+", names);
         }
 
         /// <summary>AI 직원이 조리를 시작할 때 호출한다.</summary>

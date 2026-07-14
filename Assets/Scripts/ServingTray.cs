@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Data;
 using Gameplay;
 using UnityEngine;
@@ -9,7 +10,9 @@ namespace Scripts
     /// - 적재: 완성된 음식(조립 버거 / 포장 감자튀김 / 콜라)을 손에 들고 트레이를 조준해 F를 누르면
     ///   트레이 위 빈 슬롯에 놓인다. 빈손 F로 조준하면 음식을 트레이에서 다시 집을 수 있다.
     /// - 서빙: 트레이를 손에 들고(빈손 F로 트레이 줍기) 음식을 기다리는 손님 근처에서 F를 누르면,
-    ///   주문 메뉴와 일치하는 음식이 손님 앞 테이블로 옮겨지고 주문이 완료되어 식사가 시작된다.
+    ///   주문의 모든 품목(세트면 버거+감자튀김+콜라)이 트레이 위에 있을 때 트레이째 손님 앞
+    ///   테이블에 놓이고 주문이 완료되어 식사가 시작된다. 식사가 끝나면 음식만 사라지고
+    ///   트레이는 테이블에 남아 빈손 F로 회수할 수 있다.
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
     /// 이중 처리를 방지한다. (BurgerAssembler / IngredientBin과 동일 규약)
     /// </summary>
@@ -50,6 +53,13 @@ namespace Scripts
         [Header("메뉴 매핑")]
         [Tooltip("기계 조리 메뉴(재료 없음)의 완성품 이름 매핑 — 버거 메뉴는 'Burger_+메뉴 이름' 규칙으로 자동 매칭된다")]
         [SerializeField] private MachineMenuMapping[] _machineMenus;
+
+        /// <summary>
+        /// 서빙 깔개(ServingMat)에서 집어온 트레이인지 여부.
+        /// AI 서빙(InteractionSystem.Serve)은 이 표시가 있는 트레이만 허용한다.
+        /// 깔개가 집어가는 순간 true로, 트레이 스테이션(스택/자리)이나 깔개에 다시 놓이면 false로 만든다.
+        /// </summary>
+        public bool TakenFromServingMat { get; set; }
 
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor; // F키 입력부가 공용 함수(TryLoadFrom/TryServeFrom)에 넘기는 플레이어 행위자
@@ -195,15 +205,22 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 행위자(이 트레이를 든 사람)의 서빙 반경 안에서 음식을 기다리는 손님 중, 트레이 위 음식과
-        /// 주문이 일치하는 가장 가까운 손님에게 음식을 전달한다 — F키/AI 공용 진입점.
-        /// 실패 사유: no_customer(반경 내 주문 일치 대기 손님 없음).
+        /// 행위자(이 트레이를 든 사람)의 서빙 반경 안에서 음식을 기다리는 손님 중, 주문의 모든
+        /// 품목이 트레이 위에 있는 가장 가까운 손님에게 트레이째 전달한다 — F키/AI 공용 진입점.
+        /// 트레이는 손에서 떠나 손님 앞 테이블 위에 놓이고, 식사가 끝나면 음식만 사라지고
+        /// 트레이만 남는다 (Customer.FinishMeal이 콜라이더를 되살린다).
+        /// 실패 사유: no_customer(반경 내 주문 전 품목 일치 대기 손님 없음).
         /// (호출 시에만 탐색하므로 매 프레임 비용 없음)
         /// </summary>
         public ActionResult TryServeFrom(Actor actor)
         {
             Customer target = null;
+            int[] targetSlots = null;
             float bestSqrDistance = _serveRange * _serveRange;
+
+            // 오답 서빙 판정용: 주문 일치 여부와 무관하게 반경 내 가장 가까운 대기 손님도 추적한다
+            Customer nearestWaiting = null;
+            float nearestSqrDistance = _serveRange * _serveRange;
 
             foreach (Customer customer in FindObjectsByType<Customer>(FindObjectsSortMode.None))
             {
@@ -214,66 +231,123 @@ namespace Scripts
 
                 Vector3 delta = customer.transform.position - actor.transform.position;
                 delta.y = 0f;
-                if (delta.sqrMagnitude <= bestSqrDistance && FindLoadedItemIndex(customer.CurrentOrder.Menu) >= 0)
+                if (delta.sqrMagnitude <= nearestSqrDistance)
+                {
+                    nearestSqrDistance = delta.sqrMagnitude;
+                    nearestWaiting = customer;
+                }
+                if (delta.sqrMagnitude <= bestSqrDistance && TryMatchOrderSlots(customer.CurrentOrder, out int[] slots))
                 {
                     bestSqrDistance = delta.sqrMagnitude;
                     target = customer;
+                    targetSlots = slots;
                 }
             }
 
             if (target == null)
             {
+                // 음식을 실은 채 대기 손님 앞에서 서빙을 시도했지만 주문과 다르면: 손님이 화를 낸다
+                // (인내심 차감 + 화남 리액션 — 트레이와 음식은 손에 그대로 유지된다)
+                if (nearestWaiting != null && HasAnyLoadedItem())
+                {
+                    nearestWaiting.OnWrongOrderServed();
+                    return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                        nearestWaiting.name + "의 주문(" + nearestWaiting.CurrentOrder.GetSummary() + ")과 트레이 구성이 다름 — 손님이 화남");
+                }
+
                 return ActionResult.Fail(ActionResult.REASON_NO_CUSTOMER,
-                    "반경 " + _serveRange + "m 내에 트레이 음식과 주문이 일치하는 대기 손님 없음");
+                    "반경 " + _serveRange + "m 내에 주문 전 품목(세트면 3개)이 트레이에 갖춰진 대기 손님 없음");
             }
 
-            int itemIndex = FindLoadedItemIndex(target.CurrentOrder.Menu);
-            PickupableItem food = _loadedItems[itemIndex];
-            _loadedItems[itemIndex] = null;
-
-            PlaceFoodOnTable(food.gameObject, target);
-
-            // 서빙된 음식은 장식 모형이 된다 — 다시 집을 수 없게 마커를 제거하고 콜라이더를 꺼둔다
-            foreach (Collider foodCollider in food.GetComponentsInChildren<Collider>())
+            // 트레이를 손에서 내려놓고 통째로 손님 앞 테이블에 배치한다 — 음식은 슬롯 앵커의
+            // 자식이므로 함께 이동한다. 콜라이더는 배치 전에 꺼서(식사 중 회수 방지)
+            // 상판 감지 레이캐스트가 트레이 자신에 막히지 않게 한다.
+            actor.TakeHeldItem();
+            foreach (Collider trayCollider in GetComponentsInChildren<Collider>())
             {
-                foodCollider.enabled = false;
+                trayCollider.enabled = false;
             }
-            Destroy(food); // PickupableItem 컴포넌트만 제거 (모형은 손님이 떠날 때 정리)
+            PlaceTrayOnTable(target);
+
+            // 주문과 일치한 음식들은 장식 모형이 된다 — 마커를 제거해 다시 집을 수 없게 한다
+            var servedFoods = new List<GameObject>(targetSlots.Length);
+            foreach (int slotIndex in targetSlots)
+            {
+                PickupableItem food = _loadedItems[slotIndex];
+                _loadedItems[slotIndex] = null;
+                servedFoods.Add(food.gameObject);
+                Destroy(food); // PickupableItem 컴포넌트만 제거 (모형은 식사가 끝나면 정리)
+            }
 
             target.CurrentOrder.Complete();
-            target.ReceiveFood(food.gameObject);
-            Debug.Log($"[ServingTray] 서빙 완료: {food.name} → {target.name} ({target.CurrentOrder.Menu.displayName})");
-            return ActionResult.Ok("서빙 완료: " + food.name + " → " + target.CurrentOrder.Menu.displayName, target.transform);
+            target.ReceiveMeal(gameObject, servedFoods);
+            Debug.Log($"[ServingTray] 서빙 완료: 트레이째 {servedFoods.Count}품목 → {target.name} ({target.CurrentOrder.GetSummary()})");
+            return ActionResult.Ok("서빙 완료: 트레이째 " + servedFoods.Count + "품목 → " + target.CurrentOrder.GetSummary(), target.transform);
         }
 
-        /// <summary>음식 모형을 손님 앞 테이블 상판 위에 놓는다. (팁 생성과 동일한 상판 감지 방식)</summary>
-        private void PlaceFoodOnTable(GameObject food, Customer customer)
+        /// <summary>트레이(위 음식 포함)를 손님 앞 테이블 상판 위에 놓는다. (팁 생성과 동일한 상판 감지 방식)</summary>
+        private void PlaceTrayOnTable(Customer customer)
         {
             Vector3 tableCenter = customer.transform.position + customer.transform.forward * _tableDistance;
             float surfaceY = customer.transform.position.y + _fallbackTableHeight;
 
-            Vector3 rayOrigin = new Vector3(tableCenter.x, customer.transform.position.y + 1.5f, tableCenter.z);
-            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 2f, ~0, QueryTriggerInteraction.Ignore))
+            // 시작점은 스탠딩 테이블 상판(약 1.76m)보다 확실히 높게 잡는다
+            Vector3 rayOrigin = new Vector3(tableCenter.x, customer.transform.position.y + 3f, tableCenter.z);
+            // 테이블에 콜라이더가 없으면 레이가 바닥에 맞으므로, 발밑 높이 수준의 히트는
+            // 상판이 아닌 것으로 보고 폴백 높이를 유지한다
+            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 4f, ~0, QueryTriggerInteraction.Ignore)
+                && hit.point.y > customer.transform.position.y + 0.2f)
             {
                 surfaceY = hit.point.y;
             }
 
-            food.transform.SetParent(null);
-            food.transform.rotation = Quaternion.identity;
-            food.transform.position = new Vector3(tableCenter.x, surfaceY, tableCenter.z);
+            transform.SetParent(null);
+            // 슬롯 나열(로컬 x)이 손님이 보기에 좌우(가로)로 눕도록 손님이 바라보는 방향에 맞춰 회전한다
+            transform.rotation = Quaternion.Euler(0f, customer.transform.eulerAngles.y, 0f);
+            transform.position = new Vector3(tableCenter.x, surfaceY, tableCenter.z);
 
-            // 프리팹 피벗과 무관하게 음식 밑면이 상판에 밀착되도록 렌더러 바운드 기준으로 보정한다
-            Renderer foodRenderer = food.GetComponentInChildren<Renderer>();
-            if (foodRenderer != null)
+            // 음식이 위에 쌓여 있어도 트레이 밑면이 상판에 밀착되도록, 자식 렌더러 전체를
+            // 합산한 바운드 기준으로 수평 중심과 바닥 높이를 보정한다
+            Renderer[] renderers = GetComponentsInChildren<Renderer>();
+            if (renderers.Length > 0)
             {
-                Vector3 boundsOffset = foodRenderer.bounds.center - food.transform.position;
-                food.transform.position -= new Vector3(boundsOffset.x, 0f, boundsOffset.z);
-                food.transform.position += Vector3.up * (surfaceY + 0.002f - foodRenderer.bounds.min.y);
+                Bounds bounds = renderers[0].bounds;
+                for (int i = 1; i < renderers.Length; i++)
+                {
+                    bounds.Encapsulate(renderers[i].bounds);
+                }
+                Vector3 boundsOffset = bounds.center - transform.position;
+                transform.position -= new Vector3(boundsOffset.x, 0f, boundsOffset.z);
+                transform.position += Vector3.up * (surfaceY + 0.002f - bounds.min.y);
             }
         }
 
-        /// <summary>주문 메뉴와 일치하는 트레이 위 음식의 슬롯 인덱스를 찾는다. 없으면 -1.</summary>
-        private int FindLoadedItemIndex(MenuItemData menu)
+        /// <summary>
+        /// 주문의 모든 품목이 트레이 위에 있는지 판정한다 (세트메뉴 대응).
+        /// 성공 시 품목별로 배정된 슬롯 인덱스 배열을 반환한다 — 같은 슬롯이 두 품목에
+        /// 중복 배정되지 않도록 사용 여부를 추적한다.
+        /// </summary>
+        private bool TryMatchOrderSlots(Order order, out int[] slotIndices)
+        {
+            slotIndices = new int[order.Items.Count];
+            bool[] usedSlots = new bool[_loadedItems.Length];
+
+            for (int i = 0; i < order.Items.Count; i++)
+            {
+                int slotIndex = FindLoadedItemIndex(order.Items[i], usedSlots);
+                if (slotIndex < 0)
+                {
+                    slotIndices = null;
+                    return false;
+                }
+                usedSlots[slotIndex] = true;
+                slotIndices[i] = slotIndex;
+            }
+            return true;
+        }
+
+        /// <summary>주문 품목과 일치하는 트레이 위 음식의 슬롯 인덱스를 찾는다 (이미 배정된 슬롯은 제외). 없으면 -1.</summary>
+        private int FindLoadedItemIndex(MenuItemData menu, bool[] usedSlots)
         {
             string expectedPrefix = GetExpectedItemPrefix(menu);
             if (expectedPrefix == null)
@@ -283,7 +357,7 @@ namespace Scripts
 
             for (int i = 0; i < _loadedItems.Length; i++)
             {
-                if (_loadedItems[i] != null && _loadedItems[i].name.StartsWith(expectedPrefix))
+                if (!usedSlots[i] && _loadedItems[i] != null && _loadedItems[i].name.StartsWith(expectedPrefix))
                 {
                     return i;
                 }
@@ -324,6 +398,19 @@ namespace Scripts
             foreach (MachineMenuMapping mapping in _machineMenus)
             {
                 if (!string.IsNullOrEmpty(mapping.itemNamePrefix) && itemName.StartsWith(mapping.itemNamePrefix))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>트레이에 음식이 하나라도 실려 있는지 판정한다. (오답 서빙 판정용 — 빈 트레이는 화냄 대상 아님)</summary>
+        private bool HasAnyLoadedItem()
+        {
+            for (int i = 0; i < _loadedItems.Length; i++)
+            {
+                if (_loadedItems[i] != null)
                 {
                     return true;
                 }

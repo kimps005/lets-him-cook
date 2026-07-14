@@ -18,7 +18,13 @@ namespace Gameplay
         // 번호표는 1번부터 순차 발급한다
         private int _nextOrderNumber = 1;
 
+        // 접수됐지만 아직 완료/취소되지 않은 주문 수 — 마감 후 퇴근 가능 판정(TimeManager.CanSleep)에 사용
+        private int _activeOrderCount;
+
         public int PendingCount => _pendingOrders.Count;
+
+        /// <summary>완료도 취소도 되지 않은 진행 중 주문 수.</summary>
+        public int ActiveOrderCount => _activeOrderCount;
 
         /// <summary>새 주문이 접수될 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
         public event System.Action<Order> OrderCreated;
@@ -42,14 +48,34 @@ namespace Gameplay
             }
         }
 
-        /// <summary>손님의 주문을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
+        /// <summary>손님의 단품 주문을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
         public Order CreateOrder(MenuItemData menu, Customer customer)
         {
-            Order order = new Order(menu, customer, _nextOrderNumber++);
+            return CreateOrder(new[] { menu }, customer);
+        }
+
+        /// <summary>손님의 다품목 주문(세트메뉴 등)을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
+        public Order CreateOrder(IReadOnlyList<MenuItemData> items, Customer customer)
+        {
+            Order order = new Order(items, customer, _nextOrderNumber++);
             _pendingOrders.Enqueue(order);
-            Debug.Log($"[OrderManager] 주문 접수: No.{order.Number:D2} {menu.displayName} (대기 {_pendingOrders.Count}건)");
+
+            // 진행 중 주문 수 추적: 완료/취소로 상태가 확정되는 순간 차감한다
+            _activeOrderCount++;
+            order.StateChanged += HandleOrderStateChanged;
+
+            Debug.Log($"[OrderManager] 주문 접수: No.{order.Number:D2} {order.GetSummary()} (대기 {_pendingOrders.Count}건)");
             OrderCreated?.Invoke(order);
             return order;
+        }
+
+        private void HandleOrderStateChanged(Order order)
+        {
+            if (order.State == OrderState.Completed || order.State == OrderState.Cancelled)
+            {
+                order.StateChanged -= HandleOrderStateChanged;
+                _activeOrderCount = Mathf.Max(0, _activeOrderCount - 1);
+            }
         }
 
         /// <summary>

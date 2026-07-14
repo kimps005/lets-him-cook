@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Data;
 using UnityEngine;
 
@@ -40,11 +41,17 @@ namespace Gameplay
         [SerializeField] private float _grumbleSeconds = 10f;   // 인내심 소진 후 불만 상태 추가 대기 — 기획서 10초
         [SerializeField] private float _eatingSeconds = 15f;    // 식사 시간 — 기획서 15초
 
+        [Header("오답 서빙 반응")]
+        [SerializeField] private float _wrongOrderPenaltySeconds = 30f; // 잘못된 주문을 받았을 때 차감되는 인내심
+        [SerializeField] private float _angryFlashSeconds = 2f;        // 화남 리액션(배지 붉게)이 유지되는 시간
+
         public CustomerState State { get; private set; }
         public Order CurrentOrder { get; private set; }
 
-        /// <summary>기본 대기 시간을 초과해 불만 상태(추가 10초 대기)인지 여부. 상태 UI가 구독한다.</summary>
-        public bool IsGrumbling => _isGrumbling && State == CustomerState.WaitingForFood;
+        /// <summary>
+        /// 불만 표시 여부 — 기본 대기 시간 초과(추가 10초 대기) 또는 오답 서빙 직후의 화남 리액션. 상태 UI가 구독한다.
+        /// </summary>
+        public bool IsGrumbling => (_isGrumbling || _angryFlashTimer > 0f) && State == CustomerState.WaitingForFood;
 
         /// <summary>음식 대기 중 남은 인내심 비율(1→0). 대기 상태가 아니면 1을 반환한다.</summary>
         public float PatienceNormalized
@@ -72,6 +79,7 @@ namespace Gameplay
         private float _stateTimer;
         private bool _isInitialized;
         private bool _isGrumbling;  // 기본 대기 시간 초과 후 불만 상태로 추가 대기 중인지
+        private float _angryFlashTimer; // 오답 서빙 직후 화남 리액션(배지 붉게) 남은 시간
         private Vector3 _waitPoint; // 만석일 때 매장 밖 대기 지점 (스포너가 갱신)
         private Vector3 _seatApproachPoint; // 좌석 뒤 경유지 (입장/퇴장 공용)
         private bool _passedApproach;
@@ -80,7 +88,9 @@ namespace Gameplay
         private Vector3 _seatEntryPoint; // 좌석 진입 경유지 (통로→좌석 꺾임 지점, 입장/퇴장 공용)
         private bool _hasSeatEntry;
         private bool _passedSeatEntry;
-        private GameObject _deliveredFood; // 서빙된 음식 모형 — 손님이 떠날 때 함께 정리한다
+        private GameObject _deliveredTray;          // 서빙된 트레이 — 식사 후에도 테이블에 남아 플레이어가 회수한다
+        private List<GameObject> _deliveredFoods;   // 트레이 위 음식 모형들 — 식사가 끝나면 정리한다
+        private float _setMenuChance;               // 세트메뉴(버거+감자튀김+콜라) 주문 확률 (스포너가 주입)
         private OrderCounter _orderCounter;   // 주문 계산대 (미설정 시 착석 후 주문하는 폴백 동선)
         private bool _hasCounterRoute;
         private Vector3 _counterGapPoint;     // 통로→계산대 앞으로 올라가는 경유지 (테이블 열 사이 갭)
@@ -93,7 +103,7 @@ namespace Gameplay
         /// seat이 null이면 만석 상태이므로 매장 밖 대기(WaitingOutside)에서 시작하며,
         /// 이후 스포너가 AssignSeat으로 좌석을 배정해야 입장한다 (기획서 §5-①).
         /// </summary>
-        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, TipSettings tipSettings = null, OrderCounter orderCounter = null, Transform counterGapWaypoint = null)
+        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, TipSettings tipSettings = null, OrderCounter orderCounter = null, Transform counterGapWaypoint = null, float setMenuChance = 0f)
         {
             // 방어적 검증: 필수 참조가 없으면 FSM이 동작할 수 없으므로 즉시 비활성화한다
             if (exitPoint == null || menuChoices == null || menuChoices.Length == 0)
@@ -107,6 +117,7 @@ namespace Gameplay
             _menuChoices = menuChoices;
             _onDespawn = onDespawn;
             _tipSettings = tipSettings;
+            _setMenuChance = setMenuChance;
 
             // 정문 경유지는 선택 사항 — 없으면(빈 배열/null) 기존처럼 스폰 지점→좌석 직행 동선으로 동작한다
             if (doorWaypoints != null && doorWaypoints.Length > 0)
@@ -157,12 +168,14 @@ namespace Gameplay
         }
 
         /// <summary>
-        /// 서빙 시스템(ServingTray)이 테이블에 놓은 음식 모형을 등록한다.
-        /// 등록된 모형은 손님이 떠날 때(BeginLeaving) 테이블에서 함께 정리된다.
+        /// 서빙 시스템(ServingTray)이 테이블에 트레이째 놓은 식사를 등록한다.
+        /// 식사가 끝나면 음식 모형만 정리되고, 트레이는 콜라이더가 되살아나 테이블에 남는다
+        /// (플레이어가 빈손 F로 회수해 트레이 스테이션에 반납하는 동선).
         /// </summary>
-        public void ReceiveFood(GameObject foodModel)
+        public void ReceiveMeal(GameObject tray, List<GameObject> foodModels)
         {
-            _deliveredFood = foodModel;
+            _deliveredTray = tray;
+            _deliveredFoods = foodModels;
         }
 
         /// <summary>
@@ -273,6 +286,15 @@ namespace Gameplay
                 return;
             }
 
+            // 주문 마감(17:30) 이후에는 신규 주문을 받지 않는다 — 줄에 서 있던 손님도 발길을 돌린다
+            if (TimeManager.Instance != null && !TimeManager.Instance.IsOpenForOrders)
+            {
+                Debug.Log($"[Customer] {name}: 주문 마감 시간이라 그냥 돌아갑니다");
+                _orderCounter.LeaveQueue(this);
+                BeginLeaving();
+                return;
+            }
+
             // OrderManager 부재 시 주문이 불가능하므로 손님을 그냥 퇴장시킨다
             if (OrderManager.Instance == null)
             {
@@ -283,8 +305,7 @@ namespace Gameplay
             }
 
             // 주문 접수: 번호표를 받고 자리로 이동한다 (인내심 타이머는 착석 시점부터 시작)
-            MenuItemData menu = _menuChoices[UnityEngine.Random.Range(0, _menuChoices.Length)];
-            CurrentOrder = OrderManager.Instance.CreateOrder(menu, this);
+            CurrentOrder = OrderManager.Instance.CreateOrder(ChooseOrderItems(), this);
             _orderCounter.LeaveQueue(this);
             _returnIndex = 0;
             State = CustomerState.MovingToSeat;
@@ -369,14 +390,75 @@ namespace Gameplay
                 return;
             }
 
-            MenuItemData menu = _menuChoices[UnityEngine.Random.Range(0, _menuChoices.Length)];
-            CurrentOrder = OrderManager.Instance.CreateOrder(menu, this);
+            CurrentOrder = OrderManager.Instance.CreateOrder(ChooseOrderItems(), this);
             _stateTimer = _patienceSeconds;
             State = CustomerState.WaitingForFood;
         }
 
+        /// <summary>
+        /// 주문할 품목을 고른다. 세트 확률에 당첨되면 [무작위 버거, 감자튀김, 콜라] 3품목,
+        /// 아니면 메뉴 목록에서 무작위 단품 1개를 반환한다.
+        /// 버거(재료 레시피 있는 메뉴)/감자튀김/콜라 중 하나라도 목록에 없으면 단품으로 폴백한다.
+        /// </summary>
+        private IReadOnlyList<MenuItemData> ChooseOrderItems()
+        {
+            if (UnityEngine.Random.value < _setMenuChance)
+            {
+                List<MenuItemData> burgers = null;
+                MenuItemData fries = null;
+                MenuItemData cola = null;
+
+                foreach (MenuItemData menu in _menuChoices)
+                {
+                    if (menu.ingredients != null && menu.ingredients.Count > 0)
+                    {
+                        (burgers ??= new List<MenuItemData>()).Add(menu);
+                    }
+                    else if (menu.menuId == "fries")
+                    {
+                        fries = menu;
+                    }
+                    else if (menu.menuId == "cola")
+                    {
+                        cola = menu;
+                    }
+                }
+
+                if (burgers != null && fries != null && cola != null)
+                {
+                    MenuItemData burger = burgers[UnityEngine.Random.Range(0, burgers.Count)];
+                    return new[] { burger, fries, cola };
+                }
+            }
+
+            return new[] { _menuChoices[UnityEngine.Random.Range(0, _menuChoices.Length)] };
+        }
+
+        /// <summary>
+        /// 서빙 시스템이 주문과 다른 구성의 트레이를 전달하려 했을 때 호출한다.
+        /// 인내심을 차감하고 잠시 화난 표시(배지 붉게)를 띄운다 — 인내심이 바닥나면
+        /// 기존 규칙(불만 10초 → 퇴장)으로 이어진다.
+        /// </summary>
+        public void OnWrongOrderServed()
+        {
+            if (State != CustomerState.WaitingForFood)
+            {
+                return;
+            }
+
+            _stateTimer -= _wrongOrderPenaltySeconds;
+            _angryFlashTimer = _angryFlashSeconds;
+            Debug.Log($"[Customer] {name}: 주문과 다른 음식이 왔다! 인내심 {_wrongOrderPenaltySeconds}초 차감 (남은 {Mathf.Max(0f, _stateTimer):F0}초)");
+        }
+
         private void UpdateWaitingForFood()
         {
+            // 오답 서빙 화남 리액션 시간 감소 (표시는 IsGrumbling을 통해 상태 UI가 담당)
+            if (_angryFlashTimer > 0f)
+            {
+                _angryFlashTimer -= Time.deltaTime;
+            }
+
             // 방어: 주문 참조가 유실된 경우(에디터 도메인 리로드 등) 매 프레임 예외를 던지는 대신 퇴장시킨다
             if (CurrentOrder == null)
             {
@@ -388,7 +470,7 @@ namespace Gameplay
             // 음식이 도착했으면 식사 시작 (불만 상태였더라도 음식이 나오면 해소된다)
             if (CurrentOrder.State == OrderState.Completed)
             {
-                Debug.Log($"[Customer] {name}: {CurrentOrder.Menu.displayName} 받고 식사 시작");
+                Debug.Log($"[Customer] {name}: {CurrentOrder.GetSummary()} 받고 식사 시작");
                 _isGrumbling = false;
                 _stateTimer = _eatingSeconds;
                 State = CustomerState.Eating;
@@ -426,8 +508,38 @@ namespace Gameplay
             }
 
             Debug.Log($"[Customer] {name}: 식사 완료, 팁을 남기고 퇴장");
+            FinishMeal();
             SpawnTip();
             BeginLeaving();
+        }
+
+        /// <summary>
+        /// 식사를 마무리한다: 트레이 위 음식 모형만 정리하고, 트레이는 콜라이더를 되살려
+        /// 테이블에 남긴다 — 이후 플레이어가 빈손 F로 회수할 수 있다.
+        /// </summary>
+        private void FinishMeal()
+        {
+            if (_deliveredFoods != null)
+            {
+                foreach (GameObject food in _deliveredFoods)
+                {
+                    if (food != null)
+                    {
+                        Destroy(food);
+                    }
+                }
+                _deliveredFoods = null;
+            }
+
+            if (_deliveredTray != null)
+            {
+                // 서빙 시점(ServingTray)에 식사 중 회수를 막으려 꺼둔 콜라이더를 되살린다
+                foreach (Collider trayCollider in _deliveredTray.GetComponentsInChildren<Collider>())
+                {
+                    trayCollider.enabled = true;
+                }
+                _deliveredTray = null;
+            }
         }
 
         /// <summary>
@@ -454,8 +566,11 @@ namespace Gameplay
             // 좌석 앞(테이블 중심)의 상판 높이를 레이캐스트로 감지하고, 실패 시 폴백 높이를 쓴다
             Vector3 tableCenter = _seat.transform.position + _seat.transform.forward * _tipSettings.tableDistance;
             float surfaceY = _seat.transform.position.y + _tipSettings.fallbackTableHeight;
-            Vector3 rayOrigin = new Vector3(tableCenter.x, _seat.transform.position.y + 1.5f, tableCenter.z);
-            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 2f, ~0, QueryTriggerInteraction.Ignore))
+            // 시작점은 스탠딩 테이블 상판(약 1.76m)보다 확실히 높게 잡고,
+            // 발밑 높이 수준의 히트(바닥)는 상판이 아닌 것으로 보고 폴백 높이를 유지한다
+            Vector3 rayOrigin = new Vector3(tableCenter.x, _seat.transform.position.y + 3f, tableCenter.z);
+            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 4f, ~0, QueryTriggerInteraction.Ignore)
+                && hit.point.y > _seat.transform.position.y + 0.2f)
             {
                 surfaceY = hit.point.y;
             }
@@ -514,6 +629,25 @@ namespace Gameplay
             _onDespawn?.Invoke(this);
         }
 
+        /// <summary>
+        /// 영업 마감 등 외부 사정으로 손님을 즉시 퇴장시킨다. 접수된 주문은 취소된다.
+        /// (좌석 미배정 상태 — 밖 대기/입장 중 — 도 안전하게 처리한다)
+        /// </summary>
+        public void ForceLeave()
+        {
+            if (State == CustomerState.Leaving)
+            {
+                return;
+            }
+
+            if (CurrentOrder != null)
+            {
+                CurrentOrder.Cancel();
+            }
+            Debug.Log($"[Customer] {name}: 영업 마감으로 퇴장");
+            BeginLeaving();
+        }
+
         private void BeginLeaving()
         {
             // 방어: 계산대 줄에 서 있던 중 퇴장하는 경우 대기열에서 빠져 뒷사람이 막히지 않게 한다
@@ -522,16 +656,17 @@ namespace Gameplay
                 _orderCounter.LeaveQueue(this);
             }
 
-            // 식사를 마친(또는 취소된) 테이블 위 음식 모형을 정리한다
-            if (_deliveredFood != null)
-            {
-                Destroy(_deliveredFood);
-                _deliveredFood = null;
-            }
+            // 방어: 식사 정리(FinishMeal)를 거치지 않고 퇴장하는 예외 상황에도
+            // 음식 모형이 남거나 트레이 콜라이더가 꺼진 채 방치되지 않게 한다
+            FinishMeal();
 
             // 퇴장 시작 시점에 좌석을 반납해 다음 손님이 배정될 수 있게 한다
-            _seat.Release();
-            _passedApproach = _hasSeatEntry; // 옆면 진입 좌석은 등받이 뒤 접근점을 생략하고 바로 진입 지점으로 나간다
+            // (마감 강제 퇴장 등 좌석을 배정받기 전에 나가는 손님은 반납할 좌석이 없다)
+            if (_seat != null)
+            {
+                _seat.Release();
+            }
+            _passedApproach = _seat == null || _hasSeatEntry; // 좌석이 없으면 접근점 경유 없이 바로 정문으로 나간다
             _passedSeatEntry = false; // 좌석 진입 지점도 역방향으로 재사용
             _doorIndex = _doorPath.Length - 1; // 정문 경유지를 역방향(매장 안→길가)으로 재사용
             State = CustomerState.Leaving;

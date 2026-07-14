@@ -209,6 +209,7 @@ namespace Scripts
 
             actor.TakeHeldItem();
             heldTray.transform.SetParent(transform, true);
+            heldTray.GetComponent<ServingTray>().TakenFromServingMat = false; // 반납된 트레이는 서빙 대상에서 해제
             _stackedTrays.Add(heldTray);
             SetTrayColliders(heldTray, false); // 스택 안에서는 개별 조준 차단 (스테이션 박스가 조준을 받는다)
             RestackTray(_stackedTrays.Count - 1);
@@ -238,6 +239,7 @@ namespace Scripts
             heldTray.transform.SetParent(transform, true);
             heldTray.transform.rotation = Quaternion.identity;
             heldTray.transform.position = _placementSpots[spotIndex].position;
+            heldTray.GetComponent<ServingTray>().TakenFromServingMat = false; // 일반 자리에 놓인 트레이는 서빙 대상 아님
             SetTrayColliders(heldTray, true); // 배치된 트레이는 다시 조준(적재/줍기) 대상이 된다
             _placedTrays[spotIndex] = heldTray;
             Debug.Log($"[TrayStation] 트레이 배치 (자리 {spotIndex + 1}/{_placedTrays.Length})");

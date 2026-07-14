@@ -1502,3 +1502,183 @@
   - 속재료 멀티셋 판정: 중간 층 재료를 종류별 카운트로 집계 후 레시피 재료를 차감 — O(n), 중복 재료(패티 2장 등)는 기존대로 이상한버거
   - 리플렉션 단위 검증 10케이스 전부 통과: 순서 뒤집힌 햄버거/어니언버거/치즈버거/올인원버거/베이컨버거 정상 판정, 패티 중복·재료 부족·번 규격 위반은 이상한버거 유지
   - 플레이 모드 검증: 착석 손님 머리 위로 번호가 띄워져 명확히 보임, 콘솔 에러·경고 0건
+
+
+## 📌 53단계: 트레이째 서빙 + 세트메뉴(버거 1종 + 감자튀김 + 콜라)
+
+### 사용자의 지시 프롬프트 원문
+> 1. 햄버거 만들어서 트레이에 올려서 손님한테 주면 트레이 자체가 테이블 위에 올라가고 다먹으면 트레이만 남게 2. 세트메뉴(햄버거 6종 중 1종 + 감자튀김 + 콜라) 수정해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **트레이째 서빙**: ServingTray.TryServeFrom을 "음식 1개 이동"에서 "트레이 통째 전달"로 전환 — 트레이가 손에서 떠나(TakeHeldItem) 손님 앞 테이블에 배치되고, 음식은 슬롯 앵커 자식이라 함께 이동한다. 서빙된 음식은 PickupableItem 컴포넌트를 제거해 장식화하고, 트레이 전체 콜라이더를 꺼 식사 중 회수를 차단. 식사 종료 시 Customer.FinishMeal이 음식 모형만 파괴하고 콜라이더를 되살려 **트레이만 테이블에 남는다**(빈손 F로 회수 → 트레이 스테이션 반납 동선).
+- **주문 다품목화**: Order의 단일 Menu를 `IReadOnlyList<MenuItemData> Items`로 확장하고, 기존 단일 메뉴 전제 코드(팁 난이도 판정 등)와의 호환을 위해 `Menu => Items[0]`(대표 메뉴 = 세트의 버거) 프로퍼티 유지 — 어댑터 프로퍼티로 기존 호출부 무수정.
+- **세트 선택 로직**: Customer.ChooseOrderItems가 스포너 주입 확률(_setMenuChance, 기본 0.3)로 세트 여부를 결정 — 버거는 "재료 레시피 보유 메뉴" 필터로, 감자튀김/콜라는 menuId(fries/cola)로 식별하며 구성 불가 시 단품 폴백(방어적 프로그래밍).
+- **전 품목 일치 판정**: 서빙 매칭을 TryMatchOrderSlots로 확장 — 주문의 모든 품목이 트레이 위에 있어야 성립하며, usedSlots 배열로 같은 슬롯의 중복 배정을 방지(멀티셋 매칭). AI 경로(InteractionSystem.Serve)는 공용 진입점을 그대로 쓰므로 무수정으로 새 규칙을 따른다.
+- **트레이 상판 정렬**: 음식이 쌓인 채 배치되므로 단일 렌더러 대신 자식 렌더러 전체를 Encapsulate한 합산 바운드로 트레이 밑면을 테이블 상판에 밀착. 상판 감지 레이캐스트 전에 트레이 콜라이더를 먼저 꺼 자기 자신에 막히지 않게 순서 보장.
+
+### 🕒 [2026-07-14 11:38] - 트레이째 서빙·세트메뉴 주문 구현
+- **변경 목적**: 서빙 방식을 트레이 통째 전달(식사 후 트레이 회수 동선)로 바꾸고, 버거+감자튀김+콜라 세트메뉴 주문 도입
+- **수정/추가된 파일**:
+  - [Order.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Order.cs) (수정 — Items 다품목화, Menu 호환 프로퍼티, GetSummary)
+  - [OrderManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (수정 — 다품목 CreateOrder 오버로드)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — ChooseOrderItems 세트 선택, ReceiveFood→ReceiveMeal, FinishMeal 트레이 잔류 처리)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — _setMenuChance 필드 및 주입)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — 트레이째 서빙, TryMatchOrderSlots 전 품목 매칭, PlaceTrayOnTable 합산 바운드 정렬)
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정 — 세트 주문서 품목 줄바꿈 나열·폰트 축소)
+- **세부 변경점**:
+  - 서빙 성립 조건: 주문 품목 전부(세트면 버거+감튀+콜라 3개)가 트레이 위에 있어야 하며, 트레이째 테이블로 이동 후 주문 완료 처리
+  - 식사 종료: 음식 모형만 파괴, 트레이는 콜라이더 복구 후 테이블 잔류(빈손 F 회수 가능) — BeginLeaving에도 방어적 FinishMeal 호출
+  - 상판 감지 보강: 테이블 프리팹(SI_Prop_Table_02)에 콜라이더가 없어 레이가 바닥에 맞는 문제 발견 → 발밑 높이 수준 히트는 무시하고 폴백 높이(0.75m)를 쓰는 가드 추가
+  - 검증(플레이 모드, 리플렉션): 자연 확률로 세트 주문 2건 발생(어니언버거/클래식버거+감자튀김+콜라) 확인, 2품목만 적재 시 서빙 거부(no_customer), 3품목 적재 시 트레이째 서빙 성공(트레이 y=0.77 테이블 높이 안착·손 비움·주문 Completed), 식사 종료 후 음식 모형 전량 파괴·트레이 잔류·콜라이더 복구·팁 생성·손님 퇴장, 콘솔 에러 0건
+  - 알려진 기존 이슈(별도): 테이블 콜라이더 부재로 팁(SpawnTip)도 바닥 높이에 생성되고 있음 — 테이블 콜라이더 추가 또는 동일 가드 적용 필요
+
+
+## 📌 54단계: 인내심 확인 + 테이블/의자 충돌 오브젝트화 + 벽면 레시피 안내판
+
+### 사용자의 지시 프롬프트 원문
+> 3. 인내심 게이지(손님들이 100초 이상 햄버거가 안 나오면 화내면서 나감) 4. 책상/의자가 지금 지나가면 뚫리는데 오브젝트화 5. 플레이어가 햄버거 레시피(조합법)을 확인할 수 있게 사진 벽쪽에 조합법을 적어줘. (추가 지시: 레시피는 캔버스 말고 그냥 그 위치에)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **인내심(3)**: 신규 구현 없이 기존 시스템 확인 — 기본 대기 90초 + 불만 10초 = 총 100초 후 주문 취소·화내며 퇴장(Customer FSM), 머리 위 게이지/불만 배지(CustomerStatusUI)가 이미 요구사항과 일치. 플레이 검증으로 동작만 재확인.
+- **테이블/의자 오브젝트화(4)**: 테이블 6개·의자 12개(콜라이더 0개)에 **MeshCollider 18개** 추가. BoxCollider 대신 MeshCollider를 쓴 이유 — 이 테이블 에셋은 상판이 y≈1.76m인 스탠딩 테이블 형태(정점 밴드 0~0.1/1.6~1.8만 존재)라 박스 근사가 아닌 실제 형상 충돌이 필요.
+- **상판 감지 레이 수정(4의 파생)**: 콜라이더 추가 후 트레이/팁의 상판 감지 레이 시작점(y+1.5)이 상판(1.76)보다 낮아 레이가 상판을 놓치고 바닥에 맞는 결함 발견 → 시작점을 y+3, 사거리를 4m로 상향하고 팁(SpawnTip)에도 바닥 높이 히트 무시 가드를 동일 적용. 53단계에서 이월된 "팁 바닥 생성" 기존 버그가 함께 해결됨.
+- **레시피 안내판(5)**: 사용자 지시(캔버스 금지)에 따라 재료통 라벨과 동일한 **3D TextMesh + OS 폰트(맑은 고딕)** 방식의 RecipeBoard 신설. 내용을 메뉴 ScriptableObject에서 생성(재료 enum→한글 매핑, 아래→위 순서 나열)하므로 레시피 변경 시 자동 동기화. 초기 2열 격자에서 긴 재료 줄이 칸을 넘는 문제를 스크린샷으로 확인 → 메뉴당 한 줄(이름 강조는 리치 텍스트 색상) 레이아웃으로 교체. 주방 뒷벽(12.5, 2.6, 24.96)에 배치.
+
+### 🕒 [2026-07-14 12:38] - 테이블/의자 MeshCollider·상판 감지 보정·벽면 레시피 안내판
+- **변경 목적**: 플레이어가 테이블/의자를 통과하는 문제 해소, 주방 벽에서 버거 조합법 확인 가능하게
+- **수정/추가된 파일**:
+  - [RecipeBoard.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBoard.cs) (신규 — TextMesh 레시피 안내판, 메뉴 SO 기반 자동 생성)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — 상판 감지 레이 시작점 y+3/사거리 4m 상향)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — SpawnTip 레이 동일 상향 + 바닥 히트 무시 가드)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 테이블/의자 MeshCollider 18개, RecipeBoard 오브젝트(버거 6종 연결) 추가)
+- **세부 변경점**:
+  - 검증(플레이 모드): 안내판 6줄 한글 렌더링 스크린샷 확인, 플레이어 CharacterController가 테이블 앞(z=2.76)에서 차단, 트레이째 서빙이 실제 상판(y=1.76)에 안착, 식사 후 팁이 상판 위 트레이에 생성(y=1.88), 인내심 소진→불만→주문 취소→화내며 퇴장 체인 및 자연 발생 "화내며 퇴장" 로그 다수 확인, 콘솔 에러 0건
+  - 참고: 식사 완료 시점에 트레이가 테이블에 남아 있으면 팁이 트레이 위에 생성됨(자연스러운 연출로 유지) — 트레이 회수 후 팁이 0.12m 떠 보이는 경미한 현상 있음
+
+
+## 📌 55단계: 레시피 안내판 칸 정렬 + 트레이 가로 배치 + 오답 서빙 화남 반응
+
+### 사용자의 지시 프롬프트 원문
+> 칸이 안 맞잖아;; 좀 더 위로하고, 칸 맞춰서 해주고 빵 제외하고 놓는건 순서 상관없이 올릴 수 있게 해줘. 그리고 트레이를 책상 위에 놓을 때 지금처럼 말고 가로로 올라가게 해주고, 주문이 틀린걸 드릴 시 손님이 화내게 해줘. (추가: 조합 순서가 원래 무관하므로 표기는 현재 형식 유지)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **조립 순서(확인)**: BurgerAssembler는 52단계부터 이미 속재료 순서 무관(멀티셋 판정, 번 아래/위 규격만 필수)으로 동작 — 코드 변경 없음. 사용자와 협의해 안내판 표기는 기존 형식 유지.
+- **안내판 칸 정렬**: 한 줄 중앙정렬(이름+재료 합침) 구조가 줄마다 시작점이 달라 보이는 원인 → 이름 열(오른쪽 정렬, 기준선 x)과 재료 열(왼쪽 정렬, 기준선 +0.15) 두 TextMesh로 분리해 세로 기준선을 통일. 위치 y 2.6→3.1(조리대 가림 해소), 배경판 폭 4.2→4.4.
+- **트레이 가로 배치**: 서빙 시 트레이 회전이 월드 고정(identity)이라 좌석 방향에 따라 슬롯 나열이 손님 시선과 평행(세로)이 됨 → 트레이 yaw를 손님 yaw와 일치시켜 슬롯 나열(로컬 x)이 항상 손님 좌우(가로)가 되게 함. 프리팹 슬롯 축(로컬 x: -0.375/0/+0.375) 확인 후 적용.
+- **오답 서빙 반응**: TryServeFrom이 주문 일치 손님만 찾고 불일치 시 무반응이던 것을 확장 — 반경 내 대기 손님 추적을 추가해, 음식을 실은 트레이로 주문 불일치 손님에게 서빙 시도 시 Customer.OnWrongOrderServed 호출(인내심 30초 차감 + 2초 화남 배지, 인스펙터 조정 가능). 음식·트레이는 손에 유지되고 실패 사유 wrong_item 반환(AI 학습 라벨 호환). IsGrumbling에 화남 플래시 조건을 합성해 기존 상태 UI를 재사용(DRY).
+- **사고 수습(플레이 중 컴파일)**: 사용자가 플레이 테스트 중일 때 스크립트 컴파일을 요청해 도메인 리로드가 세션을 파손(손 슬롯 인덱스는 남고 인벤토리 배열은 초기화 → Player_ItemPickup에서 매 프레임 NRE 스팸, OrderManager 싱글턴 유실) — 원인 진단 후 Customer의 주문 유실 방어와 동일 규약의 자기 복구 가드를 Player_ItemPickup.Update에 추가(유실 시 경고 로그 + 손 상태 초기화). 교훈: 컴파일 전 플레이 모드 여부 확인 필수.
+
+### 🕒 [2026-07-14 13:07] - 안내판 2열 정렬·트레이 가로 서빙·오답 서빙 인내심 차감
+- **변경 목적**: 레시피 안내판 가독성(칸 정렬/위치), 트레이 배치 방향 자연화, 잘못된 서빙에 대한 게임플레이 피드백 추가
+- **수정/추가된 파일**:
+  - [RecipeBoard.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBoard.cs) (수정 — 이름/재료 2열 앵커 정렬)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — 트레이 yaw 손님 방향 정렬, 오답 서빙 분기+HasAnyLoadedItem)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — OnWrongOrderServed, 화남 플래시 타이머, IsGrumbling 합성)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 손 슬롯 유실 자기 복구 가드)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RecipeBoard 위치 y3.1, 배경판 4.4x2.6)
+- **세부 변경점**:
+  - 검증(플레이 모드): 안내판 2열 기준선 정렬 스크린샷 확인, 오답 서빙 시 wrong_item 실패+인내심 72.2→42.2초(-30)+IsGrumbling=True+트레이 손에 유지, 정답 서빙 시 트레이 yaw=손님 yaw(90)·슬롯 나열과 시선 내적 0.000(완전 수직=가로)·상판 y1.76 안착, 콘솔 에러 0건
+
+
+## 📌 56단계: 안내판 확장·AI 춤 제거·인벤토리 이름 라벨·윗빵 규칙·쓰레기통 폐기
+
+### 사용자의 지시 프롬프트 원문
+> 안 맞잖아!!!!! 벽 한 칸 넘어가도 되니까 다시 써주고, AI 캐릭터 춤추기 기능 없애고, 두번째 사진 처럼 인벤토리 부분에 내가 들고 있는게 무엇인지 알 수 있게 적어줘. 윗빵은 제일 위에만 가게 해줘. 지금 안 올라가네 빵이... (추가: 거부 메세지 같은건 하지 말고 속재료 1개 이상이 쌓여야만 윗빵 허용으로 해줘. 그리고 음식을 들고 쓰레기통에다가 Q를 누르면 버려지게도 해줘.)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **안내판 폭**: 재료 줄이 배경판(4.4m)을 넘치던 문제 → 배경판을 6m로 확장(벽 한 칸 5m 초과 허용 지시 반영). 씬 직렬화 값만 수정.
+- **AI 춤 제거**: AI_Movement에서 댄스 구현 전체(StartDance/StopDance/HandleDance·Base·Spin/ResetDancePose, 댄스 설정 필드 13종, 디버그 G키, IsDancing)를 삭제 — 외부 호출부 없음을 grep으로 확인. 삭제로 고아가 된 _hipsBone/_hipsBindLocalRotation도 함께 제거. 플레이어 춤(Player_Movement)은 유지.
+- **인벤토리 이름 라벨**: Inventory_UI(UI Toolkit)의 각 슬롯 하단에 Label을 코드로 추가하고, 내부 오브젝트명 접두사→한글 표시명 테이블(StartsWith, 구체적 접두사 우선)로 변환. 버거는 "Burger_" 접두사 뒤가 이미 한글이라 잘라서 그대로 사용. UI Toolkit 기본 폰트에 한글 글리프가 없어 렌더링되지 않는 문제를 발견 → OS 폰트(맑은 고딕)를 FontDefinition으로 지정(재료통 TextMesh 라벨과 동일 규약).
+- **윗빵이 안 올라가던 원인(Root Cause)**: 조립대 조준 콜라이더가 높이 6cm뿐이라 재료가 몇 층 쌓이면 시선(에임 레이)이 콜라이더 위를 지나 F가 무시됨 — 윗빵은 항상 마지막(스택이 가장 높을 때)이라 유독 빵에서 재현. 기본 박스를 키우면 스택 앵커(콜라이더 윗면 기준)와 완성 버거 줍기 조준이 깨지므로, **조립 진행 중에만 켜지는 위쪽 조준 확장 BoxCollider(높이 1m)** 를 Start에서 코드로 추가하고 IsAimedAt이 두 콜라이더를 모두 인정. 완성 버거가 남아 있는 동안은 꺼서 버거 줍기와 충돌하지 않게 상태 전이 지점(적재/완성/수거)에서 갱신.
+- **윗빵 순서 규칙**: 번(위)은 번(아래)+속재료 1개 이상이 쌓인 뒤에만 허용 — 조건 미달이면 조용히 거부(플레이어 표시 없음, AI 경로에는 wrong_item 사유 반환).
+- **쓰레기통 Q 폐기**: SI_Prop_TrashBins_01 프리팹을 Assets_Used로 복제(팀 관행), 0.45 스케일로 조립대 왼쪽(9.2, 0, 15.3)에 배치 + BoxCollider + 신규 TrashBin 마커. Player_ItemPickup.DropHeldItem 진입부에서 쓰레기통 조준 시 내려놓기 대신 파괴 — **서빙 트레이는 개수가 정해진 비품이라 폐기 대상에서 제외**(일반 내려놓기로 처리).
+
+### 🕒 [2026-07-14 13:41] - 안내판 6m·AI 춤 삭제·인벤토리 한글 라벨·조준 확장·쓰레기통
+- **변경 목적**: 안내판 넘침 해소, AI 불필요 기능 제거, 손에 든 아이템 식별성 확보, 높은 스택에서의 조립 조작 불가 해소, 실패작 폐기 수단 제공
+- **수정/추가된 파일**:
+  - [AI_Movement.cs](file:///C:/mainproject/Assets/Scripts/AI_Movement.cs) (수정 — 댄스 기능 전체 삭제)
+  - [Inventory_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정 — 슬롯 이름 라벨 + 한글 표시명 테이블 + OS 폰트)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — 조준 확장 콜라이더, 윗빵 순서 가드)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 쓰레기통 조준 Q 폐기 분기)
+  - [TrashBin.cs](file:///C:/mainproject/Assets/Scripts/TrashBin.cs) (신규 — 쓰레기통 마커)
+  - [SI_Prop_TrashBins_01.prefab](file:///C:/mainproject/Assets/Assets_Used/SI_Prop_TrashBins_01.prefab) (신규 — 팩 원본 복제)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RecipeBoard 6m, TrashBin_Kitchen 배치)
+- **세부 변경점**:
+  - 검증(플레이 모드): 빈 스택/아랫빵만 상태의 윗빵 거부·아랫빵→패티→윗빵 완성·확장 콜라이더 on/off 전이 확인, 쓰레기통 조준 Q로 아이템 파괴 확인·트레이는 파괴되지 않고 일반 내려놓기(8개 유지) 확인, 인벤토리 슬롯 하단 "썰린 치즈"/"치즈버거" 한글 라벨 렌더링 확대 스크린샷 확인, 6m 안내판에 전체 줄 수납 확인, 콘솔 에러 0건
+
+
+## 📌 57단계: 서빙 깔개(핸드오프 존) 도입 + 트레이 스테이션 재정렬 + 쓰레기통 교체
+
+### 사용자의 지시 프롬프트 원문
+> 트레이 규칙 좀 수정하자. 두번째 사진 참고해줘. 기존 트레이 올리던 에셋은 삭제했고, 새로 하얀 테이블만 설치했어. 너가 원래 버거 만드는 곳처럼 깔개 같은걸 테이블 오른쪽 끝에 에셋으로 만들어주고, 그 깔개 위에 올라간 트레이만 AI 직원이 서빙할 수 있게 해줘. 그리고 원래 트레이 3개까지 둘 수 있잖아. 내가 에셋 삭제하고 다시 깔면서 그 트레이 설치 위치가 좀 꼬였을 것 같거든? 너가 다시 수정해줘. 글고 쓰레기 통은 첫번째 사진과 같은 이 쓰레기통으로 쓰자. 위치는 내가 옮겼어. (추가: 깔개 빨간색으로)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **씬 파악**: 새 흰 테이블 = SI_Prop_Counter_02 카운터군(상판 y1.48, MeshCollider라 하부 알코브 개방). 기존 트레이 지점들은 높이는 정상, 카운터 중심선(z14.58)과 0.28m 어긋남 → 스테이션 전체 z 재정렬만 수행.
+- **ServingMat(신규)**: 조립대 깔개와 같은 납작한 판(1.1×0.04×0.8) + 빨간 매트 머티리얼 프리팹. 배치 위치는 사진 기준 테이블 오른쪽 끝(월드 9.6, 1.50, 14.58 — 쓰레기통 알코브 위 상판). 트레이를 든 채 조준-F로 1개 적재(occupied 가드), 빈손 F로 회수(기존 줍기 규약).
+- **AI 서빙 게이트**: ServingTray에 `TakenFromServingMat` 런타임 플래그 추가 — 깔개가 "집어가는 순간" true로 표시하고, 트레이 스테이션의 자리 배치/스택 반납 시 false로 해제(상태 전이 지점 명시적 관리). InteractionSystem.Serve(AI 경로)는 이 플래그가 없는 트레이를 wrong_item으로 거부 — **플레이어의 직접 F 서빙은 게이트를 타지 않아 제한 없음**(요구사항: AI 직원만 제한).
+- **쓰레기통 교체**: 사용자가 배치한 SI_Prop_RubbishBin_02(카운터 알코브 내)에 TrashBin 마커만 부착 — 카운터가 MeshCollider라 주방 쪽에서 알코브 안 통 조준이 성립함을 레이 테스트로 확인. 기존 SI_Prop_TrashBins_01 씬 인스턴스는 사용자가 삭제(프리팹 에셋은 미사용 상태로 보존).
+
+### 🕒 [2026-07-14 14:06] - 서빙 깔개·AI 서빙 게이트·스테이션 z 정렬·쓰레기통 마커 이전
+- **변경 목적**: 플레이어가 준비한 트레이를 깔개에 올려두면 AI 직원이 그것만 서빙하는 핸드오프 규칙 도입, 카운터 교체로 어긋난 트레이 지점 정렬, 교체된 쓰레기통에 폐기 기능 연결
+- **수정/추가된 파일**:
+  - [ServingMat.cs](file:///C:/mainproject/Assets/Scripts/ServingMat.cs) (신규 — 깔개 적재/회수/플래그 관리)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — TakenFromServingMat 플래그)
+  - [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정 — 자리 배치/반납 시 플래그 해제)
+  - [InteractionSystem.cs](file:///C:/mainproject/Assets/Scripts/InteractionSystem.cs) (수정 — Serve에 깔개 경유 게이트)
+  - [ServingMat.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingMat.prefab) / [ServingMat_Red.mat](file:///C:/mainproject/Assets/Materials/ServingMat_Red.mat) (신규)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 깔개 배치, TrayStation z14.58 정렬, RubbishBin에 TrashBin 부착)
+- **세부 변경점**:
+  - 검증(플레이 모드): 깔개 적재 성공(플래그 false·y1.52 안착)·중복 적재 occupied 거부, 깔개 미경유 트레이 AI 서빙 wrong_item 거부, 깔개에서 집은 트레이는 게이트 통과(no_customer 단계 진입), 스테이션 자리 재배치 시 플래그 해제, 알코브 쓰레기통 조준 Q 폐기 성공, 카운터 전경 스크린샷(스택/자리/빨간 깔개 정렬) 확인, 콘솔 에러 0건
+
+### 🕒 [2026-07-14 14:18] - 깔개/트레이 배치 동쪽 끝 재배치 + 안내판 자동 폭 맞춤
+- **변경 목적**: 깔개가 반대편(서쪽) 끝에 놓여 "한쪽에 쏠려" 보이던 배치 정정 — 홀(서빙) 시점 기준 오른쪽 끝으로 이동, 안내판 재료 줄이 판을 넘던 문제 근본 해결
+- **수정/추가된 파일**:
+  - [RecipeBoard.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBoard.cs) (수정 — FitTextWidth: 렌더링 실측 폭 기준 characterSize 자동 축소, 어떤 레시피 길이에도 판 안에 수납)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 깔개 (18.35, 1.50, 14.58) 카운터 동쪽 끝, TraySpot_1~3 x15.35/16.35/17.35(깔개 바로 왼쪽 밀착), 스택·스테이션 x13.6, PlacementArea 재정렬(size x3.0))
+- **세부 변경점**:
+  - 홀 시점 배치 순서: [스택 x13.6] → [트레이 자리 3곳 x15.35~17.35] → [빨간 깔개 x18.35(끝)] — 깊이는 카운터 중심선(z14.58) 정렬
+  - 검증(플레이 모드): 자리 배치가 새 좌표(15.35)에 안착, 깔개 배치가 (18.35, 1.52)에 안착, 안내판 6줄 전부 판 내 수납 스크린샷 확인(올인원버거 줄 자동 축소), 콘솔 에러 0건
+  - 참고: 사용자가 플레이 테스트 중 컴파일이 필요해져 플레이 모드를 먼저 종료 후 진행 (55단계 사고 재발 방지 절차)
+  - 후속: 깔개/트레이 최종 위치는 사용자가 에디터에서 직접 조정 (깔개 x≈8.5로 이동 확인)
+
+
+## 📌 58단계: 하루 시간 시스템 — 영업 시간·낮밤 연출·재료 신청 키오스크·택배 배달
+
+### 사용자의 지시 프롬프트 원문
+> 시간 기능도 추가하자. 장사는 10:00~18:00 까지. 08:00~10:00는 재고 정리하고 재료 썰어두는 시간(현실 5분), 10:00~18:00는 현실 10분. 18:00부터 다음날 재료를 신청하고, 집 가서 자고, 아침 08시에 다시 출근. 왼쪽 위에 타임 띄워주고, 시간에 맞춰서 해랑 달 띄우고, 어두워지면 매장 조명 켜줘. 거리 가로등도. (추가: 집 가서 자면 2초 페이드로 다음날 아침, 17:30까지 받은 주문만, 재료 신청 키오스크를 카운터 옆에 설치해 F로 신청 UI, 다음날 아침 가게 앞 택배 배달)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **TimeManager(신규 싱글턴)**: 하루 3단계 FSM — 준비(08→10시, 현실 5분) / 영업(10→18시, 현실 10분, 17:30 주문 마감) / 마감(18시, 시계 정지). 단계별 배속을 (게임 시간 폭 ÷ 현실 소요 초)로 계산. LastOrderReached/BusinessClosed/DayStarted 이벤트를 발행하는 옵저버 패턴 — 스포너/키오스크/조명이 폴링 없이 구독.
+- **취침 전이**: 기존 Home_Entrance의 페이드아웃→암전 2초→페이드인 연출을 재사용 — 암전 중 SleepToNextDay 호출 한 줄만 삽입. 마감 단계가 아니면 무시되므로 낮의 집 출입은 기존과 동일(하루 스킵 악용 차단).
+- **DayNightVisuals(신규)**: 디렉셔널 라이트를 시간 기반 태양 고도(사인 곡선, 일몰 부근 노을색)로 구동 — 프로시저럴 스카이박스의 태양 디스크가 자동 연동돼 "해"는 별도 오브젝트 불필요. 마감(밤)은 블렌드 값(2.5초 보간)으로 달빛(반대편 50°, 어두운 청색)·달 구체(Unlit 발광, 태양 반대편 90m)·ambientIntensity 0.3으로 전환. 매장 천장 포인트 라이트 8개 + "street lamp" 프랍 자동 탐색(래퍼/자식 중복은 루트 기준 dedup) 가로등 16개 — 밤 블렌드 0.5 초과 시 일괄 점등, 그림자 없음으로 부하 억제.
+- **17:30 주문 마감**: 스포너가 신규 스폰 중지 + 미주문 손님(밖 대기 포함) ForceLeave, 계산대에서 고민 중이던 손님도 주문 직전에 시간 검사로 돌아감. 접수된 주문은 18시까지 서빙 가능. 18:00에는 전원 ForceLeave. Customer.BeginLeaving에 좌석 미배정(null) 방어를 추가해 어느 상태의 손님이든 안전하게 퇴장.
+- **재료 신청 키오스크**: SI_Prop_ElectronicRegister_02를 계산대 레지스터 옆(6.6, 1.48, 14.58)에 설치, 조준-F로 SupplyOrderUI(uGUI, EventSystem 자동 생성, 커서 해제 + 이동/시점 잠금) — 씬의 IngredientBin을 자동 나열(DisplayName/재고/최대치)하므로 재료 추가 시 UI 코드 무수정. 확정 내역은 SupplyKiosk가 보관했다가 DayStarted에 가게 앞(14.3, 0, -1.0) 택배 상자(SI_Prop_CarboardBox_01 + DeliveryBox)로 생성 — 조준-F 개봉 시 IngredientBin.AddStock(신규 공개 API, 최대치 클램프)으로 자동 입고.
+- **TimeHudUI(신규)**: 왼쪽 위 "N일차 HH:MM"과 단계 문구(준비중/영업중/주문마감/마감)를 색상 구분해 표시.
+
+### 🕒 [2026-07-14 14:52] - 하루 사이클(시간·낮밤·마감·신청·배달) 구현
+- **변경 목적**: 영업 루프(준비→영업→마감→신청→취침→배달)를 도입해 게임에 하루 단위 진행 구조 부여
+- **수정/추가된 파일**:
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (신규 — 하루 시계/단계 FSM/이벤트)
+  - [DayNightVisuals.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/DayNightVisuals.cs) (신규 — 태양/달/매장조명/가로등)
+  - [TimeHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeHudUI.cs) (신규 — 좌상단 시계 HUD)
+  - [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs) / [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) / [DeliveryBox.cs](file:///C:/mainproject/Assets/Scripts/DeliveryBox.cs) (신규 — 신청·배달 파이프라인)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — ForceLeave, 주문 마감 검사, 좌석 null 방어)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — 영업 시간 게이트, 마감 이벤트 구독)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 암전 중 취침 처리)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — AddStock/MaxCount/DisplayName 공개 API)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — TimeSystem·SupplyKiosk·DeliveryPoint 설치)
+- **세부 변경점**:
+  - 검증(플레이 모드): 준비 배속(08:00→10:00 전이)·영업 전이 정상, 17:30에 미주문 손님만 퇴장·주문 손님 유지·ordersOpen=False, 18:00 마감 시 전원 퇴장·야간 조명 24개 점등·달빛 전환(ambient 0.3)·밤 거리 스크린샷 확인, HUD "1일차 18:00 마감" 표시, 키오스크 UI(재료 9종 자동 나열) 스크린샷 확인 → 양상추3/피클2 신청 확정 → 취침 → 2일차 08:00 전환·택배 상자 생성 → 개봉 시 재고 정확 입고(3/2) → 아침 조명 복귀, 콘솔 에러 0건
+
+### 🕒 [2026-07-14 15:09] - 마감 규칙·조명 개선 (해질녘 점등, 기상 즉시 아침, 주문 완처리 후 퇴근)
+- **변경 목적**: ① 해질녘부터 매장/가로등 점등 ② 기상 후 집에서 나오면 즉시 아침 하늘 ③ 매장 중앙 조명 + 밝기 강화로 야간 실내 어두운 구역 제거 ④ 18시 마감 시 손님을 쫓아내지 않고, 접수된 주문을 전부 처리해야 퇴근(취침) 가능
+- **수정/추가된 파일**:
+  - [OrderManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (수정 — ActiveOrderCount: 주문 상태 이벤트 구독으로 진행 중 주문 수 추적)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — CanSleep = 마감 && 진행 주문 0, SleepToNextDay 가드)
+  - [DayNightVisuals.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/DayNightVisuals.cs) (수정 — 태양 고도 15° 미만(해질녘) 조기 점등, DayStarted 구독 시 밤 블렌드 즉시 해제(암전 중 스냅), 해질녘 주변광 소폭 감쇠)
+  - [TimeHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeHudUI.cs) (수정 — 마감 시 "남은 주문 N건 처리" 안내)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — 18:00에도 미주문 손님만 정리(주문 손님 유지), DayStarted에 잔여 손님 즉시 제거)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 매장 중앙(15, 4.5, 9) 조명 추가, intensity 1.9/range 15/야간 주변광 0.45 상향)
+- **세부 변경점**:
+  - 검증(플레이 모드): 17:22(영업 중, 해질녘)에 조명 24개 선점등, 18:00 마감 후 주문 손님 3명 잔류(미주문만 퇴장)·CanSleep=False·취침 거부, 전 주문 처리 후 CanSleep=True·취침 성공 → 2일차 전환·잔여 손님 0·기상 즉시 아침(태양 32° 강도 1.0, 야간등 소등, 달 소멸), 야간 실내 밝기 스크린샷 확인, 콘솔 에러 0건
+  - 후속 수정(15:14): 마감 HUD 문구 간소화 — "집에서 주무세요" 제거, 서빙 안 된 주문이 있을 때만 "마감 — 남은 주문 N건", 아니면 "마감"만 표시 (서빙된 손님은 알아서 먹고 나가므로 별도 안내 불필요)

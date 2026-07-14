@@ -1,0 +1,157 @@
+using System.Collections.Generic;
+using Gameplay;
+using UnityEngine;
+
+namespace Scripts
+{
+    /// <summary>
+    /// 재료 신청 키오스크 (카운터 옆 단말기).
+    /// 조준-F로 신청 UI(SupplyOrderUI)를 열어 재료별 수량을 정해 확정하면,
+    /// 다음날 아침(TimeManager.DayStarted) 가게 앞에 택배 상자(DeliveryBox)로 배달된다.
+    /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작한다. (스테이션 공통 규약)
+    /// </summary>
+    [DefaultExecutionOrder(200)]
+    [RequireComponent(typeof(SupplyOrderUI))]
+    public class SupplyKiosk : MonoBehaviour
+    {
+        [Header("상호작용 설정")]
+        [SerializeField] private KeyCode _interactKey = KeyCode.F;
+        [SerializeField] private float _interactRange = 2.5f;
+        [SerializeField] private float _aimRayDistance = 8f;
+
+        [Header("배달 설정")]
+        [Tooltip("다음날 아침 가게 앞에 생성할 택배 상자 프리팹")]
+        [SerializeField] private GameObject _deliveryBoxPrefab;
+
+        [Tooltip("택배 상자가 놓일 지점 (가게 앞)")]
+        [SerializeField] private Transform _deliveryPoint;
+
+        private Player_ItemPickup _itemPickup;
+        private UnityEngine.Camera _camera;
+        private SupplyOrderUI _orderUi;
+
+        // 확정된 신청 내역 — 다음날 아침 배달로 소진된다
+        private readonly Dictionary<IngredientBin, int> _pendingOrder = new Dictionary<IngredientBin, int>();
+
+        private void Start()
+        {
+            _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
+            _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
+            _orderUi = GetComponent<SupplyOrderUI>();
+
+            if (TimeManager.Instance != null)
+            {
+                TimeManager.Instance.DayStarted += DeliverPendingOrder;
+            }
+
+            // 방어적 검증: 배달 설정이 없으면 신청해도 배달이 불가능하므로 경고한다
+            if (_deliveryBoxPrefab == null || _deliveryPoint == null)
+            {
+                Debug.LogWarning("[SupplyKiosk] 배달 프리팹/지점이 비어 있습니다 — 신청은 되지만 배달이 생략됩니다.", this);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (TimeManager.Instance != null)
+            {
+                TimeManager.Instance.DayStarted -= DeliverPendingOrder;
+            }
+        }
+
+        private void Update()
+        {
+            if (_orderUi.IsOpen)
+            {
+                // 열려 있는 동안 F/ESC로 닫기 (확정 없이 닫으면 신청 내역은 바뀌지 않는다)
+                if (Input.GetKeyDown(_interactKey) || Input.GetKeyDown(KeyCode.Escape))
+                {
+                    _orderUi.Close();
+                }
+                return;
+            }
+
+            if (!Input.GetKeyDown(_interactKey) || _itemPickup == null)
+            {
+                return;
+            }
+
+            // 같은 프레임의 F가 이미 "조준한 아이템 줍기"로 소비됐다면 관여하지 않는다 (스테이션 공통 가드)
+            if (_itemPickup.CurrentPickupCandidate != null)
+            {
+                return;
+            }
+
+            if (IsPlayerInRange() && IsAimedAt())
+            {
+                OpenOrderUi();
+            }
+        }
+
+        /// <summary>씬의 재료통 목록을 모아 신청 UI를 연다.</summary>
+        private void OpenOrderUi()
+        {
+            var bins = new List<IngredientBin>(FindObjectsByType<IngredientBin>(FindObjectsSortMode.None));
+            bins.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, System.StringComparison.Ordinal));
+            _orderUi.Open(bins, _pendingOrder, HandleOrderConfirmed);
+        }
+
+        /// <summary>확정된 신청 내역을 저장한다 — 다음날 아침 배달된다.</summary>
+        private void HandleOrderConfirmed(Dictionary<IngredientBin, int> order)
+        {
+            _pendingOrder.Clear();
+            int total = 0;
+            foreach (KeyValuePair<IngredientBin, int> entry in order)
+            {
+                if (entry.Value > 0)
+                {
+                    _pendingOrder[entry.Key] = entry.Value;
+                    total += entry.Value;
+                }
+            }
+            Debug.Log($"[SupplyKiosk] 재료 신청 확정: {_pendingOrder.Count}종 {total}개 — 내일 아침 배달");
+        }
+
+        /// <summary>새 아침(DayStarted): 신청 내역이 있으면 가게 앞에 택배 상자를 놓는다.</summary>
+        private void DeliverPendingOrder()
+        {
+            if (_pendingOrder.Count == 0 || _deliveryBoxPrefab == null || _deliveryPoint == null)
+            {
+                return;
+            }
+
+            GameObject boxGo = Instantiate(_deliveryBoxPrefab, _deliveryPoint.position, _deliveryPoint.rotation);
+            boxGo.name = "DeliveryBox";
+            if (boxGo.GetComponentInChildren<Collider>() == null)
+            {
+                boxGo.AddComponent<BoxCollider>(); // 조준(F 개봉) 대상이 되도록 보장
+            }
+
+            DeliveryBox box = boxGo.AddComponent<DeliveryBox>();
+            box.Initialize(new Dictionary<IngredientBin, int>(_pendingOrder));
+            _pendingOrder.Clear();
+            Debug.Log("[SupplyKiosk] 택배 도착 — 가게 앞 상자를 확인하세요");
+        }
+
+        /// <summary>화면 중앙 레이가 이 키오스크에 닿는지 판정한다.</summary>
+        private bool IsAimedAt()
+        {
+            if (_camera == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
+                && hit.collider.transform.IsChildOf(transform);
+        }
+
+        /// <summary>플레이어가 상호작용 범위(수평) 안에 있는지 판정한다.</summary>
+        private bool IsPlayerInRange()
+        {
+            Vector3 delta = _itemPickup.transform.position - transform.position;
+            delta.y = 0f;
+            return delta.sqrMagnitude <= _interactRange * _interactRange;
+        }
+    }
+}

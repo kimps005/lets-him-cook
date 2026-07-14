@@ -7,7 +7,8 @@ namespace Scripts
     /// 버거 조립대 (카운터의 회색 조립 구역).
     /// 재료를 손에 들고 조립대를 조준해 F를 누르면 조립대 위에 차례로 쌓인다.
     /// 재료는 어떤 순서로든 자유롭게 쌓을 수 있으며, 번(위)을 올리는 순간 조립이 완성된다.
-    /// 완성 시 쌓인 순서(아래→위)를 레시피 6종과 대조해 일치하면 해당 버거 이름, 아니면 "이상한버거"가 되고,
+    /// 완성 시 번 사이 속재료의 구성(종류·개수)을 레시피 6종과 대조해 일치하면 해당 버거 이름,
+    /// 아니면 "이상한버거"가 되고 (속재료 순서는 무관, 번은 아래/위 규격 필수),
     /// 스택 전체가 하나의 PickupableItem으로 합쳐져 F 한 번에 햄버거 하나로 들 수 있다.
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
     /// "놓자마자 같은 프레임에 다시 처리되는" 이중 처리를 방지한다. (IngredientBin과 동일 규약)
@@ -50,8 +51,9 @@ namespace Scripts
             ("SI_Food_Ingredients_Gerkin", "피클"),
         };
 
-        // 버거 이름 → 번 사이에 들어가는 속재료 순서 (아래→위).
-        // 완성 스택은 "번아래 + 속재료 목록 + 번위"와 정확히 일치해야 해당 버거로 판정된다.
+        // 버거 이름 → 번 사이에 들어가는 속재료 구성.
+        // 완성 스택은 "번아래 + 속재료 + 번위" 규격에, 속재료의 종류·개수가 일치하면 해당 버거로 판정된다.
+        // (쌓는 순서는 자유 — 종류만 맞으면 같은 버거로 인정)
         // (개편된 메뉴 6종 — 메뉴 축소 결정 반영)
         private static readonly (string burgerName, string[] fillings)[] RECIPES =
         {
@@ -260,8 +262,8 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 쌓인 재료 키 순서를 레시피 6종과 대조해 버거 이름을 반환한다.
-        /// 맨 아래 번(아래), 맨 위 번(위) 규격을 지키지 못했거나 어떤 레시피와도 다르면 "이상한버거".
+        /// 쌓인 재료 구성을 레시피 6종과 대조해 버거 이름을 반환한다.
+        /// 맨 아래 번(아래), 맨 위 번(위) 규격을 지키지 못했거나 어떤 레시피와도 구성이 다르면 "이상한버거".
         /// </summary>
         private string MatchRecipeName()
         {
@@ -284,7 +286,10 @@ namespace Scripts
             return UNKNOWN_BURGER_NAME;
         }
 
-        /// <summary>번 사이의 속재료 순서가 지정한 레시피와 정확히 일치하는지 판정한다.</summary>
+        /// <summary>
+        /// 번 사이의 속재료 구성(종류·개수)이 지정한 레시피와 일치하는지 판정한다.
+        /// 쌓은 순서는 보지 않는다 — 같은 재료 조합이면 어떤 순서로 쌓아도 같은 버거다.
+        /// </summary>
         private bool MatchesFillings(string[] fillings)
         {
             // 번아래(1층) + 속재료 + 번위(꼭대기) 이므로 전체 층수는 속재료 수 + 2여야 한다
@@ -293,12 +298,22 @@ namespace Scripts
                 return false;
             }
 
-            for (int i = 0; i < fillings.Length; i++)
+            // 속재료(번 제외 중간 층)의 종류별 개수를 집계한다
+            var stackedCounts = new Dictionary<string, int>();
+            for (int i = 1; i < _stackedKeys.Count - 1; i++)
             {
-                if (_stackedKeys[i + 1] != fillings[i])
+                string key = _stackedKeys[i];
+                stackedCounts[key] = stackedCounts.TryGetValue(key, out int count) ? count + 1 : 1;
+            }
+
+            // 레시피 재료를 하나씩 차감 — 없는 재료가 나오면 불일치 (전체 개수가 같으므로 잉여 검사는 불필요)
+            foreach (string filling in fillings)
+            {
+                if (!stackedCounts.TryGetValue(filling, out int remain) || remain == 0)
                 {
                     return false;
                 }
+                stackedCounts[filling] = remain - 1;
             }
 
             return true;

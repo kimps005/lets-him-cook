@@ -1399,3 +1399,106 @@
   - 오브젝트 ID 명명 규칙 확정: 스테이션 7종(cutting_board/grill/fryer/soda_dispenser/heater/assembly_table/tray_station) + 재료통 9종(bin_*) + 아이템 카테고리 23종(무접미사=원물, _sliced/_cooked/_fried/_packed=가공 상태)
   - 검증(플레이 모드, 키보드 무사용 API 호출): 생패티 pick_up→grill 투입→3초 자동 굽기→move_to로 접근→구운 패티 pick_up→조립대 assemble(1층: 패티) 전체 사이클 성공. 실패 사유 검증 — too_far(11.57m), hands_full, ingredient_not_cooked(생패티 조립 시 "그릴에 먼저 구워야 함" 힌트), not_a_tray, bin_empty, take_tray/place_tray 정상. 콘솔 에러·경고 0건
   - 알려진 제약: move_to는 직선 조향이라 설비 우회 불가(막히면 1초 후 현 위치 정지), 재료 레시피 확인 결과 양상추·피클은 썰기 없이 원물 사용, 베이컨은 BaconRaw→그릴 3초→Cooked_Bacon으로 베이컨버거에 사용
+
+
+## 📌 51단계: Maps 씬 식당 홀 테이블/의자 배치 및 흰색 단일 바닥 교체
+
+### 사용자의 지시 프롬프트 원문
+> maps씬에 SI_Prop_Chair_01, SI_Prop_Table_02를 이용해서 테이블 하나 당 의자 두개씩 배치하고 식당안에 적당한 간격을 두어서 총 테이블 6개를 배치해줘 그리고 식당 바닥재를 원래 있던걸 다 지우고 흰색의 큰 바닥 하나로 수정해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- 홀(다이닝) 영역(x 0~30, z 0~13)에 3×2 그리드(x=6/15/24, z=4/9.5)로 테이블 6개 배치. 출입문(x≈15~20)→카운터 동선 폭 약 7m 확보.
+- 의자는 테이블 기준 동/서 ±1.4m 지점에 마주보게 배치(기존 Seat 마커의 rot 90/270 패턴과 동일한 규약).
+- 기존 실내 바닥 타일 SI_Env_Floor_01 30개를 삭제하고, 기존 타일과 동일 셰이더(Standard)를 쓰는 흰색 머티리얼을 입힌 Plane(30×25, MeshCollider 포함) 1개로 교체 → 렌더 파이프라인 호환성과 캐릭터 지면 충돌 유지. 건물 밖 인도 타일(SI_Env_Floor_03)은 식당 바닥이 아니므로 유지.
+- 프리팹 연결(Prefab Link)을 유지하기 위해 PrefabUtility.InstantiatePrefab으로 인스턴스화하고 Restaurant/Tables 부모 아래에 정리.
+
+### 🕒 [2026-07-14 10:08] - Maps 씬 테이블 6개+의자 12개 배치 및 흰색 단일 바닥 교체
+- **변경 목적**: 식당 홀에 테이블당 의자 2개 구성으로 테이블 6개를 적당한 간격으로 배치하고, 기존 바닥재를 전부 제거한 뒤 흰색 대형 바닥 하나로 교체
+- **수정/추가된 파일**:
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 실내 바닥 타일 30개 삭제, RestaurantFloor_White Plane 추가, Restaurant/Tables 하위에 테이블 6개·의자 12개 추가)
+  - [RestaurantFloor_White.mat](file:///C:/mainproject/Assets/Materials/RestaurantFloor_White.mat) (신규 — Standard 셰이더 기반 흰색 머티리얼)
+- **세부 변경점**:
+  - ZomBBistro_Map/Floor 하위 SI_Env_Floor_01 타일 30개 삭제, 같은 영역을 덮는 30×25 Plane(RestaurantFloor_White) 1개 생성
+  - Restaurant/Tables 그룹 신설 후 SI_Prop_Table_02 6개(x=6/15/24 × z=4/9.5)와 SI_Prop_Chair_01 12개(테이블당 동/서 마주보기, rot 90/270) 배치
+  - 씬 내부 스크린샷 2장으로 배치·바닥 시각 검증(출입문 동선 확보, 카운터·주방 구역 미간섭 확인)
+
+### 🕒 [2026-07-14 10:13] - 식당 바닥 색상 톤 다운 (순백 → 그레이지)
+- **변경 목적**: 순백 바닥이 조명 반사로 눈이 부시다는 피드백에 따라 눈이 편한 색으로 조정
+- **수정/추가된 파일**: [RestaurantFloor_White.mat](file:///C:/mainproject/Assets/Materials/RestaurantFloor_White.mat) (수정)
+- **세부 변경점**:
+  - Albedo 색상을 순백(#FFFFFF)에서 웜 그레이지(#C9C0B0, RGB 0.788/0.753/0.690)로 변경
+  - Glossiness를 0으로 낮춰 바닥 스페큘러 하이라이트(광원 반사 번들거림) 제거
+  - 씬 스크린샷으로 이전/이후 대비 확인
+
+### 🕒 [2026-07-14 10:28] - Seat 마커 12개 재배치 및 CustomerSpawner 재연결
+- **변경 목적**: 51단계에서 배치한 새 테이블 6개에 손님이 앉을 수 있도록 좌석 마커를 새 의자 위치로 갱신
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - Restaurant/Seats 하위 기존 Seat 5개 + Entry 5개 삭제, 새 의자 12개 위치에 Seat_01~06_West/East 12개 생성 (위치 = 의자 좌표, forward = 테이블 방향 rot 90/270)
+  - 좌석마다 Entry 경유지 12개를 두 줄 사이 통로(z=6.75)에 생성하고 Seat._entryWaypoint 직렬화 필드에 연결 (측면 진입 동선 유지)
+  - CustomerSpawner._seats 배열을 5개→12개로 재연결
+  - 플레이 모드 검증: 손님 3명 스폰 → Seat_01_West/East, Seat_02_West에 정상 착석(WaitingForFood 상태, 착석 좌표·방향 일치), 마주보기 착석 스크린샷 확인
+
+### 🕒 [2026-07-14 10:38] - 좌석 랜덤 배정 + 손님 테이블/의자 관통 동선 수정
+- **변경 목적**: 손님이 항상 1번 테이블부터 채워지는 편향 제거, 입장 동선이 Table_02를 대각선으로 관통하는 문제 해결
+- **수정/추가된 파일**:
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - FindFreeSeat(): 첫 번째 빈 좌석 반환 → 2-패스 O(n) 무작위 선택(빈 좌석 수 집계 후 Random.Range 순번 픽)으로 변경, 추가 힙 할당 없음
+  - 관통 원인: DoorInside(12.5, 1.2)→HallEntry(17, 6.5) 대각선 구간이 Table_02(15, 4)와 의자를 통과
+  - HallEntry 경유지를 (10.5, 0, 6.75)로 이동 — 테이블 열 사이 갭(x 8~13) 중앙을 지나 좌석 Entry들과 같은 통로선(z=6.75)에 정렬, 입장/퇴장 전 구간이 장애물 없는 직선으로 구성됨
+  - 플레이 모드 검증: 손님 4명이 Seat_02_West/03_West/04_East/05_West에 분산 착석(랜덤 확인), 이동 중 손님이 통로선(z≈6.75) 위로 보행, 콘솔 에러·경고 0건
+
+
+## 📌 52단계: 계산대 선주문 동선 + 주문서 HUD + 머리 위 주문번호 배지
+
+### 사용자의 지시 프롬프트 원문
+> (계산대 스크린샷 첨부) 손님이 들어오면 먼저 여기로 와서 주문을 하고 주문을 하면 순서대로 번호표와 주문한 메뉴가 플레이어 시점 맨 오른쪽위에서 부터 왼쪽으로 주문서 형태로 뜨게 해줘 주문서 디자인은 너 임의대로 만들어줘. 그리고 손님이 주문한뒤 자리에 앉으면 손님 머리 위에 주문번호가 몇인지 뜨게하자
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **손님 FSM 개편**: 기존 "입장→착석→주문" 순서를 "입장→계산대 주문→착석"으로 변경. CustomerState에 MovingToRegister/OrderingAtRegister 상태를 추가하고, 착석 시 이미 주문이 있으면 곧바로 WaitingForFood(인내심 시작)로 전이. 계산대 참조가 비어 있으면 기존 착석 후 주문 동선으로 동작하는 폴백 유지.
+- **OrderCounter(신규)**: 계산대 앞 대기열 컴포넌트. transform 위치=줄 맨 앞(주문 지점), right 방향(동쪽 주방 통로)으로 줄이 늘어나며, 손님은 매 프레임 자기 슬롯 위치를 조회해 앞사람이 빠지면 자동으로 당겨진다.
+- **동선 관통 방지**: 계산대 왕복도 기존 규약(테이블 열 사이 x=10.5 갭)을 재사용 — 입장: 정문→통로→CounterGap(10.5, 12.2)→주방 통로(z=12.2)를 따라 줄서기. 주문 후: 갭→통로 진입점(_doorPath 마지막)을 되짚은 뒤 기존 좌석 진입 동선에 합류.
+- **주문 번호/이벤트**: Order에 Number(1부터 순차 발급)와 StateChanged 이벤트, OrderManager에 OrderCreated 이벤트 추가 — HUD가 폴링 없이 이벤트 구독으로 갱신되는 옵저버 패턴.
+- **OrderTicketUI(신규)**: 스크린 스페이스 오버레이 주문서 HUD. 접수 순서대로 우상단에서 왼쪽으로 종이 티켓(상태색 머리띠 No.XX+상태문구 / 본문 메뉴명 / 그림자)이 쌓이고, 조리 시작 시 머리띠가 주황→파랑으로 바뀌며, 완료/취소 시 제거 후 오른쪽으로 재정렬.
+- **머리 위 번호 배지**: CustomerStatusUI에 어두운 배지+흰색 "No.XX" 텍스트 추가 — 착석 대기(WaitingForFood) 중 말풍선·인내심 게이지와 함께 표시.
+- **애니메이션**: CustomerAnimator의 걷기 판정을 상태 기반에서 프레임 이동량 기반으로 변경 — 계산대 줄에서 정지 중일 때 다리 스윙 방지.
+
+### 🕒 [2026-07-14 10:53] - 계산대 선주문 시스템·주문서 HUD·주문번호 배지 구현
+- **변경 목적**: 손님이 계산대에서 먼저 주문하는 흐름 도입, 주문 현황을 플레이어 HUD 주문서로 시각화, 착석 손님의 주문 식별 표시
+- **수정/추가된 파일**:
+  - [OrderCounter.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderCounter.cs) (신규 — 계산대 대기열)
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (신규 — 주문서 HUD)
+  - [Order.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Order.cs) (수정 — Number, StateChanged 이벤트)
+  - [OrderManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (수정 — 번호 발급, OrderCreated 이벤트)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — MovingToRegister/OrderingAtRegister 상태, 계산대 왕복 동선)
+  - [CustomerAnimator.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerAnimator.cs) (수정 — 이동량 기반 걷기 판정)
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정 — 주문번호 배지)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — OrderCounter/CounterGap 참조 주입)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Restaurant/OrderCounter(5.42, 0, 12.2), DoorWaypoints/CounterGap(10.5, 0, 12.2), OrderTicketUI 루트 생성 및 스포너 연결)
+- **세부 변경점**:
+  - 손님 동선: 정문 → 통로 → 갭(x=10.5) → 주방 통로(z=12.2) → 계산대 줄 → 주문(2초) → 갭 되짚기 → 통로 → 좌석 (전 구간 테이블 관통 없음)
+  - 플레이 모드 검증: 손님 3명이 계산대에서 순서대로 No.01~03 발급받고 착석, HUD에 "No.01 어니언버거"가 맨 오른쪽·이후 왼쪽으로 정렬, 조리 대기 머리띠 주황색 표시, 착석 손님 머리 위 No.01 배지 표시, 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-14 11:05] - 취소 주문서 연출 + 머리 위 배지 간소화(사진 제거·번호 확대·No. 제거)
+- **변경 목적**: 취소된 주문을 시각적으로 인지시키는 연출 추가, 손님 머리 위 표시를 번호 중심으로 간소화
+- **수정/추가된 파일**:
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정)
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — 주석 정합화)
+- **세부 변경점**:
+  - 주문서 취소 연출: 취소 시 머리띠를 빨강("취소")으로 바꾸고 1초 유지 후 0.6초간 CanvasGroup 알파 페이드아웃 → 제거·재정렬 (코루틴, 완료 주문은 기존대로 즉시 제거)
+  - 머리 위 배지: 메뉴 아이콘 말풍선 제거, 주문번호를 34pt 대형 텍스트로 확대(56×48 배지), "No." 접두어 제거(숫자만 표시), 불만 상태 표시는 말풍선 틴트 → 배지 배경 붉은 틴트로 이관, ItemIconGenerator 의존 제거
+  - 주문서 HUD 번호도 "No.02" → "02"로 통일
+  - 플레이 모드 검증: 착석 손님 머리 위 큰 "2" 표시, 주문 강제 취소 시 빨간 "취소" 머리띠 확인 및 페이드 후 제거·우측 재정렬, 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-14 11:13] - 주문번호 배지 위치 상향 + 버거 조립 순서 무관 판정
+- **변경 목적**: 머리에 가려 잘 안 보이던 주문번호를 위로 올리고, 버거 조립 시 빵 사이 속재료는 종류·개수만 맞으면 순서와 무관하게 해당 버거로 판정되도록 개선
+- **수정/추가된 파일**:
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정 — 배지 anchoredPosition y 20→72, 약 +0.5m)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — MatchesFillings 순서 비교 → 종류별 개수 집계(Dictionary) 비교로 변경, 번아래/번위 규격 검사는 유지)
+- **세부 변경점**:
+  - 속재료 멀티셋 판정: 중간 층 재료를 종류별 카운트로 집계 후 레시피 재료를 차감 — O(n), 중복 재료(패티 2장 등)는 기존대로 이상한버거
+  - 리플렉션 단위 검증 10케이스 전부 통과: 순서 뒤집힌 햄버거/어니언버거/치즈버거/올인원버거/베이컨버거 정상 판정, 패티 중복·재료 부족·번 규격 위반은 이상한버거 유지
+  - 플레이 모드 검증: 착석 손님 머리 위로 번호가 띄워져 명확히 보임, 콘솔 에러·경고 0건

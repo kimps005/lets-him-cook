@@ -52,6 +52,7 @@ namespace Gameplay
         private float _walkPhase;
         private bool _wasSeated;
         private float _preSitRootY; // 착석 직전 루트 y (퇴장 시 복원용)
+        private Vector3 _lastPosition; // 걷기 판정용 직전 프레임 위치 (계산대 줄에서 정지 시 스윙 방지)
 
         private void Awake()
         {
@@ -90,6 +91,7 @@ namespace Gameplay
             if (_upperArmRight != null) { _upperArmRightBind = _upperArmRight.localRotation; }
 
             _standingHipsOffsetY = _hips.position.y - transform.position.y;
+            _lastPosition = transform.position;
         }
 
         // Animator 등 다른 시스템이 뼈를 만진 뒤 최종 포즈를 확정하기 위해 LateUpdate에서 적용한다
@@ -132,12 +134,14 @@ namespace Gameplay
             _wasSeated = isSeated;
         }
 
-        /// <summary>이동 상태: 다리/팔을 반대 위상으로 흔든다. 정지 상태(주문 전 대기 등)에서는 중립.</summary>
+        /// <summary>이동 상태: 다리/팔을 반대 위상으로 흔든다. 정지 상태(계산대 줄 대기 등)에서는 중립.</summary>
         private void ApplyWalkPose()
         {
-            bool isMoving =
-                _customer.State == CustomerState.MovingToSeat ||
-                _customer.State == CustomerState.Leaving;
+            // 상태만으로는 "줄에 서서 정지 중"을 구분할 수 없으므로 실제 프레임 이동량으로 걷기를 판정한다
+            Vector3 delta = transform.position - _lastPosition;
+            delta.y = 0f;
+            _lastPosition = transform.position;
+            bool isMoving = delta.sqrMagnitude > 0.0000001f;
 
             float swing = 0f;
             if (isMoving)

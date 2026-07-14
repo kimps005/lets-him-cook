@@ -26,6 +26,13 @@ namespace Gameplay
 
         [SerializeField] private Seat[] _seats;
 
+        [Header("주문 계산대")]
+        [Tooltip("손님이 입장 후 먼저 들러 주문하는 계산대 지점. 비워두면 착석 후 주문하는 기존 동선으로 동작한다")]
+        [SerializeField] private OrderCounter _orderCounter;
+
+        [Tooltip("통로에서 계산대 앞으로 올라가는 경유지 (테이블 열 사이 갭)")]
+        [SerializeField] private Transform _counterGapWaypoint;
+
         [Header("스폰 규칙")]
         [SerializeField] private float _spawnIntervalSeconds = 15f;
         [SerializeField] private float _firstSpawnDelaySeconds = 3f;
@@ -96,9 +103,9 @@ namespace Gameplay
 
             // 외부 아트 에셋 프리팹 원본을 수정하지 않기 위해(팀 룰 4-2) Customer를 런타임에 부착한다
             Customer customer = instance.AddComponent<Customer>();
-            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _tipSettings);
+            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _tipSettings, _orderCounter, _counterGapWaypoint);
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
-            instance.AddComponent<CustomerStatusUI>(); // 주문 말풍선 + 인내심 게이지
+            instance.AddComponent<CustomerStatusUI>(); // 주문번호 배지 + 인내심 게이지
             _activeCustomers.Add(customer);
 
             if (freeSeat == null)
@@ -158,11 +165,32 @@ namespace Gameplay
         {
             // 좌석 수가 적으므로 선형 탐색 O(n)으로 충분하다.
             // 팁이 남아 있는 테이블은 사용 불가이므로 IsAvailable로 판정한다 (기획서 §5-⑥)
+            // 배열 앞쪽 테이블부터 채워지는 편향을 없애기 위해 빈 좌석 중 하나를 무작위로 고른다.
+            int availableCount = 0;
             for (int i = 0; i < _seats.Length; i++)
             {
                 if (_seats[i] != null && _seats[i].IsAvailable)
                 {
-                    return _seats[i];
+                    availableCount++;
+                }
+            }
+
+            if (availableCount == 0)
+            {
+                return null;
+            }
+
+            // 두 번째 순회에서 무작위 순번(pick)에 해당하는 빈 좌석을 찾는다 — 추가 할당 없이 O(n)
+            int pick = Random.Range(0, availableCount);
+            for (int i = 0; i < _seats.Length; i++)
+            {
+                if (_seats[i] != null && _seats[i].IsAvailable)
+                {
+                    if (pick == 0)
+                    {
+                        return _seats[i];
+                    }
+                    pick--;
                 }
             }
             return null;

@@ -9,17 +9,19 @@ namespace Gameplay
     /// </summary>
     public enum CustomerState
     {
-        WaitingOutside, // 만석이라 매장 밖에서 자리가 나기를 대기 중
-        MovingToSeat,   // 입장 후 좌석으로 이동 중
-        Ordering,       // 착석 후 메뉴 고르는 중
-        WaitingForFood, // 주문 완료, 음식 대기 중 (인내심 감소)
-        Eating,         // 식사 중
-        Leaving         // 출구로 이동 중
+        WaitingOutside,     // 만석이라 매장 밖에서 자리가 나기를 대기 중
+        MovingToRegister,   // 입장 후 계산대(주문 지점)로 이동 중
+        OrderingAtRegister, // 계산대 앞에서 주문하는 중
+        MovingToSeat,       // 주문 후 좌석으로 이동 중
+        Ordering,           // (계산대 미설정 시 폴백) 착석 후 메뉴 고르는 중
+        WaitingForFood,     // 주문 완료, 음식 대기 중 (인내심 감소)
+        Eating,             // 식사 중
+        Leaving             // 출구로 이동 중
     }
 
     /// <summary>
     /// 손님 한 명의 행동을 담당하는 FSM.
-    /// 입장 → 착석 → 주문 → 대기 → 식사 → 퇴장 순서로 상태가 전이되며,
+    /// 입장 → 계산대 주문 → 착석 → 대기 → 식사 → 퇴장 순서로 상태가 전이되며,
     /// 음식 대기 중 인내심이 소진되면 주문을 취소하고 퇴장한다.
     /// </summary>
     public class Customer : MonoBehaviour
@@ -79,13 +81,19 @@ namespace Gameplay
         private bool _hasSeatEntry;
         private bool _passedSeatEntry;
         private GameObject _deliveredFood; // 서빙된 음식 모형 — 손님이 떠날 때 함께 정리한다
+        private OrderCounter _orderCounter;   // 주문 계산대 (미설정 시 착석 후 주문하는 폴백 동선)
+        private bool _hasCounterRoute;
+        private Vector3 _counterGapPoint;     // 통로→계산대 앞으로 올라가는 경유지 (테이블 열 사이 갭)
+        private bool _passedCounterGap;
+        private Vector3[] _returnPath;        // 주문 후 계산대→통로 복귀 경유지 (갭 → 통로 진입점)
+        private int _returnIndex;
 
         /// <summary>
         /// 스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지/팁 설정을 주입한다.
         /// seat이 null이면 만석 상태이므로 매장 밖 대기(WaitingOutside)에서 시작하며,
         /// 이후 스포너가 AssignSeat으로 좌석을 배정해야 입장한다 (기획서 §5-①).
         /// </summary>
-        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, TipSettings tipSettings = null)
+        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, TipSettings tipSettings = null, OrderCounter orderCounter = null, Transform counterGapWaypoint = null)
         {
             // 방어적 검증: 필수 참조가 없으면 FSM이 동작할 수 없으므로 즉시 비활성화한다
             if (exitPoint == null || menuChoices == null || menuChoices.Length == 0)
@@ -114,6 +122,20 @@ namespace Gameplay
                 _doorPath = new Vector3[0];
             }
             _doorIndex = 0;
+
+            // 계산대 동선(선택): 계산대와 갭 경유지가 모두 있어야 "입장 → 주문 → 착석" 동선을 쓴다.
+            // 하나라도 없으면 기존처럼 착석 후 주문하는 폴백 동선으로 동작한다.
+            _hasCounterRoute = orderCounter != null && counterGapWaypoint != null;
+            if (_hasCounterRoute)
+            {
+                _orderCounter = orderCounter;
+                _counterGapPoint = counterGapWaypoint.position;
+
+                // 주문 후 복귀: 갭을 되짚어 내려와 통로 진입점(정문 경유지의 마지막 지점)으로 돌아온다
+                _returnPath = _doorPath.Length > 0
+                    ? new[] { _counterGapPoint, _doorPath[_doorPath.Length - 1] }
+                    : new[] { _counterGapPoint };
+            }
             _isInitialized = true;
 
             if (seat != null)
@@ -170,7 +192,16 @@ namespace Gameplay
                 _passedApproach = true; // 등받이 뒤 접근점 생략 (옆면 진입)
             }
 
-            State = CustomerState.MovingToSeat;
+            // 아직 주문 전이면 계산대에 먼저 들러 주문한다 (계산대 미설정 시 기존처럼 좌석 직행)
+            if (CurrentOrder == null && _hasCounterRoute)
+            {
+                _orderCounter.JoinQueue(this);
+                State = CustomerState.MovingToRegister;
+            }
+            else
+            {
+                State = CustomerState.MovingToSeat;
+            }
         }
 
         private void Update()
@@ -184,6 +215,8 @@ namespace Gameplay
             switch (State)
             {
                 case CustomerState.WaitingOutside: UpdateWaitingOutside(); break;
+                case CustomerState.MovingToRegister: UpdateMovingToRegister(); break;
+                case CustomerState.OrderingAtRegister: UpdateOrderingAtRegister(); break;
                 case CustomerState.MovingToSeat: UpdateMovingToSeat(); break;
                 case CustomerState.Ordering: UpdateOrdering(); break;
                 case CustomerState.WaitingForFood: UpdateWaitingForFood(); break;
@@ -199,6 +232,64 @@ namespace Gameplay
             MoveTowards(_waitPoint);
         }
 
+        private void UpdateMovingToRegister()
+        {
+            // 길가에서 스폰된 경우: 정문 경유지(밖→안 순서)를 차례로 지나 매장에 들어온다
+            if (_doorIndex < _doorPath.Length)
+            {
+                if (MoveTowards(_doorPath[_doorIndex]))
+                {
+                    _doorIndex++;
+                }
+                return;
+            }
+
+            // 통로에서 계산대 앞 통로로 올라가는 갭 경유지를 먼저 지난다 (테이블 열 관통 방지)
+            if (!_passedCounterGap)
+            {
+                if (MoveTowards(_counterGapPoint))
+                {
+                    _passedCounterGap = true;
+                }
+                return;
+            }
+
+            // 대기 줄 내 자기 자리로 이동한다. 앞사람이 빠지면 목표 지점이 자동으로 당겨진다
+            bool arrived = MoveTowards(_orderCounter.GetStandPosition(this));
+            if (arrived && _orderCounter.IsFront(this))
+            {
+                // 줄 맨 앞 도착: 계산대를 바라보고 주문(메뉴 고민)을 시작한다
+                transform.rotation = _orderCounter.FacingRotation;
+                _stateTimer = _orderingSeconds;
+                State = CustomerState.OrderingAtRegister;
+            }
+        }
+
+        private void UpdateOrderingAtRegister()
+        {
+            _stateTimer -= Time.deltaTime;
+            if (_stateTimer > 0f)
+            {
+                return;
+            }
+
+            // OrderManager 부재 시 주문이 불가능하므로 손님을 그냥 퇴장시킨다
+            if (OrderManager.Instance == null)
+            {
+                Debug.LogError("[Customer] OrderManager가 씬에 없습니다. 퇴장합니다.", this);
+                _orderCounter.LeaveQueue(this);
+                BeginLeaving();
+                return;
+            }
+
+            // 주문 접수: 번호표를 받고 자리로 이동한다 (인내심 타이머는 착석 시점부터 시작)
+            MenuItemData menu = _menuChoices[UnityEngine.Random.Range(0, _menuChoices.Length)];
+            CurrentOrder = OrderManager.Instance.CreateOrder(menu, this);
+            _orderCounter.LeaveQueue(this);
+            _returnIndex = 0;
+            State = CustomerState.MovingToSeat;
+        }
+
         private void UpdateMovingToSeat()
         {
             // 길가에서 스폰된 경우: 정문 경유지(밖→안 순서)를 차례로 지나 매장에 들어온다
@@ -207,6 +298,16 @@ namespace Gameplay
                 if (MoveTowards(_doorPath[_doorIndex]))
                 {
                     _doorIndex++;
+                }
+                return;
+            }
+
+            // 계산대에서 주문을 마친 손님은 갭→통로 복귀 경유지를 먼저 되짚는다 (테이블 열 관통 방지)
+            if (_returnPath != null && _returnIndex < _returnPath.Length)
+            {
+                if (MoveTowards(_returnPath[_returnIndex]))
+                {
+                    _returnIndex++;
                 }
                 return;
             }
@@ -236,10 +337,20 @@ namespace Gameplay
                 return;
             }
 
-            // 착석: 좌석이 바라보는 방향으로 정렬하고 주문 고민 시작
+            // 착석: 좌석이 바라보는 방향으로 정렬한다
             transform.rotation = _seat.transform.rotation;
-            _stateTimer = _orderingSeconds;
-            State = CustomerState.Ordering;
+            if (CurrentOrder != null)
+            {
+                // 계산대에서 이미 주문을 마친 손님: 곧바로 음식 대기(인내심 카운트다운)로 들어간다
+                _stateTimer = _patienceSeconds;
+                State = CustomerState.WaitingForFood;
+            }
+            else
+            {
+                // 폴백(계산대 미설정): 기존처럼 자리에서 메뉴를 고민한 뒤 주문한다
+                _stateTimer = _orderingSeconds;
+                State = CustomerState.Ordering;
+            }
         }
 
         private void UpdateOrdering()
@@ -405,6 +516,12 @@ namespace Gameplay
 
         private void BeginLeaving()
         {
+            // 방어: 계산대 줄에 서 있던 중 퇴장하는 경우 대기열에서 빠져 뒷사람이 막히지 않게 한다
+            if (_orderCounter != null)
+            {
+                _orderCounter.LeaveQueue(this);
+            }
+
             // 식사를 마친(또는 취소된) 테이블 위 음식 모형을 정리한다
             if (_deliveredFood != null)
             {

@@ -1,13 +1,11 @@
-using Data;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace Gameplay
 {
     /// <summary>
-    /// 손님 머리 위 상태 표시 담당 — 주문 말풍선(메뉴 아이콘)과 인내심 게이지.
+    /// 손님 머리 위 상태 표시 담당 — 주문번호 배지와 인내심 게이지.
     /// 월드 스페이스 캔버스를 코드로 조립하며, 매 프레임 Customer 상태를 폴링해 갱신한다.
-    /// 아이콘은 팀 공용 유틸(ItemIconGenerator)로 촬영/캐싱한다.
     /// </summary>
     [RequireComponent(typeof(Customer))]
     public class CustomerStatusUI : MonoBehaviour
@@ -23,20 +21,20 @@ namespace Gameplay
         [SerializeField] private Color _patienceFullColor = new Color(0.3f, 0.85f, 0.3f);
         [SerializeField] private Color _patienceEmptyColor = new Color(0.9f, 0.25f, 0.2f);
 
-        [Header("말풍선 색상 (불만 상태 표시)")]
-        [SerializeField] private Color _bubbleNormalColor = new Color(1f, 1f, 1f, 0.85f);
-        [SerializeField] private Color _bubbleGrumbleColor = new Color(1f, 0.45f, 0.4f, 0.9f);
+        [Header("주문번호 배지 색상 (불만 상태 표시)")]
+        [SerializeField] private Color _badgeNormalColor = new Color(0.12f, 0.12f, 0.14f, 0.85f);
+        [SerializeField] private Color _badgeGrumbleColor = new Color(0.85f, 0.22f, 0.20f, 0.9f);
 
         private Customer _customer;
         private UnityEngine.Camera _mainCamera;
         private Transform _canvasRoot;
-        private GameObject _bubbleRoot;
-        private Image _bubbleBackground;
-        private RawImage _menuIcon;
         private GameObject _patienceRoot;
         private RectTransform _patienceFill;
         private Image _patienceFillImage;
-        private bool _iconAssigned;
+        private GameObject _numberBadgeRoot;
+        private Image _numberBadgeBackground;
+        private Text _numberText;
+        private bool _numberAssigned;
 
         private void Awake()
         {
@@ -52,7 +50,7 @@ namespace Gameplay
 
         private void Update()
         {
-            // 말풍선/게이지는 음식 대기 중에만 표시한다
+            // 배지/게이지는 음식 대기 중에만 표시한다
             bool showStatus = _customer.State == CustomerState.WaitingForFood && _customer.CurrentOrder != null;
             SetVisible(showStatus);
             if (!showStatus)
@@ -60,19 +58,15 @@ namespace Gameplay
                 return;
             }
 
-            // 주문 확정 후 최초 1회만 아이콘을 촬영/할당한다 (이후는 캐시 조회)
-            if (!_iconAssigned)
+            // 주문 확정 후 최초 1회만 주문번호를 할당한다
+            if (!_numberAssigned)
             {
-                MenuItemData menu = _customer.CurrentOrder.Menu;
-                if (menu != null && menu.resultPrefab != null)
-                {
-                    _menuIcon.texture = Scripts.UI.ItemIconGenerator.GetIcon(menu.resultPrefab);
-                }
-                _iconAssigned = true;
+                _numberText.text = _customer.CurrentOrder.Number.ToString();
+                _numberAssigned = true;
             }
 
-            // 불만 상태(기본 대기 초과 후 추가 10초)면 말풍선을 붉게 물들여 표정 변화를 표현한다 (기획서 §5-④)
-            _bubbleBackground.color = _customer.IsGrumbling ? _bubbleGrumbleColor : _bubbleNormalColor;
+            // 불만 상태(기본 대기 초과 후 추가 10초)면 배지를 붉게 물들여 표정 변화를 표현한다 (기획서 §5-④)
+            _numberBadgeBackground.color = _customer.IsGrumbling ? _badgeGrumbleColor : _badgeNormalColor;
 
             // 인내심 비율에 따라 바 길이와 색(초록→빨강)을 갱신한다
             float ratio = _customer.PatienceNormalized;
@@ -106,14 +100,21 @@ namespace Gameplay
             canvasRect.sizeDelta = new Vector2(100f, 130f);
             canvasRect.localScale = Vector3.one * 0.01f; // 100px ≈ 1m
 
-            // 말풍선: 반투명 흰 배경 + 메뉴 아이콘 (불만 상태에서는 붉게 틴트)
-            _bubbleRoot = CreateUiElement("Bubble", canvasRect, new Vector2(0f, 32f), new Vector2(90f, 90f));
-            _bubbleBackground = _bubbleRoot.AddComponent<Image>();
-            _bubbleBackground.color = _bubbleNormalColor;
+            // 주문번호 배지: 어두운 배경 + 큰 흰색 번호 텍스트 (착석 후 어떤 주문인지 식별용, 불만 상태에서는 붉게 틴트)
+            // 머리에 가리지 않도록 캔버스 기준 위쪽(+72px ≈ +0.72m)에 띄운다
+            _numberBadgeRoot = CreateUiElement("OrderNumberBadge", canvasRect, new Vector2(0f, 72f), new Vector2(56f, 48f));
+            _numberBadgeBackground = _numberBadgeRoot.AddComponent<Image>();
+            _numberBadgeBackground.color = _badgeNormalColor;
 
-            GameObject iconGo = CreateUiElement(
-                "MenuIcon", _bubbleRoot.GetComponent<RectTransform>(), Vector2.zero, new Vector2(78f, 78f));
-            _menuIcon = iconGo.AddComponent<RawImage>();
+            GameObject numberGo = CreateUiElement(
+                "Number", _numberBadgeRoot.GetComponent<RectTransform>(), Vector2.zero, new Vector2(56f, 48f));
+            _numberText = numberGo.AddComponent<Text>();
+            _numberText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            _numberText.fontSize = 34;
+            _numberText.fontStyle = FontStyle.Bold;
+            _numberText.color = Color.white;
+            _numberText.alignment = TextAnchor.MiddleCenter;
+            _numberText.horizontalOverflow = HorizontalWrapMode.Overflow; // 세 자리 이상 번호도 잘리지 않게
 
             // 인내심 게이지: 어두운 배경 바 + 색상 채움 바 (왼쪽 기준으로 줄어듦)
             _patienceRoot = CreateUiElement("PatienceBar", canvasRect, new Vector2(0f, -28f), new Vector2(90f, 12f));
@@ -145,9 +146,9 @@ namespace Gameplay
         private void SetVisible(bool visible)
         {
             // SetActive는 비용이 있으므로 상태가 바뀔 때만 호출한다
-            if (_bubbleRoot.activeSelf != visible)
+            if (_numberBadgeRoot.activeSelf != visible)
             {
-                _bubbleRoot.SetActive(visible);
+                _numberBadgeRoot.SetActive(visible);
                 _patienceRoot.SetActive(visible);
             }
         }

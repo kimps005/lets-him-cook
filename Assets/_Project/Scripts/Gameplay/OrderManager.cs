@@ -15,7 +15,13 @@ namespace Gameplay
         // FIFO 처리를 위해 Queue 사용 (선입선출, 삽입/삭제 O(1))
         private readonly Queue<Order> _pendingOrders = new Queue<Order>();
 
+        // 번호표는 1번부터 순차 발급한다
+        private int _nextOrderNumber = 1;
+
         public int PendingCount => _pendingOrders.Count;
+
+        /// <summary>새 주문이 접수될 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
+        public event System.Action<Order> OrderCreated;
 
         private void Awake()
         {
@@ -36,12 +42,13 @@ namespace Gameplay
             }
         }
 
-        /// <summary>손님의 주문을 접수하고 큐에 넣는다.</summary>
+        /// <summary>손님의 주문을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
         public Order CreateOrder(MenuItemData menu, Customer customer)
         {
-            Order order = new Order(menu, customer);
+            Order order = new Order(menu, customer, _nextOrderNumber++);
             _pendingOrders.Enqueue(order);
-            Debug.Log($"[OrderManager] 주문 접수: {menu.displayName} (대기 {_pendingOrders.Count}건)");
+            Debug.Log($"[OrderManager] 주문 접수: No.{order.Number:D2} {menu.displayName} (대기 {_pendingOrders.Count}건)");
+            OrderCreated?.Invoke(order);
             return order;
         }
 

@@ -1,3 +1,4 @@
+using System;
 using Data;
 
 namespace Gameplay
@@ -23,10 +24,17 @@ namespace Gameplay
         public Customer Customer { get; private set; }
         public OrderState State { get; private set; }
 
-        public Order(MenuItemData menu, Customer customer)
+        /// <summary>접수 순서대로 발급되는 주문 번호(번호표). HUD 주문서와 손님 머리 위 배지에 표시된다.</summary>
+        public int Number { get; private set; }
+
+        /// <summary>상태가 실제로 바뀔 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
+        public event Action<Order> StateChanged;
+
+        public Order(MenuItemData menu, Customer customer, int number)
         {
             Menu = menu;
             Customer = customer;
+            Number = number;
             State = OrderState.Pending;
         }
 
@@ -36,6 +44,7 @@ namespace Gameplay
             if (State == OrderState.Pending)
             {
                 State = OrderState.Cooking;
+                StateChanged?.Invoke(this);
             }
         }
 
@@ -43,9 +52,10 @@ namespace Gameplay
         public void Complete()
         {
             // 이미 취소된 주문은 완료 처리하지 않는다 (손님이 떠난 뒤 음식이 나온 경우)
-            if (State != OrderState.Cancelled)
+            if (State != OrderState.Cancelled && State != OrderState.Completed)
             {
                 State = OrderState.Completed;
+                StateChanged?.Invoke(this);
             }
         }
 
@@ -53,9 +63,10 @@ namespace Gameplay
         public void Cancel()
         {
             // 이미 완료된 주문은 취소할 수 없다
-            if (State != OrderState.Completed)
+            if (State != OrderState.Completed && State != OrderState.Cancelled)
             {
                 State = OrderState.Cancelled;
+                StateChanged?.Invoke(this);
             }
         }
     }

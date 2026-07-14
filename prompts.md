@@ -1715,3 +1715,102 @@
 - **수정/추가된 파일**: [ContaminationSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/ContaminationSpawner.cs) (수정 — _toggleKey/_spawningEnabled, Update 게이트)
 - **세부 변경점**:
   - F10 토글 시 콘솔에 켜짐/꺼짐 로그 출력, 컴파일 에러 0건
+
+
+## 📌 61단계: 트레이 배치 자리 선택 로직 수정
+
+### 사용자의 지시 프롬프트 원문
+> 트레이 3에 커서를 두고 F 눌렀는데 2번 트레이에 놔짐. 그냥 트레이쪽 로직이 이상한듯? 다시 보고 설정. 트레이 위치 자체는 현재 위치로 fix. 이거 수정해줘 지금 트레이쪽 로직이 이상해.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **원인**: TrayStation.PlaceTrayFrom이 조준 지점과 무관하게 Array.IndexOf(_placedTrays, null)로 항상 왼쪽 첫 빈 자리를 선택 — 3번 자리를 조준해도 2번이 비어 있으면 2번에 배치됐다.
+- **해결**: PlaceTrayFrom에 선택적 조준 지점 파라미터(Vector3? aimPoint = null)를 추가. F키 경로는 조준 레이 히트 지점에서 수평 거리가 가장 가까운 빈 자리를 선택(FindNearestEmptySpot, O(N) 선형 탐색), AI 경로(InteractionSystem)는 인자 없이 호출해 기존 왼쪽-우선 동작 유지. 배치 자리 Transform 위치는 변경 없음(현 위치 고정).
+
+### 🕒 [2026-07-14 16:05] - 트레이 배치: 조준 자리 우선 선택
+- **변경 목적**: 조준한 배치 자리와 실제 트레이가 놓이는 자리가 어긋나는 버그 수정
+- **수정/추가된 파일**: [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정 — PlaceTrayFrom 시그니처 확장, FindNearestEmptySpot 추가)
+- **세부 변경점**:
+  - F키 배치 시 FindAimedCollider의 히트 지점을 PlaceTrayFrom에 전달
+  - 조준 지점 기준 최근접 빈 자리 선택 헬퍼 FindNearestEmptySpot 신설 (y축 무시 수평 거리)
+  - AI 서빙 경로는 시그니처 기본값으로 무변경, 컴파일 에러 0건 확인
+
+
+## 📌 62단계: 마감 전 귀가 차단
+
+### 사용자의 지시 프롬프트 원문
+> 마감 이전엔 집에 못 들어가게해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **결정**: 차단 기준으로 Phase != Closed 대신 TimeManager.CanSleep(마감 도달 + 미처리 주문 0건)을 채택 — "받은 주문은 다 처리해야 퇴근" 기존 규칙과 일관되게, 마감 전 차단과 잔여 주문 차단을 하나의 게이트로 통합.
+- **구현**: Home_Entrance.Update의 거리 판정 통과 후 CanSleep이 아니면 조기 반환하여 출입 연출 자체를 시작하지 않는다. 이에 따라 EnterHomeRoutine 도달 = 항상 취침이 되어 낮 시간 "들어갔다 나오기" 연출은 제거됨.
+
+### 🕒 [2026-07-14 16:20] - 마감 전 집 입장 차단
+- **변경 목적**: 마감(18:00) 이전 또는 미처리 주문이 남은 상태에서 집에 들어가 하루를 건너뛰는 것 방지
+- **수정/추가된 파일**: [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — CanSleep 게이트 추가, 연출 루틴 주석 갱신)
+- **세부 변경점**:
+  - 현관 F 상호작용 시 TimeManager.CanSleep이 아니면 콘솔 안내 로그 후 조기 반환
+  - 컴파일 에러 0건 확인
+
+
+## 📌 63단계: OPEN/CLOSED 안내 표시 + 시간 테스트 키(F8/F9)
+
+### 사용자의 지시 프롬프트 원문
+> 지금 너무 오래 걸릴 것 같으니까 그냥 OPEN/CLOSED 표시, F8 누르면 10시로 바로 오픈하게 해주고, F9 꾹 누르면 시간이 3배 흐르게만 먼저 해줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **TimeManager**: 영업 시작 전이(Preparation→Open)에 BusinessOpened 이벤트를 신설해 기존 BusinessClosed와 대칭 구조로 정리. 테스트 키 2종 추가 — F8(준비 단계에서 CurrentHour를 10.0으로 점프, 기존 전이 판정이 그대로 오픈 처리·이벤트 발행), F9(꾹 누르는 동안 hoursPerSecond ×3, 직렬화 필드로 배율 조정 가능).
+- **OpenCloseAnnounceUI 신설**: TimeHudUI와 동일한 코드 조립 오버레이 캔버스 관행을 따르는 신규 컴포넌트. BusinessOpened/BusinessClosed를 구독해 화면 중앙에 OPEN!(초록)/CLOSED!(빨강)를 1.5초 유지 후 0.8초 페이드아웃. CanvasGroup으로 알파 제어, blocksRaycasts=false로 클릭 통과. TimeSystem 오브젝트에 부착.
+- **검증**: 플레이 모드에서 리플렉션으로 시각을 9.99/17.99로 옮겨 전이 이벤트→표시 경로 확인, OPEN! 표시 스크린샷 확보. F8/F9는 물리 키 입력이라 인게임 수동 확인 필요.
+
+### 🕒 [2026-07-14 17:05] - OPEN/CLOSED 안내 + F8/F9 테스트 키
+- **변경 목적**: 영업 시작/종료 시각의 시각적 안내, 테스트 시 준비 시간 건너뛰기·배속 수단 제공
+- **수정/추가된 파일**:
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — BusinessOpened 이벤트, F8/F9 테스트 키)
+  - [OpenCloseAnnounceUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OpenCloseAnnounceUI.cs) (신규 — 중앙 안내 문구 UI)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — TimeSystem에 OpenCloseAnnounceUI 부착)
+- **세부 변경점**:
+  - 10:00 전이 시 BusinessOpened 발행 → OPEN! 표시, 18:00 BusinessClosed → CLOSED! 표시
+  - F8: 준비 단계 한정 10:00 점프 (영업 중 오발동 방지), F9: 홀드 중 3배속 (_debugFastMultiplier)
+  - 플레이 모드 검증 완료, 컴파일 에러 0건
+
+
+## 📌 64단계: 트레이 배치 사각지대·내려놓기 파묻힘 버그 수정
+
+### 사용자의 지시 프롬프트 원문
+> 지금 이 위치에서 트레이 또 안 놔져 번도 이상하게 놔지고. 글고 새로운 테이블도 물체가 뚫는다. 수정해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **트레이 안 놔짐(원인)**: 배치 구역 콜라이더(PlacementArea)가 카운터 상판과 겹치는 두께 2cm 박스라, 조준 레이가 상판이나 이미 놓인 트레이를 먼저 맞히면 `aimed == _placementCollider` 판정이 실패해 조용히 무시됐다. → TrayStation에 IsPlacementZoneAim 신설: 맞힌 콜라이더와 무관하게 조준 지점이 구역 수평 범위(±0.4m 높이 허용) 안이면 배치로 인정.
+- **번 이상하게 놓임(원인)**: Q 내려놓기가 서빙 트레이 테두리를 표면으로 잡아 그 위에 걸쳐 떠 보였다. → Player_ItemPickup에 TryFindDropSurface 신설: 서빙 트레이·플레이어 자신은 투과(트레이 적재는 완성 음식 F 규약 전용), 트레이가 아닌 벽/측면이 먼저 막으면 실패 처리해 벽 통과 배치를 차단.
+- **새 테이블 파묻힘(원인)**: 조준 표면 판정 실패 시 폴백이 "전방 0.6m를 발 높이"로 계산해, 키 큰 테이블(상판 1.76m) 옆에서는 아이템이 테이블 내부에 놓였다. → 폴백 지점 상공 2.5m에서 아래로 레이를 쏴 실제 표면 높이(테이블 상판 등)에 정렬.
+- **검증(플레이 모드)**: ①테이블 옆 드롭 → y=1.76 상판 안착 ②배치 인정 4케이스(트레이 테두리/상판 true, 스택 구역/상공 false) ③조준 지점 기준 자리3 배치 ④트레이 조준 드롭 → 트레이 앞 카운터에 안착(겹침 없음) 모두 통과.
+
+### 🕒 [2026-07-14 17:45] - 트레이 배치 판정 완화 + 내려놓기 표면 탐색 개선
+- **변경 목적**: 위치에 따라 트레이가 안 놓이는 문제, 재료가 트레이 테두리/테이블 내부에 이상하게 놓이는 문제 해소
+- **수정/추가된 파일**:
+  - [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정 — IsPlacementZoneAim 추가)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — TryFindDropSurface 추가, 폴백 하향 레이)
+- **세부 변경점**:
+  - 배치 F: 카운터 상판/놓인 트레이를 맞혀도 구역 안이면 배치 진행 (기존 침묵 무시 제거)
+  - 내려놓기 Q: 트레이 투과, 벽 차단 유지, 폴백 시 실제 표면 높이 정렬
+  - 플레이 모드 4종 시나리오 검증 완료, 컴파일 에러 0건
+
+
+## 📌 65단계: 트레이 깔개 위 트레이 늘어남(스케일 왜곡) 수정
+
+### 사용자의 지시 프롬프트 원문
+> 그리고 트레이 깔개 위에 트레이 뒀을 때 늘어나는 것도 아예 안 고쳐졌는데?
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **원인**: 서빙 깔개(ServingMat) 오브젝트의 스케일이 (1.4, 0.04, 1.0)로 비균등한데, 트레이 적재 시 `SetParent(깔개)`로 직접 자식이 되면서 부모의 찌그러진 스케일이 전파 — 직후 회전 변경과 결합해 트레이가 세로로 크게 늘어나 보였다 (위 재료가 납작해 보이는 것도 동일 뿌리).
+- **해결**: Awake에서 깔개 lossyScale의 역수를 로컬 스케일로 갖는 빈 자식 앵커(TrayAnchor, 월드 스케일 1,1,1)를 생성하고, 트레이를 깔개 대신 앵커에 부착. 회수 감지(ReleaseTakenTray)의 부모 비교도 앵커 기준으로 변경. 조준 판정(IsChildOf)은 앵커가 깔개의 자식이므로 무변경.
+- **검증(플레이 모드)**: 적재 전 0.8 균등 → 깔개 위 0.8 균등 유지(부모=TrayAnchor) → 회수 후 0.8 균등 원복 확인.
+- **부수 사고 기록**: 검증 첫 세션이 컴파일 직후 도메인 리로드에 파손됨(OrderManager 싱글턴 유실, TrayStation 비직렬화 스택 리스트 초기화) — refresh_unity 후에는 에디터 리로드 완료를 확인한 뒤 플레이 진입해야 함.
+
+### 🕒 [2026-07-14 18:10] - 깔개 스케일 상쇄 앵커 도입
+- **변경 목적**: 트레이 깔개 위 트레이/재료의 시각적 왜곡(늘어남·납작함) 제거
+- **수정/추가된 파일**: [ServingMat.cs](file:///C:/mainproject/Assets/Scripts/ServingMat.cs) (수정 — TrayAnchor 생성·부착 대상 변경)
+- **세부 변경점**:
+  - Awake에서 스케일 역수 앵커 생성 (0 나눗셈 방어 포함)
+  - PlaceTrayFrom 부착 대상, ReleaseTakenTray 부모 비교를 앵커로 교체
+  - 플레이 모드 스케일 검증 완료, 컴파일 에러 0건

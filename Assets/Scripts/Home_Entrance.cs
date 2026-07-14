@@ -56,6 +56,13 @@ namespace Scripts
                 return;
             }
 
+            // 마감(18:00) 전이거나 미처리 주문이 남아 있으면 집에 들어갈 수 없다 — 취침 가능할 때만 입장.
+            if (Gameplay.TimeManager.Instance != null && !Gameplay.TimeManager.Instance.CanSleep)
+            {
+                Debug.Log("[Home_Entrance] 마감 전에는 집에 들어갈 수 없습니다");
+                return;
+            }
+
             StartCoroutine(EnterHomeRoutine());
         }
 
@@ -90,8 +97,8 @@ namespace Scripts
                 _controller.enabled = true;
             }
 
-            // 마감 시간에 집에 들어갔다면 취침 처리 — 암전 동안 다음날 아침(08:00)으로 넘어간다.
-            // (마감이 아니면 SleepToNextDay가 무시되므로 낮에는 기존 출입 연출 그대로 동작한다)
+            // 취침 처리 — 암전 동안 다음날 아침(08:00)으로 넘어간다.
+            // (입장 자체가 CanSleep일 때만 허용되므로, 여기 도달했다면 항상 취침이다)
             if (Gameplay.TimeManager.Instance != null)
             {
                 Gameplay.TimeManager.Instance.SleepToNextDay();

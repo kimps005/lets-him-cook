@@ -468,15 +468,29 @@ namespace Scripts
             float surfaceY = transform.position.y;
 
             // 조준 지점이 범위 안의 "위를 향한 면"이면 그 표면 위에 놓는다 (테이블/카운터 등)
+            bool aimedSurfaceFound = false;
             if (_camera != null)
             {
                 Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-                if (Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore) &&
-                    hit.normal.y > 0.5f &&
+                if (TryFindDropSurface(aimRay, _aimRayDistance, out RaycastHit hit) &&
                     HorizontalSqrDistance(hit.point) <= _pickupRange * _pickupRange)
                 {
                     dropPosition = hit.point;
                     surfaceY = hit.point.y;
+                    aimedSurfaceFound = true;
+                }
+            }
+
+            // 조준 표면이 없으면(측면을 봤거나 범위 밖) 전방 지점 위에서 아래로 레이를 쏴
+            // 실제 표면 높이에 맞춘다 — 키 큰 테이블 옆에서 아이템이 발 높이로 계산돼
+            // 테이블 속에 파묻히는 문제를 막는다.
+            if (!aimedSurfaceFound)
+            {
+                Ray downRay = new Ray(dropPosition + Vector3.up * 2.5f, Vector3.down);
+                if (TryFindDropSurface(downRay, 3f, out RaycastHit downHit))
+                {
+                    dropPosition = downHit.point;
+                    surfaceY = downHit.point.y;
                 }
             }
 
@@ -497,6 +511,41 @@ namespace Scripts
             {
                 itemCollider.enabled = true;
             }
+        }
+
+        /// <summary>
+        /// 레이 경로에서 내려놓기 표면으로 유효한(위를 향한) 히트를 찾는다.
+        /// 플레이어 자신과 서빙 트레이는 무시하고 투과한다 — 트레이 위 적재는 완성 음식
+        /// F 규약 전용이라, 자유 내려놓기가 트레이 테두리에 걸치는 것을 막는다.
+        /// 트레이가 아닌 것이 먼저 막으면(벽/측면 등) 그대로 실패해, 벽 너머 바닥에
+        /// 놓이는 통과 배치가 일어나지 않게 한다.
+        /// </summary>
+        private bool TryFindDropSurface(Ray ray, float maxDistance, out RaycastHit surfaceHit)
+        {
+            surfaceHit = default(RaycastHit);
+
+            RaycastHit[] hits = Physics.RaycastAll(ray, maxDistance, ~0, QueryTriggerInteraction.Ignore);
+            System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+            foreach (RaycastHit hit in hits)
+            {
+                if (hit.transform.IsChildOf(transform))
+                {
+                    continue; // 플레이어 자신의 콜라이더 — 투과
+                }
+                if (hit.collider.GetComponentInParent<ServingTray>() != null)
+                {
+                    continue; // 서빙 트레이 — 자유 내려놓기 대상 아님, 투과
+                }
+                if (hit.normal.y <= 0.5f)
+                {
+                    return false; // 벽/측면이 먼저 막음 — 표면 없음 (폴백으로)
+                }
+
+                surfaceHit = hit;
+                return true;
+            }
+            return false;
         }
 
         /// <summary>

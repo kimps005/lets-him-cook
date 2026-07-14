@@ -123,9 +123,9 @@ namespace Scripts
                 return;
             }
 
-            if (aimed == _placementCollider && holdingTray)
+            if (holdingTray && IsPlacementZoneAim(aimed, aimPoint))
             {
-                PlaceTrayFrom(_playerActor);      // 트레이 배치: 왼쪽부터 빈 자리에
+                PlaceTrayFrom(_playerActor, aimPoint); // 트레이 배치: 조준 지점에서 가장 가까운 빈 자리에
             }
         }
 
@@ -218,17 +218,20 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 손에 든 트레이를 배치 구역의 빈 자리(왼쪽부터)에 놓는다 — F키/AI 공용 진입점.
+        /// 손에 든 트레이를 배치 구역의 빈 자리에 놓는다 — F키/AI 공용 진입점.
+        /// 조준 지점(aimPoint)이 주어지면 그 지점에서 가장 가까운 빈 자리, 없으면(AI 경로) 왼쪽부터 첫 빈 자리.
         /// 실패 사유: not_a_tray / spots_full(자리 3개 모두 사용 중).
         /// </summary>
-        public ActionResult PlaceTrayFrom(Actor actor)
+        public ActionResult PlaceTrayFrom(Actor actor, Vector3? aimPoint = null)
         {
             if (!TryGetHeldTray(actor, out PickupableItem heldTray))
             {
                 return ActionResult.Fail(ActionResult.REASON_NOT_A_TRAY);
             }
 
-            int spotIndex = System.Array.IndexOf(_placedTrays, null);
+            int spotIndex = aimPoint.HasValue
+                ? FindNearestEmptySpot(aimPoint.Value)
+                : System.Array.IndexOf(_placedTrays, null);
             if (spotIndex < 0)
             {
                 return ActionResult.Fail(ActionResult.REASON_SPOTS_FULL,
@@ -244,6 +247,49 @@ namespace Scripts
             _placedTrays[spotIndex] = heldTray;
             Debug.Log($"[TrayStation] 트레이 배치 (자리 {spotIndex + 1}/{_placedTrays.Length})");
             return ActionResult.Ok("트레이 배치 (자리 " + (spotIndex + 1) + "/" + _placedTrays.Length + ")", transform);
+        }
+
+        /// <summary>
+        /// 조준이 배치 구역을 향한 것으로 인정되는지 판정한다.
+        /// 배치 콜라이더는 카운터 상판과 거의 겹치는 얇은 박스라, 레이가 카운터 상판이나
+        /// 이미 놓인 트레이에 먼저 맞으면 배치가 조용히 무시되는 문제가 있었다 —
+        /// 맞힌 콜라이더와 무관하게 조준 지점이 구역의 수평 범위 안이면 배치로 인정한다.
+        /// </summary>
+        private bool IsPlacementZoneAim(Collider aimed, Vector3 aimPoint)
+        {
+            if (aimed == _placementCollider)
+            {
+                return true;
+            }
+
+            Bounds area = _placementCollider.bounds;
+            return aimPoint.x >= area.min.x && aimPoint.x <= area.max.x
+                && aimPoint.z >= area.min.z && aimPoint.z <= area.max.z
+                && Mathf.Abs(aimPoint.y - area.center.y) <= 0.4f; // 놓인 트레이 테두리 높이까지 허용
+        }
+
+        /// <summary>조준 지점에서 수평 거리가 가장 가까운 빈 배치 자리 인덱스를 반환한다. 빈 자리가 없으면 -1.</summary>
+        private int FindNearestEmptySpot(Vector3 aimPoint)
+        {
+            int nearestIndex = -1;
+            float nearestSqrDistance = float.MaxValue;
+            for (int i = 0; i < _placementSpots.Length; i++)
+            {
+                if (_placedTrays[i] != null)
+                {
+                    continue; // 이미 트레이가 놓인 자리는 후보에서 제외
+                }
+
+                Vector3 delta = _placementSpots[i].position - aimPoint;
+                delta.y = 0f; // 배치 자리와 조준 지점(콜라이더 표면)의 높이 차는 무시한다
+                float sqrDistance = delta.sqrMagnitude;
+                if (sqrDistance < nearestSqrDistance)
+                {
+                    nearestSqrDistance = sqrDistance;
+                    nearestIndex = i;
+                }
+            }
+            return nearestIndex;
         }
 
         /// <summary>스택의 모든 트레이를 층 순서대로 정렬하고 콜라이더를 꺼서 개별 조준을 막는다.</summary>

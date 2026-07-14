@@ -36,6 +36,15 @@ namespace Gameplay
         [Tooltip("영업 시간(10~18시)이 현실에서 걸리는 분")]
         [SerializeField] private float _openRealMinutes = 10f;
 
+        [Header("테스트 키")]
+        [Tooltip("준비 단계에서 누르면 즉시 10:00 오픈으로 점프 (테스트용)")]
+        [SerializeField] private KeyCode _debugOpenKey = KeyCode.F8;
+
+        [Tooltip("꾹 누르는 동안 시간이 배속으로 흐른다 (테스트용)")]
+        [SerializeField] private KeyCode _debugFastKey = KeyCode.F9;
+
+        [SerializeField] private float _debugFastMultiplier = 3f;
+
         /// <summary>현재 게임 시각 (시 단위, 예: 17.5 = 17시 30분).</summary>
         public float CurrentHour { get; private set; } = DAY_START_HOUR;
 
@@ -54,6 +63,9 @@ namespace Gameplay
         /// </summary>
         public bool CanSleep => Phase == DayPhase.Closed &&
             (OrderManager.Instance == null || OrderManager.Instance.ActiveOrderCount == 0);
+
+        /// <summary>영업 시작(10:00) 시각에 1회 발행 — OPEN 안내 표시 등이 구독한다.</summary>
+        public event Action BusinessOpened;
 
         /// <summary>주문 마감(17:30) 시각에 1회 발행 — 스포너가 미주문 손님을 정리한다.</summary>
         public event Action LastOrderReached;
@@ -93,10 +105,23 @@ namespace Gameplay
                 return;
             }
 
+            // 테스트 키: F8 — 준비 단계를 건너뛰고 즉시 10:00으로 점프 (아래 전이 판정이 곧바로 오픈 처리한다)
+            if (Phase == DayPhase.Preparation && Input.GetKeyDown(_debugOpenKey))
+            {
+                CurrentHour = OPEN_HOUR;
+                Debug.Log("[TimeManager] (테스트) F8 — 10:00으로 점프");
+            }
+
             // 단계별 배속: (게임 시간 폭) / (현실 소요 초)
             float hoursPerSecond = Phase == DayPhase.Preparation
                 ? (OPEN_HOUR - DAY_START_HOUR) / (_preparationRealMinutes * 60f)
                 : (CLOSE_HOUR - OPEN_HOUR) / (_openRealMinutes * 60f);
+
+            // 테스트 키: F9 — 꾹 누르는 동안 시간 배속
+            if (Input.GetKey(_debugFastKey))
+            {
+                hoursPerSecond *= _debugFastMultiplier;
+            }
 
             CurrentHour += hoursPerSecond * Time.deltaTime;
 
@@ -105,6 +130,7 @@ namespace Gameplay
             {
                 Phase = DayPhase.Open;
                 Debug.Log($"[TimeManager] {Day}일차 영업 시작 (10:00)");
+                BusinessOpened?.Invoke();
             }
             else if (Phase == DayPhase.Open)
             {

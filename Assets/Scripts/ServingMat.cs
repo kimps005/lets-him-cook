@@ -23,6 +23,7 @@ namespace Scripts
         private Actor _playerActor; // F키 입력부가 공용 함수(PlaceTrayFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
+        private Transform _trayAnchor; // 스케일 상쇄용 앵커 — 트레이는 깔개가 아닌 이 앵커에 붙는다
 
         /// <summary>지금 깔개 위에 놓여 있는 트레이. 없으면 null. AI 행동 로직이 조회한다.</summary>
         public ServingTray CurrentTray { get; private set; }
@@ -30,6 +31,17 @@ namespace Scripts
         private void Awake()
         {
             _aimCollider = GetComponent<Collider>();
+
+            // 깔개는 비균등 스케일(납작한 판)이라 트레이를 직접 자식으로 붙이면 찌그러져 보인다 —
+            // 깔개 스케일의 역수를 로컬 스케일로 갖는 앵커를 만들어, 앵커의 월드 스케일이
+            // (1,1,1)이 되게 한 뒤 트레이를 여기에 붙여 원래 비율을 유지한다.
+            _trayAnchor = new GameObject("TrayAnchor").transform;
+            _trayAnchor.SetParent(transform, false);
+            Vector3 lossy = transform.lossyScale;
+            _trayAnchor.localScale = new Vector3(
+                lossy.x != 0f ? 1f / lossy.x : 1f,
+                lossy.y != 0f ? 1f / lossy.y : 1f,
+                lossy.z != 0f ? 1f / lossy.z : 1f);
         }
 
         private void Start()
@@ -66,7 +78,7 @@ namespace Scripts
         /// </summary>
         private void ReleaseTakenTray()
         {
-            if (CurrentTray != null && CurrentTray.transform.parent != transform)
+            if (CurrentTray != null && CurrentTray.transform.parent != _trayAnchor)
             {
                 CurrentTray.TakenFromServingMat = true;
                 CurrentTray = null;
@@ -92,7 +104,7 @@ namespace Scripts
             }
 
             actor.TakeHeldItem();
-            held.transform.SetParent(transform, true);
+            held.transform.SetParent(_trayAnchor, true);
             held.transform.rotation = transform.rotation;
             held.transform.position = new Vector3(
                 _aimCollider.bounds.center.x, _aimCollider.bounds.max.y, _aimCollider.bounds.center.z);

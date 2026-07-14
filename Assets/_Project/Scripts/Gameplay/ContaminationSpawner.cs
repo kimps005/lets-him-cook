@@ -23,7 +23,12 @@ namespace Gameplay
         [Tooltip("바닥과의 z-fighting을 피하기 위한 표면 높이 오프셋")]
         [SerializeField] private float _surfaceOffsetY = 0.01f;
 
+        [Header("토글")]
+        [Tooltip("오염 생성을 켜고 끄는 키")]
+        [SerializeField] private KeyCode _toggleKey = KeyCode.F10;
+
         private float _spawnTimer;
+        private bool _spawningEnabled = true;
 
         private void Start()
         {
@@ -40,6 +45,18 @@ namespace Gameplay
 
         private void Update()
         {
+            // F10으로 오염 생성을 켜고 끈다 (이미 생성된 오염은 그대로 남아 청소 대상 유지)
+            if (Input.GetKeyDown(_toggleKey))
+            {
+                _spawningEnabled = !_spawningEnabled;
+                Debug.Log($"[ContaminationSpawner] 오염 생성 {(_spawningEnabled ? "켜짐" : "꺼짐")} ({_toggleKey})");
+            }
+
+            if (!_spawningEnabled)
+            {
+                return;
+            }
+
             _spawnTimer -= Time.deltaTime;
             if (_spawnTimer > 0f)
             {

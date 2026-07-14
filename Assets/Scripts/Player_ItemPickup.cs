@@ -147,8 +147,9 @@ namespace Scripts
 
             if (Input.GetKeyDown(_pickupKey))
             {
-                // 우선순위: ① 같은 종류 위에 쌓기 → ② 원래 자리에 되돌려놓기 → ③ 줍기
-                if (!TryStackHeldItem() && !TryReturnHeldItem())
+                // 우선순위: ① 원래 자리에 되돌려놓기 → ② 줍기
+                // (같은 종류 위에 쌓기는 재료가 겹쳐 보이는 문제로 제거 — 재료는 보관함에만 모은다)
+                if (!TryReturnHeldItem())
                 {
                     TryPickup();
                 }
@@ -188,9 +189,8 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 매 프레임 줍기/쌓기 후보(F키의 대상 아이템)를 갱신한다.
-        /// 조준한 아이템이 쌓기 대상이면 유지하고(F=쌓기), 그 외에 손에 든 아이템을
-        /// 원위치에 되돌릴 수 있는 상황이면 F가 '정리'로 동작하므로 후보를 비운다.
+        /// 매 프레임 줍기 후보(F키의 대상 아이템)를 갱신한다.
+        /// 손에 든 아이템을 원위치에 되돌릴 수 있는 상황이면 F가 '정리'로 동작하므로 후보를 비운다.
         /// </summary>
         private void UpdatePickupCandidate()
         {
@@ -201,68 +201,10 @@ namespace Scripts
                 return;
             }
 
-            // 조준 대상이 쌓기 대상이면 후보 유지 (F를 누르면 그 위에 쌓인다)
-            if (IsStackTarget(_pickupCandidate))
-            {
-                return;
-            }
-
             if (HorizontalSqrDistance(_inventory[_heldSlotIndex].OriginPosition) <= _pickupRange * _pickupRange)
             {
                 _pickupCandidate = null;
             }
-        }
-
-        /// <summary>조준한 아이템이 "손에 든 것과 같은 종류의 쌓기 가능 아이템"인지 판정한다.</summary>
-        private bool IsStackTarget(PickupableItem target)
-        {
-            if (target == null || _heldSlotIndex < 0)
-            {
-                return false;
-            }
-
-            PickupableItem held = _inventory[_heldSlotIndex];
-            return held.IsStackable && target.IsStackable && held.name == target.name;
-        }
-
-        /// <summary>
-        /// 손에 든 쌓기 가능 아이템을, 조준한 같은 종류 아이템 위에 쌓는다. 성공하면 true.
-        /// </summary>
-        private bool TryStackHeldItem()
-        {
-            if (!IsStackTarget(_pickupCandidate))
-            {
-                return false;
-            }
-
-            PickupableItem item = _inventory[_heldSlotIndex];
-            PickupableItem target = _pickupCandidate;
-            _inventory[_heldSlotIndex] = null;
-            _heldSlotIndex = -1;
-
-            item.transform.SetParent(null);
-
-            // 대상의 렌더러 윗면 위에 밑면이 밀착되도록 배치한다
-            Renderer targetRenderer = target.GetComponentInChildren<Renderer>();
-            float topY = targetRenderer != null ? targetRenderer.bounds.max.y : target.transform.position.y;
-
-            item.transform.rotation = Quaternion.identity;
-            item.transform.position = new Vector3(target.transform.position.x, topY, target.transform.position.z);
-
-            // 아이템 밑면(bounds.min.y)이 대상 윗면 바로 위(topY+0.002)에 오도록 들어 올린다
-            Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
-            if (itemRenderer != null)
-            {
-                item.transform.position += Vector3.up * (topY + 0.002f - itemRenderer.bounds.min.y);
-            }
-
-            // 줍기 시 꺼두었던 콜라이더를 다시 활성화 (다음 쌓기/줍기 조준 대상이 되도록)
-            foreach (Collider itemCollider in item.GetComponentsInChildren<Collider>())
-            {
-                itemCollider.enabled = true;
-            }
-
-            return true;
         }
 
         /// <summary>

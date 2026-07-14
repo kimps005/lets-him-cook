@@ -4,12 +4,16 @@ using UnityEngine;
 namespace Scripts
 {
     /// <summary>
-    /// 버거 조립대 (카운터의 회색 조립 구역).
-    /// 재료를 손에 들고 조립대를 조준해 F를 누르면 조립대 위에 차례로 쌓인다.
-    /// 재료는 어떤 순서로든 자유롭게 쌓을 수 있으며, 번(위)을 올리는 순간 조립이 완성된다.
+    /// 버거 조립 관리자 — 카운터에 놓인 서빙 트레이 위에서 조립한다.
+    /// 재료를 손에 들고 트레이를 조준해 F를 누르면 그 트레이의 빈 슬롯 위에 차례로 쌓인다.
+    /// 트레이마다 동시에 하나의 조립이 진행될 수 있고, 번(위)을 올리는 순간 조립이 완성되어
+    /// 완성 버거가 그 트레이의 슬롯에 적재된다 (이후 서빙 흐름은 기존 트레이 적재와 동일).
+    /// 번(아래)는 한 조립에 하나만 — 같은 류의 번이 겹쳐 쌓이는 것을 막는다.
     /// 완성 시 번 사이 속재료의 구성(종류·개수)을 레시피 6종과 대조해 일치하면 해당 버거 이름,
     /// 아니면 "이상한버거"가 되고 (속재료 순서는 무관, 번은 아래/위 규격 필수),
     /// 스택 전체가 하나의 PickupableItem으로 합쳐져 F 한 번에 햄버거 하나로 들 수 있다.
+    /// 자기 구역 콜라이더는 트레이 조준을 가로채므로 시작 시 전부 끈다 —
+    /// 이 오브젝트는 AI 진입점(TryPlaceIngredientFrom)과 레시피 관리자로만 남는다.
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
     /// "놓자마자 같은 프레임에 다시 처리되는" 이중 처리를 방지한다. (IngredientBin과 동일 규약)
     /// </summary>
@@ -21,10 +25,6 @@ namespace Scripts
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
         [SerializeField] private float _interactRange = 2f;
         [SerializeField] private float _aimRayDistance = 8f;
-
-        [Header("배치 설정")]
-        [Tooltip("재료가 쌓이기 시작할 지점 (비워두면 조립대 콜라이더 윗면 중앙)")]
-        [SerializeField] private Transform _itemAnchor;
 
         /// <summary>완성된 버거 오브젝트 이름에 붙는 접두사. 주문 판정 등 외부 시스템의 매칭 기준.</summary>
         public const string BURGER_NAME_PREFIX = "Burger_";
@@ -76,104 +76,119 @@ namespace Scripts
             ("onion", ActionResult.REASON_INGREDIENT_NOT_CUT, "양파는 도마(cutting_board)에 먼저 썰어야 함"),
         };
 
+        /// <summary>트레이 하나에서 진행 중인 조립 상태 — 예약 슬롯과 재료 스택(아래→위).</summary>
+        private class AssemblyState
+        {
+            public int SlotIndex;
+            public readonly List<PickupableItem> Items = new List<PickupableItem>();
+            public readonly List<string> Keys = new List<string>();
+        }
+
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor; // F키 입력부가 공용 함수(TryPlaceIngredientFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
-        private Collider _aimCollider;
-        private BoxCollider _aimExtension; // 스택이 높아져도 조준이 성립하도록 조립 중에만 켜지는 위쪽 확장 콜라이더
 
-        // 조립 중인 재료 스택 (아래→위) — 아이템 실물과 재료 키 두 리스트는 항상 같은 길이를 유지한다
-        private readonly List<PickupableItem> _stackedItems = new List<PickupableItem>();
-        private readonly List<string> _stackedKeys = new List<string>();
-
-        // 완성 후 아직 조립대 위에 남아 있는 버거 — 치워지기 전까지 새 조립을 막는다
-        private PickupableItem _finishedBurger;
+        // 트레이별 진행 중 조립 — 완성되면 항목이 제거된다
+        private readonly Dictionary<ServingTray, AssemblyState> _assemblies = new Dictionary<ServingTray, AssemblyState>();
 
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
             _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
-            _aimCollider = GetComponent<BoxCollider>();
 
-            // 조준 확장 콜라이더: 기본 박스(높이 6cm)는 재료가 몇 층만 쌓여도 시선이 그 위를 지나
-            // F가 무시되는 원인이 된다. 기본 박스를 키우면 스택 앵커(콜라이더 윗면)와 완성 버거
-            // 줍기 조준이 깨지므로, 별도 콜라이더를 위에 얹고 조립이 진행 중일 때만 켠다.
-            BoxCollider baseBox = (BoxCollider)_aimCollider;
-            const float EXTENSION_HEIGHT = 1.0f;
-            _aimExtension = gameObject.AddComponent<BoxCollider>();
-            _aimExtension.center = baseBox.center
-                + Vector3.up * (baseBox.size.y * 0.5f + EXTENSION_HEIGHT * 0.5f);
-            _aimExtension.size = new Vector3(baseBox.size.x, EXTENSION_HEIGHT, baseBox.size.z);
-            _aimExtension.enabled = false;
+            // 조립은 트레이 위에서 이뤄진다 — 구역 자체 콜라이더가 트레이/배치 구역 조준을
+            // 가로채 "특정 트레이만 안 집히는" 문제를 만들었으므로 전부 끈다
+            foreach (Collider zoneCollider in GetComponents<Collider>())
+            {
+                zoneCollider.enabled = false;
+            }
         }
 
         private void Update()
         {
-            // 완성된 버거가 플레이어 손 등 다른 곳으로 옮겨졌으면 참조를 비워 다음 조립을 허용한다
-            if (_finishedBurger != null && _finishedBurger.transform.parent != transform)
-            {
-                _finishedBurger = null;
-                UpdateAimExtension();
-            }
-
-            // 빈손 F(완성된 버거 줍기)는 Player_ItemPickup의 에임 줍기가 담당하므로 여기서는 관여하지 않는다
+            // 빈손 F(완성된 버거/트레이 줍기)는 Player_ItemPickup의 에임 줍기가 담당한다
             if (_itemPickup == null || !_itemPickup.IsHoldingItem || !Input.GetKeyDown(_interactKey))
             {
                 return;
             }
 
-            // 플레이어가 조립대 근처에 있고, 화면 중앙 에임이 이 조립대를 조준하고 있을 때만 반응한다
-            Vector3 toPlayer = _itemPickup.transform.position - transform.position;
-            toPlayer.y = 0f;
-            if (toPlayer.sqrMagnitude > _interactRange * _interactRange || !IsAimedAt())
+            // 같은 프레임의 F가 이미 "조준한 아이템 줍기"로 소비됐다면 관여하지 않는다 (스테이션 공통 가드)
+            if (_itemPickup.CurrentPickupCandidate != null)
             {
                 return;
             }
 
-            // 로직 본문은 AI와 같은 공용 함수를 호출한다 — F는 조준으로 대상을 정한 뒤 위임만 한다
-            TryPlaceIngredientFrom(_playerActor);
+            ServingTray tray = FindAimedTray(out Vector3 aimPoint);
+            if (tray == null)
+            {
+                return;
+            }
+
+            // 거리 판정은 조준 지점 기준 — 트레이가 카운터 어디에 놓여 있든 동작한다
+            Vector3 toPlayer = _itemPickup.transform.position - aimPoint;
+            toPlayer.y = 0f;
+            if (toPlayer.sqrMagnitude > _interactRange * _interactRange)
+            {
+                return;
+            }
+
+            // 로직 본문은 AI와 같은 공용 함수를 호출한다 — F는 조준으로 대상 트레이를 정한 뒤 위임만 한다
+            TryPlaceIngredientFrom(_playerActor, tray);
         }
 
-        /// <summary>화면 중앙 레이가 이 조립대의 콜라이더에 먼저 닿는지 판정한다. (IngredientBin과 동일 방식)</summary>
-        private bool IsAimedAt()
+        /// <summary>화면 중앙 레이가 맞힌 서빙 트레이(또는 그 위 물체)를 반환한다. 없으면 null.</summary>
+        private ServingTray FindAimedTray(out Vector3 aimPoint)
         {
-            if (_camera == null || _aimCollider == null)
+            aimPoint = Vector3.zero;
+            if (_camera == null)
             {
-                return false;
+                return null;
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
-                && (hit.collider == _aimCollider || hit.collider == _aimExtension);
-        }
-
-        /// <summary>조준 확장 콜라이더는 조립이 진행 중(재료가 쌓였고 완성 버거가 없음)일 때만 켠다.</summary>
-        private void UpdateAimExtension()
-        {
-            if (_aimExtension != null)
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore))
             {
-                _aimExtension.enabled = _stackedItems.Count > 0 && _finishedBurger == null;
+                return null;
             }
+
+            aimPoint = hit.point;
+            return hit.collider.GetComponentInParent<ServingTray>();
         }
 
         /// <summary>
-        /// 행위자가 손에 든 버거 재료를 스택 맨 위에 쌓는다 — F키/AI 공용 진입점.
-        /// 번(위)을 올렸다면 그 즉시 조립을 완성 처리한다.
-        /// 실패 사유: hand_empty / occupied(완성 버거 미수거) / ingredient_not_cooked·ingredient_not_cut
-        /// (가공 안 된 원물 — Detail에 필요한 가공 단계 명시) / not_ingredient(버거 재료 아님).
+        /// AI 공용 진입점 — 진행 중인 조립 트레이가 있으면 거기에, 없으면 카운터에 놓인
+        /// 사용 가능한 트레이 중 가장 가까운 곳에 쌓는다.
+        /// 실패 사유: not_found(조립할 트레이 없음) 외 트레이 지정 버전과 동일.
         /// </summary>
         public ActionResult TryPlaceIngredientFrom(Actor actor)
         {
+            ServingTray tray = FindDefaultTray();
+            if (tray == null)
+            {
+                return ActionResult.Fail(ActionResult.REASON_NOT_FOUND,
+                    "조립할 트레이가 카운터에 없음 — 트레이를 먼저 놓아야 함");
+            }
+            return TryPlaceIngredientFrom(actor, tray);
+        }
+
+        /// <summary>
+        /// 행위자가 손에 든 버거 재료를 지정 트레이의 조립 스택 맨 위에 쌓는다 — F키/AI 공용 본문.
+        /// 첫 재료를 올릴 때 트레이의 빈 슬롯 하나를 조립 자리로 예약하고,
+        /// 번(위)을 올렸다면 그 즉시 조립을 완성해 그 슬롯에 적재한다.
+        /// 실패 사유: hand_empty / ingredient_not_cooked·ingredient_not_cut(가공 안 된 원물)
+        /// / not_ingredient(버거 재료 아님) / wrong_item(번 규칙 위반) / tray_full(빈 슬롯 없음).
+        /// </summary>
+        public ActionResult TryPlaceIngredientFrom(Actor actor, ServingTray tray)
+        {
+            if (tray == null)
+            {
+                return ActionResult.Fail(ActionResult.REASON_NOT_FOUND, "조립 대상 트레이가 없음");
+            }
+
             if (!actor.IsHoldingItem)
             {
                 return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
-            }
-
-            if (_finishedBurger != null)
-            {
-                return ActionResult.Fail(ActionResult.REASON_OCCUPIED,
-                    "완성된 버거(" + _finishedBurger.name + ")를 먼저 치워야 다음 조립 가능");
             }
 
             PickupableItem held = actor.HeldItem;
@@ -193,47 +208,119 @@ namespace Scripts
                     held.name + "은(는) 버거 재료가 아님 — 허용: 번위/번아래/구운패티/구운베이컨/썰린치즈/썰린토마토/양상추/썰린양파/피클");
             }
 
+            _assemblies.TryGetValue(tray, out AssemblyState state);
+
+            // 같은 류의 번 겹침 방지: 번(아래)는 한 조립에 하나만
+            if (key == BOTTOM_BUN_KEY && state != null && state.Keys.Contains(BOTTOM_BUN_KEY))
+            {
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                    "번(아래)는 이미 올라가 있음 — 같은 번을 겹쳐 쌓을 수 없음");
+            }
+
             // 번(위)은 마무리 전용 — 번(아래) + 속재료가 1개 이상 쌓인 뒤에만 올릴 수 있다
-            if (key == TOP_BUN_KEY && (_stackedKeys.Count < 2 || _stackedKeys[0] != BOTTOM_BUN_KEY))
+            // (올리는 즉시 완성으로 합쳐지므로 번(위)끼리의 겹침도 원천 차단된다)
+            if (key == TOP_BUN_KEY && (state == null || state.Keys.Count < 2 || state.Keys[0] != BOTTOM_BUN_KEY))
             {
                 return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
                     "번(위)은 번(아래)와 속재료를 쌓은 뒤 마지막에만 올릴 수 있음");
             }
 
+            // 첫 재료면 트레이의 빈 슬롯 하나를 조립 자리로 예약한다
+            if (state == null)
+            {
+                if (!tray.TryReserveAssemblySlot(out int slotIndex))
+                {
+                    return ActionResult.Fail(ActionResult.REASON_TRAY_FULL, "트레이에 조립할 빈 슬롯이 없음");
+                }
+                state = new AssemblyState { SlotIndex = slotIndex };
+                _assemblies.Add(tray, state);
+            }
+
             PickupableItem item = actor.TakeHeldItem();
-            item.transform.SetParent(transform);
-            item.transform.rotation = Quaternion.identity;
-            AlignToStackTop(item);
-            // 콜라이더는 줍기 시점에 꺼진 상태를 유지한다 — 에임 레이가 조립대 콜라이더에 계속 닿아
+            Transform anchor = tray.GetSlotAnchor(state.SlotIndex);
+            item.transform.SetParent(anchor, true); // 트레이를 옮겨도 조립 중 재료가 함께 따라간다
+            item.transform.rotation = anchor.rotation;
+            AlignToStackTop(item, state, anchor.position);
+            // 콜라이더는 줍기 시점에 꺼진 상태를 유지한다 — 에임 레이가 트레이에 계속 닿아
             // 다음 재료를 이어서 쌓을 수 있다. (완성 시점에 일괄 재활성화)
 
-            _stackedItems.Add(item);
-            _stackedKeys.Add(key);
+            state.Items.Add(item);
+            state.Keys.Add(key);
 
             if (key == TOP_BUN_KEY)
             {
-                string burgerName = FinishAssembly();
-                UpdateAimExtension(); // 완성 버거가 남아 있는 동안 확장을 꺼서 버거 줍기 조준과 겹치지 않게 한다
-                return ActionResult.Ok("조립 완성: " + burgerName, transform);
+                string burgerName = FinishAssembly(tray, state);
+                return ActionResult.Ok("조립 완성: " + burgerName, tray.transform);
             }
 
-            UpdateAimExtension(); // 스택이 생겼으니 위쪽 조준 확장을 켠다
-            return ActionResult.Ok("쌓음(" + _stackedKeys.Count + "층): " + string.Join("→", _stackedKeys), transform);
+            return ActionResult.Ok("쌓음(" + state.Keys.Count + "층): " + string.Join("→", state.Keys), tray.transform);
+        }
+
+        /// <summary>
+        /// AI가 쓸 기본 조립 트레이를 고른다 — 진행 중 조립이 있으면 그 트레이,
+        /// 없으면 카운터에 놓여 있고(콜라이더 활성) 누가 들고 있지 않은, 슬롯 여유가 있는 최근접 트레이.
+        /// </summary>
+        private ServingTray FindDefaultTray()
+        {
+            foreach (KeyValuePair<ServingTray, AssemblyState> entry in _assemblies)
+            {
+                if (entry.Key != null)
+                {
+                    return entry.Key;
+                }
+            }
+
+            ServingTray best = null;
+            float bestSqrDistance = float.MaxValue;
+            foreach (ServingTray tray in FindObjectsByType<ServingTray>(FindObjectsSortMode.None))
+            {
+                if (tray.GetComponentInParent<Actor>() != null)
+                {
+                    continue; // 누군가 손에 든 트레이
+                }
+                if (!HasEnabledCollider(tray))
+                {
+                    continue; // 트레이 모음(스택)에 보관 중 — 콜라이더가 꺼져 있다
+                }
+                if (!tray.CanReserveAssemblySlot)
+                {
+                    continue; // 빈 슬롯 없음
+                }
+
+                float sqrDistance = (tray.transform.position - transform.position).sqrMagnitude;
+                if (sqrDistance < bestSqrDistance)
+                {
+                    bestSqrDistance = sqrDistance;
+                    best = tray;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>트레이에 켜진 콜라이더가 하나라도 있는지 — 스택 보관 중(전부 꺼짐)과의 구분.</summary>
+        private static bool HasEnabledCollider(ServingTray tray)
+        {
+            foreach (Collider trayCollider in tray.GetComponentsInChildren<Collider>())
+            {
+                if (trayCollider.enabled)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
         /// 프리팹 피벗이 메시 중심/모서리에 있어도 재료가 스택 꼭대기에 딱 붙도록,
         /// 렌더러 바운드 기준으로 수평 중심과 바닥 높이를 정렬한다. (IngredientBin의 재고 쌓기와 동일 방식)
         /// </summary>
-        private void AlignToStackTop(PickupableItem item)
+        private void AlignToStackTop(PickupableItem item, AssemblyState state, Vector3 anchor)
         {
-            Vector3 anchor = GetAnchorPosition();
-
-            // 새 재료의 바닥이 현재 스택 꼭대기(비었으면 조립대 표면)에 오도록 기준 높이를 잡는다
+            // 새 재료의 바닥이 현재 스택 꼭대기(비었으면 슬롯 앵커 높이)에 오도록 기준 높이를 잡는다
             float baseY = anchor.y;
-            if (_stackedItems.Count > 0)
+            if (state.Items.Count > 0)
             {
-                Renderer topRenderer = _stackedItems[_stackedItems.Count - 1].GetComponentInChildren<Renderer>();
+                Renderer topRenderer = state.Items[state.Items.Count - 1].GetComponentInChildren<Renderer>();
                 if (topRenderer != null)
                 {
                     baseY = topRenderer.bounds.max.y;
@@ -252,20 +339,20 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 조립 완성: 쌓인 순서로 버거 이름을 판정하고, 스택 전체를 하나의 묶음 오브젝트로 합친다.
-        /// 각 층의 PickupableItem 컴포넌트는 제거해 버거가 "한 덩어리"로만 조준/줍기되게 한다.
-        /// 판정된 버거 이름을 반환한다.
+        /// 조립 완성: 쌓인 구성으로 버거 이름을 판정하고, 스택 전체를 하나의 묶음 오브젝트로 합쳐
+        /// 트레이의 예약 슬롯에 적재한다. 각 층의 PickupableItem 컴포넌트는 제거해
+        /// 버거가 "한 덩어리"로만 조준/줍기되게 한다. 판정된 버거 이름을 반환한다.
         /// </summary>
-        private string FinishAssembly()
+        private string FinishAssembly(ServingTray tray, AssemblyState state)
         {
-            string burgerName = MatchRecipeName();
-            int layerCount = _stackedKeys.Count;
+            string burgerName = MatchRecipeName(state.Keys);
+            int layerCount = state.Keys.Count;
 
             GameObject burger = new GameObject(BURGER_NAME_PREFIX + burgerName);
-            burger.transform.position = GetAnchorPosition();
-            burger.transform.SetParent(transform, true);
+            Transform anchor = tray.GetSlotAnchor(state.SlotIndex);
+            burger.transform.SetPositionAndRotation(anchor.position, anchor.rotation);
 
-            foreach (PickupableItem layer in _stackedItems)
+            foreach (PickupableItem layer in state.Items)
             {
                 layer.transform.SetParent(burger.transform, true);
 
@@ -279,16 +366,13 @@ namespace Scripts
                 }
             }
 
-            _stackedItems.Clear();
-            _stackedKeys.Clear();
+            _assemblies.Remove(tray);
 
             PickupableItem pickupable = burger.AddComponent<PickupableItem>();
-            pickupable.IsStackable = false;         // 완성품은 같은 종류끼리 쌓기 대상이 아니다
-            pickupable.OriginReturnEnabled = false; // 조립대 자리로 '되돌려놓기'는 새 조립과 겹치므로 차단
+            pickupable.OriginReturnEnabled = false; // 조립 자리로 '되돌려놓기'는 새 조립과 겹치므로 차단
+            tray.CompleteAssembly(pickupable);      // 예약 슬롯에 적재 (IsStackable/빈손 줍기 규약 설정 포함)
 
-            _finishedBurger = pickupable;
-
-            Debug.Log($"[BurgerAssembler] 버거 완성: {burger.name} ({layerCount}층)");
+            Debug.Log($"[BurgerAssembler] 버거 완성: {burger.name} ({layerCount}층) — {tray.name} 슬롯 적재");
             return burgerName;
         }
 
@@ -296,19 +380,19 @@ namespace Scripts
         /// 쌓인 재료 구성을 레시피 6종과 대조해 버거 이름을 반환한다.
         /// 맨 아래 번(아래), 맨 위 번(위) 규격을 지키지 못했거나 어떤 레시피와도 구성이 다르면 "이상한버거".
         /// </summary>
-        private string MatchRecipeName()
+        private static string MatchRecipeName(List<string> stackedKeys)
         {
             // 스택 규격 검사: 최소 3층(번아래 + 속재료 1개 이상 + 번위)이어야 정식 버거 후보다
-            if (_stackedKeys.Count < 3 ||
-                _stackedKeys[0] != BOTTOM_BUN_KEY ||
-                _stackedKeys[_stackedKeys.Count - 1] != TOP_BUN_KEY)
+            if (stackedKeys.Count < 3 ||
+                stackedKeys[0] != BOTTOM_BUN_KEY ||
+                stackedKeys[stackedKeys.Count - 1] != TOP_BUN_KEY)
             {
                 return UNKNOWN_BURGER_NAME;
             }
 
             foreach ((string burgerName, string[] fillings) in RECIPES)
             {
-                if (MatchesFillings(fillings))
+                if (MatchesFillings(stackedKeys, fillings))
                 {
                     return burgerName;
                 }
@@ -321,19 +405,19 @@ namespace Scripts
         /// 번 사이의 속재료 구성(종류·개수)이 지정한 레시피와 일치하는지 판정한다.
         /// 쌓은 순서는 보지 않는다 — 같은 재료 조합이면 어떤 순서로 쌓아도 같은 버거다.
         /// </summary>
-        private bool MatchesFillings(string[] fillings)
+        private static bool MatchesFillings(List<string> stackedKeys, string[] fillings)
         {
             // 번아래(1층) + 속재료 + 번위(꼭대기) 이므로 전체 층수는 속재료 수 + 2여야 한다
-            if (_stackedKeys.Count != fillings.Length + 2)
+            if (stackedKeys.Count != fillings.Length + 2)
             {
                 return false;
             }
 
             // 속재료(번 제외 중간 층)의 종류별 개수를 집계한다
             var stackedCounts = new Dictionary<string, int>();
-            for (int i = 1; i < _stackedKeys.Count - 1; i++)
+            for (int i = 1; i < stackedKeys.Count - 1; i++)
             {
-                string key = _stackedKeys[i];
+                string key = stackedKeys[i];
                 stackedCounts[key] = stackedCounts.TryGetValue(key, out int count) ? count + 1 : 1;
             }
 
@@ -351,7 +435,7 @@ namespace Scripts
         }
 
         /// <summary>아이템 이름 접두사로 레시피 대조용 재료 키를 찾는다. 버거 재료가 아니면 null.</summary>
-        private string FindIngredientKey(string itemName)
+        private static string FindIngredientKey(string itemName)
         {
             foreach ((string namePrefix, string key) in INGREDIENT_TABLE)
             {
@@ -362,18 +446,6 @@ namespace Scripts
             }
 
             return null;
-        }
-
-        /// <summary>재료가 쌓이기 시작하는 지점. 앵커가 없으면 조립대 콜라이더 윗면 중앙.</summary>
-        private Vector3 GetAnchorPosition()
-        {
-            if (_itemAnchor != null)
-            {
-                return _itemAnchor.position;
-            }
-
-            Bounds bounds = _aimCollider.bounds;
-            return new Vector3(bounds.center.x, bounds.max.y, bounds.center.z);
         }
     }
 }

@@ -69,6 +69,10 @@ namespace Scripts
         // 트레이에 적재된 음식들 — 슬롯 앵커 인덱스와 1:1 대응 (빈 슬롯은 null)
         private PickupableItem[] _loadedItems;
 
+        // 조립 예약 슬롯 — BurgerAssembler가 이 트레이 위에서 조립 중이면 해당 슬롯 인덱스, 아니면 -1.
+        // 예약된 슬롯은 완성 음식 적재(FindFreeSlotIndex) 대상에서 제외된다.
+        private int _assemblyReservedSlot = -1;
+
         private void Awake()
         {
             _trayPickupable = GetComponent<PickupableItem>();
@@ -418,17 +422,66 @@ namespace Scripts
             return false;
         }
 
-        /// <summary>비어 있는 슬롯 앵커 인덱스를 찾는다. 가득 찼으면 -1.</summary>
+        /// <summary>비어 있는 슬롯 앵커 인덱스를 찾는다 (조립 예약 슬롯 제외). 가득 찼으면 -1.</summary>
         private int FindFreeSlotIndex()
         {
             for (int i = 0; i < _loadedItems.Length; i++)
             {
-                if (_loadedItems[i] == null)
+                if (_loadedItems[i] == null && i != _assemblyReservedSlot)
                 {
                     return i;
                 }
             }
             return -1;
+        }
+
+        // ─────────────────────── 버거 조립 지원 (BurgerAssembler 전용) ───────────────────────
+
+        /// <summary>조립을 시작할 빈 슬롯이 있는지 (이미 이 트레이에서 조립 중이면 false).</summary>
+        public bool CanReserveAssemblySlot
+        {
+            get { return _assemblyReservedSlot < 0 && FindFreeSlotIndex() >= 0; }
+        }
+
+        /// <summary>조립용으로 빈 슬롯 하나를 예약한다. 트레이당 동시 조립은 1건이다.</summary>
+        public bool TryReserveAssemblySlot(out int slotIndex)
+        {
+            slotIndex = -1;
+            if (_assemblyReservedSlot >= 0)
+            {
+                return false;
+            }
+
+            slotIndex = FindFreeSlotIndex();
+            if (slotIndex < 0)
+            {
+                return false;
+            }
+
+            _assemblyReservedSlot = slotIndex;
+            return true;
+        }
+
+        /// <summary>지정 슬롯의 앵커 트랜스폼 — 조립 중 재료가 이 아래에 붙어 트레이와 함께 움직인다.</summary>
+        public Transform GetSlotAnchor(int slotIndex)
+        {
+            return _slotAnchors[slotIndex];
+        }
+
+        /// <summary>완성된 조립품을 예약 슬롯에 적재하고 예약을 해제한다.</summary>
+        public void CompleteAssembly(PickupableItem finished)
+        {
+            int slotIndex = _assemblyReservedSlot;
+            _assemblyReservedSlot = -1;
+            if (slotIndex < 0 || finished == null)
+            {
+                return;
+            }
+
+            finished.transform.SetParent(_slotAnchors[slotIndex], true);
+            finished.IsStackable = false;
+            finished.AimPickupRequiresEmptyHand = true; // 트레이 위 음식 규약: 빈손 F로만 집기
+            _loadedItems[slotIndex] = finished;
         }
 
         /// <summary>

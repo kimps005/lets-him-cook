@@ -365,6 +365,7 @@ namespace Scripts
         /// </summary>
         private void HandleMouseLook()
         {
+            _mouseYawSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             float mouseX = Input.GetAxis("Mouse X") * _mouseYawSensitivity;
             transform.Rotate(Vector3.up, mouseX, Space.World);
         }

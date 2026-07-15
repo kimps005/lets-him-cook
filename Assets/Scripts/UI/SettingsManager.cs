@@ -46,9 +46,13 @@ namespace UI
 
         private string currentRebindAction = null;
         private bool isRebinding = false;
+        private Button cachedCloseButton = null;
 
         private void Start()
         {
+            cachedCloseButton = transform.Find("Popup/Button_Close")?.GetComponent<Button>();
+            if (cachedCloseButton == null) cachedCloseButton = transform.Find("Button_Close")?.GetComponent<Button>();
+
             if (tabButtonGraphics != null) tabButtonGraphics.onClick.AddListener(() => ShowTab(0));
             if (tabButtonAudio != null) tabButtonAudio.onClick.AddListener(() => ShowTab(1));
             if (tabButtonControls != null) tabButtonControls.onClick.AddListener(() => ShowTab(2));
@@ -82,21 +86,42 @@ namespace UI
 
         private void Update()
         {
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                if (isRebinding)
+                {
+                    isRebinding = false;
+                    UpdateButtonText(currentRebindAction, PlayerPrefs.GetString("Key_" + currentRebindAction, ""));
+                    currentRebindAction = null;
+                    return;
+                }
+
+                if (cachedCloseButton != null)
+                {
+                    cachedCloseButton.onClick.Invoke();
+                }
+                else
+                {
+                    gameObject.SetActive(false);
+                }
+                return;
+            }
+
             if (isRebinding && currentRebindAction != null)
             {
                 foreach (KeyCode kcode in Enum.GetValues(typeof(KeyCode)))
                 {
                     if (Input.GetKeyDown(kcode))
-                    {
+                     {
                         if (kcode == KeyCode.Mouse0 || kcode == KeyCode.Mouse1 || kcode == KeyCode.Mouse2)
-                            continue;
-
-                        ApplyRebind(currentRebindAction, kcode);
-                        break;
-                    }
-                }
-            }
-        }
+                             continue;
+ 
+                         ApplyRebind(currentRebindAction, kcode);
+                         break;
+                     }
+                 }
+             }
+         }
 
         private void StartRebind(string action)
         {
@@ -140,9 +165,9 @@ namespace UI
 
         public void ShowTab(int index)
         {
-            if (graphicsPanel != null) graphicsPanel.SetActive(index == 0);
-            if (audioPanel != null) audioPanel.SetActive(index == 1);
-            if (controlsPanel != null) controlsPanel.SetActive(index == 2);
+            if (graphicsPanel != null) graphicsPanel.SetActive(true);
+            if (audioPanel != null) audioPanel.SetActive(true);
+            if (controlsPanel != null) controlsPanel.SetActive(true);
 
             SetButtonActiveVisual(tabButtonGraphics, index == 0);
             SetButtonActiveVisual(tabButtonAudio, index == 1);
@@ -155,7 +180,12 @@ namespace UI
             var img = btn.GetComponent<Image>();
             if (img != null)
             {
-                img.color = active ? Color.white : new Color(0.6f, 0.6f, 0.6f, 0.8f);
+                img.color = active ? new Color(0.0f, 0.47f, 0.84f, 1f) : new Color(0.15f, 0.15f, 0.15f, 1f);
+            }
+            var txt = btn.GetComponentInChildren<TextMeshProUGUI>();
+            if (txt != null)
+            {
+                txt.color = active ? Color.white : new Color(0.8f, 0.8f, 0.8f, 1f);
             }
         }
 

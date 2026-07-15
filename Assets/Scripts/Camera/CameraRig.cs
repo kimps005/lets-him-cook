@@ -81,6 +81,7 @@ namespace Scripts.Camera
         /// </summary>
         private void HandleMousePitch()
         {
+            _mousePitchSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             float mouseY = Input.GetAxis("Mouse Y") * _mousePitchSensitivity;
             _pitch = Mathf.Clamp(_pitch - mouseY, _minPitch, _maxPitch);
         }

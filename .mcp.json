@@ -1,8 +1,4 @@
 {
-<<<<<<< Updated upstream
-  "mcpServers": {}
-}
-=======
   "mcpServers": {
     "UnityMCP": {
       "type": "http",
@@ -10,4 +6,3 @@
     }
   }
 }
->>>>>>> Stashed changes

@@ -41,6 +41,7 @@ namespace Scripts
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
         [SerializeField] private float _interactRange = 2f;
+        [SerializeField] private float _aimRayDistance = 8f;
 
         [Tooltip("가공에 걸리는 시간(초) — 홀드 모드에서는 F를 누르고 있어야 하는 시간, 자동 모드에서는 올린 뒤 완료까지의 시간")]
         [FormerlySerializedAs("_cutHoldSeconds")]
@@ -81,6 +82,7 @@ namespace Scripts
 
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor; // F키 입력부가 공용 함수(TryPlaceFrom)에 넘기는 플레이어 행위자
+        private UnityEngine.Camera _camera; // 조준 슬롯 선택용 (튀김기 바스켓 3개 등)
         private readonly List<ProcessingSlot> _slots = new List<ProcessingSlot>(); // 올린 순서 유지 (FIFO)
         private PickupableItem[] _resultOccupants; // 결과 지점별 점유물 — 집어가기 전까지 그 자리를 막는다
         private PickupableItem[] _anchorResultOccupants; // 슬롯 앵커 위에 남은 완성품 — 치우기 전까지 그 슬롯에 새 재료를 못 올린다
@@ -89,6 +91,7 @@ namespace Scripts
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
             _playerActor = PlayerActor.GetOrAttach(_itemPickup);
+            _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
             _resultOccupants = new PickupableItem[_resultAnchors != null ? _resultAnchors.Length : 0];
             _anchorResultOccupants = new PickupableItem[_slotAnchors != null && _slotAnchors.Length > 0 ? _slotAnchors.Length : 1];
 
@@ -129,7 +132,7 @@ namespace Scripts
             // 재입력 모드에서는 올릴 것이 없을 때(빈손 등) 가장 오래된 재료를 즉시 가공한다.
             if (Input.GetKeyDown(_interactKey))
             {
-                bool placed = _playerActor != null && TryPlaceFrom(_playerActor).Success;
+                bool placed = _playerActor != null && TryPlaceFrom(_playerActor, GetPlayerAimPoint()).Success;
                 if (!placed && _processOnPress && _slots.Count > 0 && !IsAimingAtPickupable())
                 {
                     FinishProcessing(_slots[0]);
@@ -180,10 +183,12 @@ namespace Scripts
 
         /// <summary>
         /// 행위자(플레이어/AI)가 손에 든 재료를 가공대 위에 올린다 — F키와 AI 명령의 공용 진입점.
+        /// 조준 지점(aimPoint)이 주어지면 그 지점에서 가장 가까운 빈 슬롯(튀김기 바스켓 등),
+        /// 없으면(AI 경로) 첫 빈 슬롯에 올린다.
         /// 실패 사유: hand_empty(빈손) / station_full(용량 초과) / wrong_item(가공 불가 재료) /
         /// occupied(완성품 미수거로 빈 앵커 없음).
         /// </summary>
-        public ActionResult TryPlaceFrom(Actor actor)
+        public ActionResult TryPlaceFrom(Actor actor, Vector3? aimPoint = null)
         {
             if (!actor.IsHoldingItem)
             {
@@ -207,7 +212,7 @@ namespace Scripts
             // 재료가 가공 중이거나 완성품이 아직 놓여 있는 앵커는 점유 상태 —
             // 빈 앵커가 하나도 없으면 완성품을 먼저 치워야 새 재료를 올릴 수 있다
             int freeAnchorIndex;
-            if (!TryFindFreeAnchorIndex(out freeAnchorIndex))
+            if (!TryFindFreeAnchorIndex(aimPoint, out freeAnchorIndex))
             {
                 return ActionResult.Fail(ActionResult.REASON_OCCUPIED, "완성품을 먼저 치워야 새 재료를 올릴 수 있음");
             }
@@ -249,11 +254,15 @@ namespace Scripts
 
         /// <summary>
         /// 가공 중인 재료도, 아직 안 치운 완성품도 없는 빈 슬롯 앵커 번호를 찾는다.
+        /// 조준 지점이 주어지면 빈 슬롯 중 수평으로 가장 가까운 곳, 없으면 첫 빈 슬롯.
         /// 모든 앵커가 점유 중이면 false — 완성품을 치우기 전까지 새 재료 배치가 막힌다.
         /// </summary>
-        private bool TryFindFreeAnchorIndex(out int freeIndex)
+        private bool TryFindFreeAnchorIndex(Vector3? aimPoint, out int freeIndex)
         {
             ReleaseTakenAnchorResults();
+            freeIndex = -1;
+            float bestSqrDistance = float.MaxValue;
+
             for (int index = 0; index < _anchorResultOccupants.Length; index++)
             {
                 // 완성품이 아직 그 자리에 남아 있으면 점유 상태 (파괴된 점유물은 유니티 null 판정으로 자동 해제)
@@ -271,14 +280,44 @@ namespace Scripts
                         break;
                     }
                 }
-                if (!occupied)
+                if (occupied)
                 {
-                    freeIndex = index;
+                    continue;
+                }
+
+                if (!aimPoint.HasValue)
+                {
+                    freeIndex = index; // 조준 정보가 없으면(AI 경로) 첫 빈 슬롯
                     return true;
                 }
+
+                // 조준 지점에서 수평으로 가장 가까운 빈 슬롯을 고른다 (튀김기 바스켓 3개 등)
+                Vector3 delta = GetSlotAnchorPosition(index) - aimPoint.Value;
+                delta.y = 0f;
+                float sqrDistance = delta.sqrMagnitude;
+                if (sqrDistance < bestSqrDistance)
+                {
+                    bestSqrDistance = sqrDistance;
+                    freeIndex = index;
+                }
             }
-            freeIndex = -1;
-            return false;
+            return freeIndex >= 0;
+        }
+
+        /// <summary>화면 중앙 레이가 맞힌 지점 — 조준 슬롯 선택용. 아무것도 안 맞으면 null.</summary>
+        private Vector3? GetPlayerAimPoint()
+        {
+            if (_camera == null)
+            {
+                return null;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return hit.point;
+            }
+            return null;
         }
 
         /// <summary>

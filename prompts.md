@@ -1840,3 +1840,116 @@
   - 재료 F: 조준한 트레이의 예약 슬롯 위에 스택 (거리 판정은 조준 지점 기준)
   - 완성 버거는 트레이 슬롯에 자동 적재되어 곧바로 서빙 가능
   - 번(아래) 중복 거부 메시지화, 컴파일 에러 0건, 플레이 검증 완료
+
+
+## 📌 67단계: 버거 위치 조정 + 묶음 재료 한 장 올리기 + 튀김기 조준 바스켓
+
+### 사용자의 지시 프롬프트 원문
+> 햄버거 진짜 조금만 더 왼쪽으로 놔도 될 것 같아. 그리고 양파가 썬 상태로 뭉탱이로도 번에 올라가는게 하나만 올릴 수 있게 해주고, 튀김기도 3개 중 내가 커서를 둔 튀김기 쪽에 감자가 들어가도록 해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **버거 위치**: 트레이 프리팹(Assets/Assets_Used/ServingTray.prefab)의 바깥쪽 슬롯 앵커 TraySlot_1/TraySlot_3 로컬 x를 ±0.38 → ±0.28로 이동 — 8개 트레이 인스턴스 전체에 일괄 반영(오버라이드 잔존 없음 확인). 번(0.357m 폭)이 트레이 테두리에 걸치지 않게 안쪽으로 약 8cm 이동.
+- **묶음 재료 한 장만**: PickupableItem에 DetachTopUnit 신설(맨 위 낱개를 파괴 없이 분리, 낱개 1개 이하이면 null). BurgerAssembler가 UnitCount>1 묶음이면 한 장만 분리해 층으로 올리고 나머지는 손에 유지 — 검증에서 양파 x3 → 1장 적재, 손에 x2 잔존.
+- **튀김기 조준 바스켓**: IngredientProcessor.TryPlaceFrom에 선택적 조준 지점 파라미터(Vector3? aimPoint = null) 추가 — 빈 슬롯 중 조준 지점에서 수평 최근접을 선택(그릴 5칸에도 동일 적용), AI 경로(무인자)는 기존 첫-빈-슬롯 유지. 플레이어 F 경로는 카메라 중앙 레이 히트 지점을 전달.
+- **검증(플레이 모드)**: 썰린 감자를 3번 바스켓(x=10.88) 조준 투입 → 정확히 그 자리 / 양파 한 장 분리 적재 / 완성 버거 x=10.16(트레이 중심 10.38에서 안쪽) + 스크린샷 확인.
+- **부수 사고**: 도중 플레이 모드가 꺼진 상태에서 진단 코드가 에디트 모드 씬을 오염(dirty) — 저장 없이 씬 재로드로 원복. 에디트 모드에서 런타임용 API(TryReceiveItem/GetOrAttach)를 호출하지 않도록 주의 필요.
+
+### 🕒 [2026-07-14 19:40] - 조립 편의성 3종 개선
+- **변경 목적**: 버거가 트레이 밖으로 삐져나오는 문제, 묶음 재료 통째 적재, 튀김 바스켓 선택 불가 해소
+- **수정/추가된 파일**:
+  - [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정 — 슬롯 앵커 ±0.28)
+  - [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정 — DetachTopUnit)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — 묶음 한 장 분리, 트레이 널 가드)
+  - [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — 조준 최근접 빈 슬롯 선택)
+- **세부 변경점**:
+  - 조준 슬롯 선택은 플레이어 전용, AI는 기존 동작 유지 (시그니처 하위호환)
+  - 컴파일 에러 0건, 플레이 모드 3종 시나리오 검증 완료
+
+
+## 📌 68단계: 인내심 원형 게이지·화남 연출·글자 가림·창고 배치·조립 층 줍기 버그
+
+### 사용자의 지시 프롬프트 원문
+> 손님 머리위 숫자 주변에 동그란 그래프를 둬서 게이지 차게 표현. (왼쪽 초록/오른쪽 빨강, 바늘 없이 게이지 바 자체가 참, 회색 바탕 안에 게이지·게이지 안에 숫자) / 손님이 화내고 나갈 때 화나보이지 않음 → 화난 게 느껴지게 / 글자가 다른 에셋 뒤에 있어도 보임 / 빵을 패티처럼 쌓기·양상추 양 증량 / 트레이에 깐 아랫번을 위치에 따라 못 줍고, 집었다가 다시 깔면 안 깔아지는 버그
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **원형 게이지(CustomerStatusUI 개편)**: 링(도넛) 스프라이트를 절차 생성(128px, HSV 초록→빨강을 각도에 베이크, 전 손님 공유 캐시)하고 Image Radial360(fillOrigin=Bottom, 시계방향)으로 6시→왼쪽→위→오른쪽 순서로 호가 차오르게 함. fillAmount = 1-PatienceNormalized. 어두운 배지 안에 트랙 링+채움 링+중앙 번호. 불만 상태 배지 붉은 틴트는 유지.
+  - **잠복 버그 발견·수정**: AddComponent&lt;Canvas&gt;가 Transform을 RectTransform으로 교체(기존 Transform 파괴)하는데 그 전에 _canvasRoot를 캐싱해 빌보드(LateUpdate)가 조용히 죽어 있었음 — 캐싱을 캔버스 추가 이후로 이동.
+- **화남 연출(Customer)**: IsAngryLeaving 공개 + BecomeAngry() — MaterialPropertyBlock으로 몸 전체 붉은 틴트(공유 아틀라스 머티리얼 비오염), 이동 속도 1.6배(씩씩대며 퇴장), 상태 UI가 머리 위 붉은 "!!" 표시.
+- **글자 가림(신규 셰이더+컴포넌트)**: 내장 GUI/Text Shader가 ZTest Always라 라벨이 벽/선반을 뚫고 보였음 — 동일 구성에 ZTest LEqual만 바꾼 Custom/WorldTextOccluded 셰이더 작성, WorldTextOcclusion(실행 순서 300)이 씬 전체 TextMesh의 머티리얼을 폰트 텍스처 유지한 채 사본 교체. 동적 폰트 아틀라스 재생성 시 Font.textureRebuilt로 텍스처 재연결.
+- **창고 배치(씬)**: Shelf_C 윗빵/밑빵 각 8개(평면 나열) → 15개(패티와 같은 3열×5단 스택, 단 간격 0.137m). Shelf_A 양상추 5개 → 20개(5열×4단 스택).
+- **조립 층 줍기 버그(BurgerAssembler/ServingTray)**: 조립 층 콜라이더가 꺼져 있어 빈손 F 조준 줍기가 불안정했고, 집어간 층이 조립 상태(Keys)에 남아 "번(아래) 중복" 규칙에 걸려 재배치가 거부됐음 — ①맨 위 층만 콜라이더 활성(아래 층은 스택 무결성 보호) ②SyncAssemblies가 매 프레임/배치 직전에 집어간 층을 상태에서 제거 ③층이 전부 빠지면 CancelAssembly로 슬롯 예약 해제.
+- **검증(플레이 모드)**: 게이지 66% 채움 스크린샷(초록→주황 호, 중앙 번호) / 라벨 셰이더 교체 확인(선반·재료통 라벨 모두) / 번 깔기→콜라이더 켜짐→도로 집기→다시 깔기 성공 / BecomeAngry→IsAngryLeaving / 창고 스택 스크린샷.
+
+### 🕒 [2026-07-14 20:50] - 게이지·연출·가림·창고·조립 버그 일괄 반영
+- **변경 목적**: 인내심 시인성 강화, 화남 피드백, 라벨 뚫림 제거, 창고 정돈/증량, 조립 되돌리기 흐름 복구
+- **수정/추가된 파일**:
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (개편 — 원형 게이지, 빌보드 버그 수정, 화남 표시)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — IsAngryLeaving/BecomeAngry)
+  - [WorldTextOccluded.shader](file:///C:/mainproject/Assets/_Project/Shaders/WorldTextOccluded.shader) (신규)
+  - [WorldTextOcclusion.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/WorldTextOcclusion.cs) (신규 — 씬 TextMesh 일괄 교체)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — SyncAssemblies/층 콜라이더 관리)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — CancelAssembly)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — WorldTextOcclusion 오브젝트, 빵/양상추 재배치)
+- **세부 변경점**:
+  - 게이지: 왼쪽 초록→오른쪽 빨강, 바늘 없이 호 채움, 회색 배지 안 게이지·게이지 안 번호
+  - 컴파일 에러 0건, 플레이 모드 검증 완료
+
+
+## 📌 69단계: 분노 마크 이미지·창고 각도 다양화·조립 시작 규칙·인내심 2분
+
+### 사용자의 지시 프롬프트 원문
+> 화내는거 '!!' 말고 사진 이미지 같은거로 / 빵·양상추도 패티처럼 각도가 조금씩 다르게 / 재료들은 번 위에만 올라갈 수 있게 / 화난 상태 10초 대기 제거 / 손님 화내는 시간(인내심) 2분으로
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **분노 마크(💢)**: 폰트 의존 없이 절차 생성 — 처음 시도(대각 원호 4개)는 획이 뭉쳐 십자로 보여 폐기, 정사각 링(체비쇼프 거리) + 대각 ±28도 각도 창 방식으로 코너 브래킷 4개 형태 확정(PNG 덤프로 반복 검증). CustomerStatusUI의 "!!" 텍스트를 Image로 교체.
+- **조립 시작 규칙(BurgerAssembler)**: 첫 층은 번(아래)만 허용 — 양상추 등 속재료가 트레이에 바로 깔리는 것 차단. 기존 번 중복 규칙은 "조립 시작 후 번(아래) 금지"로 단순화.
+- **인내심 개편(Customer)**: 불만 10초 추가 대기 단계(_isGrumbling/_grumbleSeconds) 제거 — 소진 즉시 화내며 퇴장. 인내심 90초→120초(2분). IsGrumbling은 오답 서빙 리액션 전용으로 축소. (Customer는 런타임 AddComponent라 스크립트 기본값 변경만으로 반영)
+- **창고 각도**: 패티가 층마다 yaw 15도씩 도는 나선 계단 패턴임을 확인 — 빵(15+15개)·양상추(20개)에 동일 패턴(층×15도 ±5도 랜덤) 적용.
+- **진행 제약**: 사용자가 에디터에서 플레이 테스트 중이어서 세션 파손 방지를 위해 씬 저장·재컴파일을 보류 — ①플레이 종료 시 자동으로 회전 적용+씬 저장하는 playModeStateChanged 콜백 등록 ②현재 세션에는 회전·새 분노 마크를 핫스왑(정적 캐시 주입)으로 즉시 반영 ③분노 마크 최종 수식의 .cs 반영은 플레이 종료 후 수행 예정.
+
+### 🕒 [2026-07-14 21:40] - 분노 마크·조립 규칙·인내심 조정 (일부 씬 반영은 플레이 종료 대기)
+- **변경 목적**: 화남 피드백 시각화 개선, 조립 규칙 명확화, 대기 시간 밸런스 조정, 창고 자연스러운 진열
+- **수정/추가된 파일**:
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정 — 분노 마크 Image·절차 생성)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 불만 단계 제거, 인내심 120초)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — 번(아래) 시작 강제)
+  - Maps.unity (예정 — 빵/양상추 회전은 플레이 종료 콜백이 자동 저장)
+- **세부 변경점**:
+  - 분노 마크 수식은 PNG 덤프 3회 반복으로 형태 확정, 최종 수식 .cs 반영은 후속
+  - 컴파일 에러 0건 (규칙/인내심 변경분은 반영 완료)
+
+
+### 🕒 [2026-07-14 22:10] - 69단계 후속: 창고 변형 영구 반영 + 분노 마크 수식 확정
+- **변경 목적**: 플레이 종료 콜백이 도메인 리로드로 유실되어 빵/양상추 변형이 씬에 저장되지 않았던 것을 에디트 모드에서 직접 적용, 보류했던 분노 마크 수식 반영
+- **수정/추가된 파일**:
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정 — 분노 마크를 정사각 링 코너 브래킷 수식으로 교체)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 빵 30개: 층당 yaw 20도 나선+수평 지터 ±0.035, 양상추 20개: 랜덤 회전+지터 ±0.045)
+- **세부 변경점**:
+  - 스크린샷 검증: 빵 더미가 패티와 같은 나선 계단으로, 양상추는 자연스러운 잎 더미로 보임
+  - 교훈: playModeStateChanged 콜백은 다음 플레이 진입의 도메인 리로드에 유실됨 — 씬 편집은 에디트 모드를 기다려 직접 수행할 것
+
+
+### 🕒 [2026-07-14 22:35] - 69단계 후속 2: 빵 층간 밀착 (공중 부양 수정)
+- **변경 목적**: 빵 층 간격을 바운드 높이(0.137) 그대로 잡아 윗면 돔 때문에 가장자리가 떠 보이던 문제 수정
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 빵 30개 층간 0.095로 재적층, 돔이 위 층에 파묻혀 패티처럼 밀착)
+- **세부 변경점**: 열별 y 정렬 후 재적층, 회전/수평 지터는 유지, 스크린샷으로 패티 더미와 동질감 확인
+
+
+### 🕒 [2026-07-14 22:50] - 69단계 후속 3: 빵 나선을 패티와 동일 규칙으로
+- **변경 목적**: 랜덤 지터·양방향 회전 때문에 빵 더미가 패티와 달라 보이던 것을 패티와 동일한 "한 방향 층당 정확히 15도" 나선으로 통일
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 빵 30개: 열 정위치·지터 제거·층당 +15도, 층간 0.095 유지)
+- **세부 변경점**: 스크린샷으로 패티 더미와 동일한 나선 계단 확인, 씬 저장 완료
+
+
+## 📌 70단계: 재료 보관함 용량 — 썰어 나온 양 x5
+
+### 사용자의 지시 프롬프트 원문
+> 내가 전에 재료 보관함에 재료를 썰어서 나온 재료x5만큼 넣을 수 있게 하라하지 않았나? 지금 치즈 2개밖에 안 들어가는데
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- 도마 산출량(치즈 5장/토마토 3장/양파 3장) x5 규칙으로 해당 재료통의 _maxCount만 상향: 치즈 10→25, 토마토 10→15, 양파 10→15. 써는 재료가 아닌 통(피클/양상추/번/구운 패티/구운 베이컨)은 10 유지. 재료 신청 UI 상한은 MaxCount를 읽으므로 자동 반영.
+
+### 🕒 [2026-07-14 23:05] - 썰린 재료 보관함 용량 상향
+- **변경 목적**: 썰린 치즈 한 묶음(5장)조차 다 안 들어가던 보관함 용량 문제 해소
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Bin_SlicedCheese/Tomato/Onion의 _maxCount)
+- **세부 변경점**: 씬 저장 완료, 코드 변경 없음(직렬화 값만 조정)

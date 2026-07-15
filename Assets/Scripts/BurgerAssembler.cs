@@ -91,6 +91,9 @@ namespace Scripts
         // 트레이별 진행 중 조립 — 완성되면 항목이 제거된다
         private readonly Dictionary<ServingTray, AssemblyState> _assemblies = new Dictionary<ServingTray, AssemblyState>();
 
+        // SyncAssemblies에서 비워진 조립을 사전 순회 중 제거하기 위한 재사용 버퍼
+        private readonly List<ServingTray> _emptiedAssemblies = new List<ServingTray>();
+
         private void Start()
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
@@ -107,7 +110,10 @@ namespace Scripts
 
         private void Update()
         {
-            // 빈손 F(완성된 버거/트레이 줍기)는 Player_ItemPickup의 에임 줍기가 담당한다
+            // 빈손 F로 도로 집어간 층을 조립 상태에서 걷어낸다 (다시 깔기가 막히지 않도록)
+            SyncAssemblies();
+
+            // 빈손 F(완성된 버거/트레이/맨 위 층 줍기)는 Player_ItemPickup의 에임 줍기가 담당한다
             if (_itemPickup == null || !_itemPickup.IsHoldingItem || !Input.GetKeyDown(_interactKey))
             {
                 return;
@@ -186,6 +192,8 @@ namespace Scripts
                 return ActionResult.Fail(ActionResult.REASON_NOT_FOUND, "조립 대상 트레이가 없음");
             }
 
+            SyncAssemblies(); // AI 경로도 최신 상태에서 판정하도록 집어간 층을 먼저 걷어낸다
+
             if (!actor.IsHoldingItem)
             {
                 return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
@@ -210,8 +218,15 @@ namespace Scripts
 
             _assemblies.TryGetValue(tray, out AssemblyState state);
 
-            // 같은 류의 번 겹침 방지: 번(아래)는 한 조립에 하나만
-            if (key == BOTTOM_BUN_KEY && state != null && state.Keys.Contains(BOTTOM_BUN_KEY))
+            // 조립은 반드시 번(아래)로 시작한다 — 속재료가 트레이 바닥에 바로 깔리는 것을 막는다
+            if (state == null && key != BOTTOM_BUN_KEY)
+            {
+                return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
+                    "재료는 번(아래) 위에만 올릴 수 있음 — 번(아래)부터 깔아야 함");
+            }
+
+            // 같은 류의 번 겹침 방지: 번(아래)는 조립 시작 한 번만
+            if (key == BOTTOM_BUN_KEY && state != null)
             {
                 return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
                     "번(아래)는 이미 올라가 있음 — 같은 번을 겹쳐 쌓을 수 없음");
@@ -236,16 +251,31 @@ namespace Scripts
                 _assemblies.Add(tray, state);
             }
 
-            PickupableItem item = actor.TakeHeldItem();
+            // 묶음(썰린 양파 여러 장 등)은 맨 위 한 장만 분리해 올린다 — 나머지는 손에 그대로 남는다
+            PickupableItem item;
+            GameObject detachedUnit = held.UnitCount > 1 ? held.DetachTopUnit() : null;
+            if (detachedUnit != null)
+            {
+                detachedUnit.name = held.name; // 이름 규약 유지 (층 판별/재료통 규약과 동일 근거)
+                item = detachedUnit.AddComponent<PickupableItem>();
+            }
+            else
+            {
+                item = actor.TakeHeldItem();
+            }
+
             Transform anchor = tray.GetSlotAnchor(state.SlotIndex);
             item.transform.SetParent(anchor, true); // 트레이를 옮겨도 조립 중 재료가 함께 따라간다
             item.transform.rotation = anchor.rotation;
             AlignToStackTop(item, state, anchor.position);
-            // 콜라이더는 줍기 시점에 꺼진 상태를 유지한다 — 에임 레이가 트레이에 계속 닿아
-            // 다음 재료를 이어서 쌓을 수 있다. (완성 시점에 일괄 재활성화)
+            item.AimPickupRequiresEmptyHand = true; // 재료를 든 채 층을 조준-F 하면 줍기가 아니라 "이어 쌓기"
 
             state.Items.Add(item);
             state.Keys.Add(key);
+
+            // 맨 위 층만 콜라이더를 켠다 — 빈손 F로 맨 위 층을 도로 집을 수 있고,
+            // 아래 층/중간 층은 조준되지 않아 스택 무결성이 유지된다
+            UpdateLayerColliders(state);
 
             if (key == TOP_BUN_KEY)
             {
@@ -295,6 +325,67 @@ namespace Scripts
                 }
             }
             return best;
+        }
+
+        /// <summary>
+        /// 집어가거나 파괴된 조립 층을 상태에서 걷어낸다 — 맨 위 층을 빈손 F로 도로 집는 흐름 지원.
+        /// 층이 전부 사라진 조립은 상태를 지우고 트레이의 슬롯 예약도 해제해,
+        /// 같은 재료를 다시 깔거나 다른 음식 적재가 막히지 않게 한다.
+        /// </summary>
+        private void SyncAssemblies()
+        {
+            _emptiedAssemblies.Clear();
+            foreach (KeyValuePair<ServingTray, AssemblyState> entry in _assemblies)
+            {
+                ServingTray tray = entry.Key;
+                AssemblyState state = entry.Value;
+                if (tray == null)
+                {
+                    _emptiedAssemblies.Add(tray);
+                    continue;
+                }
+
+                Transform anchor = tray.GetSlotAnchor(state.SlotIndex);
+                bool changed = false;
+                for (int i = state.Items.Count - 1; i >= 0; i--)
+                {
+                    // 앵커를 벗어났으면(손/인벤토리로 이동) 집어간 것이다 — 파괴된 층도 함께 정리
+                    if (state.Items[i] == null || state.Items[i].transform.parent != anchor)
+                    {
+                        state.Items.RemoveAt(i);
+                        state.Keys.RemoveAt(i);
+                        changed = true;
+                    }
+                }
+
+                if (state.Items.Count == 0)
+                {
+                    tray.CancelAssembly();
+                    _emptiedAssemblies.Add(tray);
+                }
+                else if (changed)
+                {
+                    UpdateLayerColliders(state); // 새 맨 위 층이 다시 조준 대상이 되도록
+                }
+            }
+
+            foreach (ServingTray emptied in _emptiedAssemblies)
+            {
+                _assemblies.Remove(emptied);
+            }
+        }
+
+        /// <summary>맨 위 층만 콜라이더를 켜고 아래 층은 꺼서, 빈손 F 줍기가 항상 맨 위 층을 잡게 한다.</summary>
+        private static void UpdateLayerColliders(AssemblyState state)
+        {
+            for (int i = 0; i < state.Items.Count; i++)
+            {
+                bool isTop = i == state.Items.Count - 1;
+                foreach (Collider layerCollider in state.Items[i].GetComponentsInChildren<Collider>())
+                {
+                    layerCollider.enabled = isTop;
+                }
+            }
         }
 
         /// <summary>트레이에 켜진 콜라이더가 하나라도 있는지 — 스택 보관 중(전부 꺼짐)과의 구분.</summary>

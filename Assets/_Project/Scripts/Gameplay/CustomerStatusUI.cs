@@ -4,36 +4,35 @@ using UnityEngine.UI;
 namespace Gameplay
 {
     /// <summary>
-    /// 손님 머리 위 상태 표시 담당 — 주문번호 배지와 인내심 게이지.
+    /// 손님 머리 위 상태 표시 담당 — 어두운 배지 안에 원형 인내심 게이지, 게이지 안에 주문번호.
+    /// 게이지는 왼쪽(초록)에서 시작해 위를 지나 오른쪽(빨강)으로 호 자체가 차오르는 방식이며
+    /// (바늘 없음), 인내심이 소모될수록 채워진다. 화나서 퇴장 중에는 붉은 화남 표시(!!)를 띄운다.
     /// 월드 스페이스 캔버스를 코드로 조립하며, 매 프레임 Customer 상태를 폴링해 갱신한다.
     /// </summary>
     [RequireComponent(typeof(Customer))]
     public class CustomerStatusUI : MonoBehaviour
     {
-        /// <summary>게이지 채움 바의 최대 폭(px).</summary>
-        private const float FILL_MAX_WIDTH = 86f;
-
         [Header("배치")]
         [Tooltip("캔버스 기준 높이 (머리 위)")]
         [SerializeField] private float _headHeight = 2.7f;
 
-        [Header("인내심 게이지 색상")]
-        [SerializeField] private Color _patienceFullColor = new Color(0.3f, 0.85f, 0.3f);
-        [SerializeField] private Color _patienceEmptyColor = new Color(0.9f, 0.25f, 0.2f);
-
-        [Header("주문번호 배지 색상 (불만 상태 표시)")]
+        [Header("배지 색상 (불만 상태 표시)")]
         [SerializeField] private Color _badgeNormalColor = new Color(0.12f, 0.12f, 0.14f, 0.85f);
         [SerializeField] private Color _badgeGrumbleColor = new Color(0.85f, 0.22f, 0.20f, 0.9f);
+
+        // 게이지 링/화남 마크 스프라이트 캐시 — 모든 손님이 공유한다 (각 1회 생성)
+        private static Sprite _gradientRingSprite;
+        private static Sprite _trackRingSprite;
+        private static Sprite _angerMarkSprite;
 
         private Customer _customer;
         private UnityEngine.Camera _mainCamera;
         private Transform _canvasRoot;
-        private GameObject _patienceRoot;
-        private RectTransform _patienceFill;
-        private Image _patienceFillImage;
         private GameObject _numberBadgeRoot;
         private Image _numberBadgeBackground;
+        private Image _gaugeFill;
         private Text _numberText;
+        private GameObject _angryMarkRoot;
         private bool _numberAssigned;
 
         private void Awake()
@@ -50,6 +49,13 @@ namespace Gameplay
 
         private void Update()
         {
+            // 화나서 퇴장 중에는 배지 대신 화남 표시(!!)만 보여준다
+            bool showAngry = _customer.IsAngryLeaving;
+            if (_angryMarkRoot.activeSelf != showAngry)
+            {
+                _angryMarkRoot.SetActive(showAngry);
+            }
+
             // 배지/게이지는 음식 대기 중에만 표시한다
             bool showStatus = _customer.State == CustomerState.WaitingForFood && _customer.CurrentOrder != null;
             SetVisible(showStatus);
@@ -65,15 +71,11 @@ namespace Gameplay
                 _numberAssigned = true;
             }
 
-            // 불만 상태(기본 대기 초과 후 추가 10초)면 배지를 붉게 물들여 표정 변화를 표현한다 (기획서 §5-④)
+            // 불만 상태(기본 대기 초과/오답 서빙 직후)면 배지를 붉게 물들인다 (기획서 §5-④)
             _numberBadgeBackground.color = _customer.IsGrumbling ? _badgeGrumbleColor : _badgeNormalColor;
 
-            // 인내심 비율에 따라 바 길이와 색(초록→빨강)을 갱신한다
-            float ratio = _customer.PatienceNormalized;
-            Vector2 fillSize = _patienceFill.sizeDelta;
-            fillSize.x = FILL_MAX_WIDTH * ratio;
-            _patienceFill.sizeDelta = fillSize;
-            _patienceFillImage.color = Color.Lerp(_patienceEmptyColor, _patienceFullColor, ratio);
+            // 인내심이 소모될수록 게이지 호가 차오른다 — 초록(왼쪽)에서 빨강(오른쪽) 방향
+            _gaugeFill.fillAmount = 1f - _customer.PatienceNormalized;
         }
 
         private void LateUpdate()
@@ -86,48 +88,61 @@ namespace Gameplay
             _canvasRoot.rotation = _mainCamera.transform.rotation;
         }
 
-        /// <summary>월드 스페이스 캔버스(말풍선 + 게이지)를 코드로 조립한다.</summary>
+        /// <summary>월드 스페이스 캔버스(배지 + 원형 게이지 + 번호 + 화남 표시)를 코드로 조립한다.</summary>
         private void BuildCanvas()
         {
             GameObject canvasGo = new GameObject("StatusCanvas");
             canvasGo.transform.SetParent(transform, false);
             canvasGo.transform.localPosition = new Vector3(0f, _headHeight, 0f);
-            _canvasRoot = canvasGo.transform;
 
             Canvas canvas = canvasGo.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.WorldSpace;
             RectTransform canvasRect = canvas.GetComponent<RectTransform>();
+            // 주의: AddComponent<Canvas>가 Transform을 RectTransform으로 교체(기존 것 파괴)하므로
+            // 루트 캐싱은 반드시 캔버스 추가 이후에 해야 한다 (이전 코드의 빌보드 정지 원인)
+            _canvasRoot = canvasRect;
             canvasRect.sizeDelta = new Vector2(100f, 130f);
             canvasRect.localScale = Vector3.one * 0.01f; // 100px ≈ 1m
 
-            // 주문번호 배지: 어두운 배경 + 큰 흰색 번호 텍스트 (착석 후 어떤 주문인지 식별용, 불만 상태에서는 붉게 틴트)
-            // 머리에 가리지 않도록 캔버스 기준 위쪽(+72px ≈ +0.72m)에 띄운다
-            _numberBadgeRoot = CreateUiElement("OrderNumberBadge", canvasRect, new Vector2(0f, 72f), new Vector2(56f, 48f));
+            Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
+            // 배지: 어두운 사각 배경 (불만 상태에서는 붉게 틴트) — 머리에 가리지 않게 위쪽에 띄운다
+            _numberBadgeRoot = CreateUiElement("OrderBadge", canvasRect, new Vector2(0f, 72f), new Vector2(70f, 70f));
             _numberBadgeBackground = _numberBadgeRoot.AddComponent<Image>();
             _numberBadgeBackground.color = _badgeNormalColor;
+            RectTransform badgeRect = _numberBadgeRoot.GetComponent<RectTransform>();
 
-            GameObject numberGo = CreateUiElement(
-                "Number", _numberBadgeRoot.GetComponent<RectTransform>(), Vector2.zero, new Vector2(56f, 48f));
+            // 게이지 트랙: 안 채워진 구간을 어둡게 보여주는 바탕 링
+            GameObject trackGo = CreateUiElement("GaugeTrack", badgeRect, Vector2.zero, new Vector2(62f, 62f));
+            Image trackImage = trackGo.AddComponent<Image>();
+            trackImage.sprite = GetTrackRingSprite();
+            trackImage.color = new Color(1f, 1f, 1f, 0.22f);
+
+            // 게이지 채움: 왼쪽(초록)→위→오른쪽(빨강) 그라데이션 링이 호 형태로 차오른다
+            GameObject fillGo = CreateUiElement("GaugeFill", badgeRect, Vector2.zero, new Vector2(62f, 62f));
+            _gaugeFill = fillGo.AddComponent<Image>();
+            _gaugeFill.sprite = GetGradientRingSprite();
+            _gaugeFill.type = Image.Type.Filled;
+            _gaugeFill.fillMethod = Image.FillMethod.Radial360;
+            _gaugeFill.fillOrigin = (int)Image.Origin360.Bottom; // 6시 방향에서 시작
+            _gaugeFill.fillClockwise = true;                     // 시계 방향 = 왼쪽부터 차오른다
+            _gaugeFill.fillAmount = 0f;
+
+            // 주문번호: 게이지 안(중앙)에 표시
+            GameObject numberGo = CreateUiElement("Number", badgeRect, Vector2.zero, new Vector2(44f, 40f));
             _numberText = numberGo.AddComponent<Text>();
-            _numberText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            _numberText.fontSize = 34;
+            _numberText.font = font;
+            _numberText.fontSize = 26;
             _numberText.fontStyle = FontStyle.Bold;
             _numberText.color = Color.white;
             _numberText.alignment = TextAnchor.MiddleCenter;
             _numberText.horizontalOverflow = HorizontalWrapMode.Overflow; // 세 자리 이상 번호도 잘리지 않게
 
-            // 인내심 게이지: 어두운 배경 바 + 색상 채움 바 (왼쪽 기준으로 줄어듦)
-            _patienceRoot = CreateUiElement("PatienceBar", canvasRect, new Vector2(0f, -28f), new Vector2(90f, 12f));
-            Image barBackground = _patienceRoot.AddComponent<Image>();
-            barBackground.color = new Color(0f, 0f, 0f, 0.6f);
-
-            GameObject fillGo = CreateUiElement(
-                "Fill", _patienceRoot.GetComponent<RectTransform>(), Vector2.zero, new Vector2(FILL_MAX_WIDTH, 8f));
-            _patienceFillImage = fillGo.AddComponent<Image>();
-            _patienceFillImage.color = _patienceFullColor;
-            _patienceFill = fillGo.GetComponent<RectTransform>();
-            _patienceFill.pivot = new Vector2(0f, 0.5f);
-            _patienceFill.anchoredPosition = new Vector2(-FILL_MAX_WIDTH * 0.5f, 0f);
+            // 화남 표시: 화나서 퇴장 중일 때만 보이는 만화식 분노 마크(💢)
+            _angryMarkRoot = CreateUiElement("AngryMark", canvasRect, new Vector2(0f, 72f), new Vector2(64f, 64f));
+            Image angryImage = _angryMarkRoot.AddComponent<Image>();
+            angryImage.sprite = GetAngerMarkSprite();
+            _angryMarkRoot.SetActive(false);
 
             SetVisible(false);
         }
@@ -149,8 +164,141 @@ namespace Gameplay
             if (_numberBadgeRoot.activeSelf != visible)
             {
                 _numberBadgeRoot.SetActive(visible);
-                _patienceRoot.SetActive(visible);
             }
+        }
+
+        private static Sprite GetGradientRingSprite()
+        {
+            if (_gradientRingSprite == null)
+            {
+                _gradientRingSprite = GenerateRingSprite(true);
+            }
+            return _gradientRingSprite;
+        }
+
+        private static Sprite GetTrackRingSprite()
+        {
+            if (_trackRingSprite == null)
+            {
+                _trackRingSprite = GenerateRingSprite(false);
+            }
+            return _trackRingSprite;
+        }
+
+        private static Sprite GetAngerMarkSprite()
+        {
+            if (_angerMarkSprite == null)
+            {
+                _angerMarkSprite = GenerateAngerMarkSprite();
+            }
+            return _angerMarkSprite;
+        }
+
+        /// <summary>
+        /// 만화식 분노 마크(💢) 스프라이트를 절차 생성한다 —
+        /// 정사각 링(체비쇼프 거리)의 네 모서리 구간만 남긴 코너 브래킷 4개 모양.
+        /// (원호 방식은 획이 뭉쳐 십자로 보여 폐기 — PNG 덤프 검증을 거친 수식)
+        /// </summary>
+        private static Sprite GenerateAngerMarkSprite()
+        {
+            const int SIZE = 128;
+            const float RING_HALF = 30f;        // 정사각 링의 반변 길이
+            const float HALF_THICKNESS = 7f;    // 획 두께의 절반
+            const float SOFT_EDGE = 1.5f;       // 가장자리 안티에일리어싱 폭(px)
+            const float WINDOW_DEG = 28f;       // 대각 중심 각도 창(±)
+            const float WINDOW_SOFT_DEG = 8f;   // 획 양 끝의 부드러운 마감 폭(도)
+
+            var texture = new Texture2D(SIZE, SIZE, TextureFormat.RGBA32, false);
+            var pixels = new Color[SIZE * SIZE];
+            Vector2 center = new Vector2(SIZE * 0.5f, SIZE * 0.5f);
+            Color markColor = new Color(0.93f, 0.26f, 0.16f); // 붉은 주황
+
+            for (int y = 0; y < SIZE; y++)
+            {
+                for (int x = 0; x < SIZE; x++)
+                {
+                    Vector2 point = new Vector2(x + 0.5f, y + 0.5f) - center;
+
+                    // 정사각 링 밴드 판정 (체비쇼프 거리)
+                    float squareDistance = Mathf.Max(Mathf.Abs(point.x), Mathf.Abs(point.y));
+                    float band = Mathf.Clamp01((HALF_THICKNESS - Mathf.Abs(squareDistance - RING_HALF)) / SOFT_EDGE);
+
+                    float alpha = 0f;
+                    if (band > 0f && point.magnitude > 0.001f)
+                    {
+                        // 가장 가까운 대각(45+90k도)에서의 각도 차가 창 안일 때만 그린다 — 모서리 구간만 남는다
+                        float angle = Mathf.Atan2(point.y, point.x) * Mathf.Rad2Deg;
+                        float nearestDiagonal = Mathf.Round((angle - 45f) / 90f) * 90f + 45f;
+                        float delta = Mathf.Abs(Mathf.DeltaAngle(angle, nearestDiagonal));
+                        float window = Mathf.Clamp01((WINDOW_DEG - delta) / WINDOW_SOFT_DEG);
+                        alpha = band * window;
+                    }
+
+                    Color color = markColor;
+                    color.a = alpha;
+                    pixels[y * SIZE + x] = color;
+                }
+            }
+
+            texture.SetPixels(pixels);
+            texture.Apply();
+            return Sprite.Create(texture, new Rect(0f, 0f, SIZE, SIZE), new Vector2(0.5f, 0.5f), 100f);
+        }
+
+        /// <summary>
+        /// 링(도넛) 스프라이트를 절차 생성한다.
+        /// gradient=true면 6시 방향에서 시작해 시계 방향(왼쪽→위→오른쪽)으로
+        /// 초록→노랑→빨강 그라데이션을 입히고, false면 흰색 링(트랙용, 틴트로 색 조절)을 만든다.
+        /// </summary>
+        private static Sprite GenerateRingSprite(bool gradient)
+        {
+            const int SIZE = 128;
+            const float OUTER_RADIUS = 62f;
+            const float INNER_RADIUS = 44f;
+            const float SOFT_EDGE = 1.5f; // 가장자리 안티에일리어싱 폭(px)
+
+            var texture = new Texture2D(SIZE, SIZE, TextureFormat.RGBA32, false);
+            var pixels = new Color[SIZE * SIZE];
+            float center = SIZE * 0.5f;
+
+            for (int y = 0; y < SIZE; y++)
+            {
+                for (int x = 0; x < SIZE; x++)
+                {
+                    float dx = x + 0.5f - center;
+                    float dy = y + 0.5f - center;
+                    float radius = Mathf.Sqrt(dx * dx + dy * dy);
+
+                    // 링 밴드 바깥/안쪽은 부드럽게 투명 처리
+                    float alpha = Mathf.Clamp01((OUTER_RADIUS - radius) / SOFT_EDGE)
+                                * Mathf.Clamp01((radius - INNER_RADIUS) / SOFT_EDGE);
+                    if (alpha <= 0f)
+                    {
+                        pixels[y * SIZE + x] = Color.clear;
+                        continue;
+                    }
+
+                    Color color = Color.white;
+                    if (gradient)
+                    {
+                        // 6시 방향이 0, 시계 방향(왼쪽→위→오른쪽)으로 1까지 증가하는 각도 비율
+                        float t = Mathf.Atan2(-dx, -dy) / (Mathf.PI * 2f);
+                        if (t < 0f)
+                        {
+                            t += 1f;
+                        }
+                        // 초록(H=1/3) → 노랑 → 빨강(H=0)
+                        color = Color.HSVToRGB(Mathf.Lerp(1f / 3f, 0f, t), 0.85f, 0.95f);
+                    }
+
+                    color.a = alpha;
+                    pixels[y * SIZE + x] = color;
+                }
+            }
+
+            texture.SetPixels(pixels);
+            texture.Apply();
+            return Sprite.Create(texture, new Rect(0f, 0f, SIZE, SIZE), new Vector2(0.5f, 0.5f), 100f);
         }
     }
 }

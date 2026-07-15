@@ -468,6 +468,12 @@ namespace Scripts
             return _slotAnchors[slotIndex];
         }
 
+        /// <summary>진행 중이던 조립이 비워졌을 때(층을 전부 도로 집어감) 슬롯 예약만 해제한다.</summary>
+        public void CancelAssembly()
+        {
+            _assemblyReservedSlot = -1;
+        }
+
         /// <summary>완성된 조립품을 예약 슬롯에 적재하고 예약을 해제한다.</summary>
         public void CompleteAssembly(PickupableItem finished)
         {

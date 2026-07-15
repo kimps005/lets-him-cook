@@ -37,8 +37,7 @@ namespace Gameplay
 
         [Header("타이밍 설정 (기획서 §5)")]
         [SerializeField] private float _orderingSeconds = 2f;   // 착석 후 주문까지 고민하는 시간
-        [SerializeField] private float _patienceSeconds = 90f;  // 음식 기본 대기 시간(인내심) — 기획서 90초
-        [SerializeField] private float _grumbleSeconds = 10f;   // 인내심 소진 후 불만 상태 추가 대기 — 기획서 10초
+        [SerializeField] private float _patienceSeconds = 120f; // 음식 대기 시간(인내심, 2분) — 소진되면 곧바로 화내며 퇴장
         [SerializeField] private float _eatingSeconds = 15f;    // 식사 시간 — 기획서 15초
 
         [Header("오답 서빙 반응")]
@@ -48,10 +47,11 @@ namespace Gameplay
         public CustomerState State { get; private set; }
         public Order CurrentOrder { get; private set; }
 
-        /// <summary>
-        /// 불만 표시 여부 — 기본 대기 시간 초과(추가 10초 대기) 또는 오답 서빙 직후의 화남 리액션. 상태 UI가 구독한다.
-        /// </summary>
-        public bool IsGrumbling => (_isGrumbling || _angryFlashTimer > 0f) && State == CustomerState.WaitingForFood;
+        /// <summary>불만 표시 여부 — 오답 서빙 직후의 화남 리액션. 상태 UI가 구독한다.</summary>
+        public bool IsGrumbling => _angryFlashTimer > 0f && State == CustomerState.WaitingForFood;
+
+        /// <summary>인내심 소진으로 화가 나서 퇴장 중인지 — 상태 UI(화남 표시)가 구독한다.</summary>
+        public bool IsAngryLeaving { get; private set; }
 
         /// <summary>음식 대기 중 남은 인내심 비율(1→0). 대기 상태가 아니면 1을 반환한다.</summary>
         public float PatienceNormalized
@@ -61,11 +61,6 @@ namespace Gameplay
                 if (State != CustomerState.WaitingForFood)
                 {
                     return 1f;
-                }
-                // 불만 상태(추가 대기)는 인내심이 이미 바닥난 상태이므로 0으로 표시한다
-                if (_isGrumbling)
-                {
-                    return 0f;
                 }
                 return Mathf.Clamp01(_stateTimer / _patienceSeconds);
             }
@@ -78,7 +73,6 @@ namespace Gameplay
         private TipSettings _tipSettings;
         private float _stateTimer;
         private bool _isInitialized;
-        private bool _isGrumbling;  // 기본 대기 시간 초과 후 불만 상태로 추가 대기 중인지
         private float _angryFlashTimer; // 오답 서빙 직후 화남 리액션(배지 붉게) 남은 시간
         private Vector3 _waitPoint; // 만석일 때 매장 밖 대기 지점 (스포너가 갱신)
         private Vector3 _seatApproachPoint; // 좌석 뒤 경유지 (입장/퇴장 공용)
@@ -436,8 +430,7 @@ namespace Gameplay
 
         /// <summary>
         /// 서빙 시스템이 주문과 다른 구성의 트레이를 전달하려 했을 때 호출한다.
-        /// 인내심을 차감하고 잠시 화난 표시(배지 붉게)를 띄운다 — 인내심이 바닥나면
-        /// 기존 규칙(불만 10초 → 퇴장)으로 이어진다.
+        /// 인내심을 차감하고 잠시 화난 표시(배지 붉게)를 띄운다 — 인내심이 바닥나면 화내며 퇴장한다.
         /// </summary>
         public void OnWrongOrderServed()
         {
@@ -467,11 +460,10 @@ namespace Gameplay
                 return;
             }
 
-            // 음식이 도착했으면 식사 시작 (불만 상태였더라도 음식이 나오면 해소된다)
+            // 음식이 도착했으면 식사 시작
             if (CurrentOrder.State == OrderState.Completed)
             {
                 Debug.Log($"[Customer] {name}: {CurrentOrder.GetSummary()} 받고 식사 시작");
-                _isGrumbling = false;
                 _stateTimer = _eatingSeconds;
                 State = CustomerState.Eating;
                 return;
@@ -483,18 +475,9 @@ namespace Gameplay
                 return;
             }
 
-            // 기본 대기 시간(90초) 소진: 곧바로 나가지 않고 불만 표정으로 10초 더 기다린다 (기획서 §5-④)
-            if (!_isGrumbling)
-            {
-                _isGrumbling = true;
-                _stateTimer = _grumbleSeconds;
-                Debug.Log($"[Customer] {name}: 기본 대기 시간 초과 — 불만 상태로 {_grumbleSeconds}초 추가 대기");
-                return;
-            }
-
-            // 추가 대기까지 소진: 주문 취소 후 화내며 퇴장
-            _isGrumbling = false;
+            // 인내심(2분) 소진: 주문 취소 후 곧바로 화내며 퇴장
             CurrentOrder.Cancel();
+            BecomeAngry();
             Debug.Log($"[Customer] {name}: 너무 오래 기다려서 화내며 퇴장!");
             BeginLeaving();
         }
@@ -646,6 +629,25 @@ namespace Gameplay
             }
             Debug.Log($"[Customer] {name}: 영업 마감으로 퇴장");
             BeginLeaving();
+        }
+
+        /// <summary>
+        /// 화나서 퇴장하는 손님의 연출: 몸 전체를 붉게 물들이고 걸음을 빠르게 해
+        /// "씩씩대며 나가는" 인상을 준다. 머리 위 화남 표시(!!)는 상태 UI가 IsAngryLeaving으로 띄운다.
+        /// </summary>
+        private void BecomeAngry()
+        {
+            IsAngryLeaving = true;
+
+            // 공유 머티리얼을 건드리지 않도록 MaterialPropertyBlock으로 렌더러별 틴트만 입힌다
+            var angryTint = new MaterialPropertyBlock();
+            angryTint.SetColor("_Color", new Color(1f, 0.45f, 0.4f));
+            foreach (Renderer bodyRenderer in GetComponentsInChildren<Renderer>())
+            {
+                bodyRenderer.SetPropertyBlock(angryTint);
+            }
+
+            _moveSpeed *= 1.6f; // 씩씩대며 빠르게 나간다
         }
 
         private void BeginLeaving()

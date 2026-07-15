@@ -80,6 +80,23 @@ namespace Scripts
             return UnitCount;
         }
 
+        /// <summary>
+        /// 묶음에서 맨 위 낱개 하나를 파괴하지 않고 분리해 반환한다 (버거 조립이 한 장만 올릴 때 사용).
+        /// 남은 낱개가 1개뿐이거나 묶음이 아니면 null — 호출자가 아이템 자체를 통째로 쓰면 된다.
+        /// </summary>
+        public GameObject DetachTopUnit()
+        {
+            if (_unitVisuals == null || UnitCount <= 1 || _unitVisuals.Count == 0)
+            {
+                return null;
+            }
+
+            GameObject top = _unitVisuals[_unitVisuals.Count - 1];
+            _unitVisuals.RemoveAt(_unitVisuals.Count - 1);
+            UnitCount -= 1;
+            return top;
+        }
+
         /// <summary>원위치(월드 좌표). 되돌려놓기 거리 판정에 사용한다.</summary>
         public Vector3 OriginPosition => _originPosition;
 

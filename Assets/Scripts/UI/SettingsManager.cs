@@ -48,6 +48,8 @@ namespace UI
         private bool isRebinding = false;
         private Button cachedCloseButton = null;
 
+        public bool IsRebinding => isRebinding;
+
         private void Start()
         {
             cachedCloseButton = transform.Find("Popup/Button_Close")?.GetComponent<Button>();

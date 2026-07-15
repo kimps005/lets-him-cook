@@ -38,8 +38,11 @@ namespace Gameplay
         [SerializeField] private Transform _counterGapWaypoint;
 
         [Header("스폰 규칙")]
-        [SerializeField] private float _spawnIntervalSeconds = 15f;
+        [SerializeField] private float _spawnIntervalSeconds = 25f;
         [SerializeField] private float _firstSpawnDelaySeconds = 3f;
+
+        [Tooltip("하루에 오는 최대 손님 수 — 채우면 다음 날 아침까지 스폰이 멈춘다")]
+        [SerializeField] private int _maxCustomersPerDay = 15;
 
         [Header("만석 시 매장 밖 대기 (기획서 §5-①)")]
         [Tooltip("매장 밖에서 동시에 줄 설 수 있는 최대 인원 — 초과분은 스폰을 건너뛴다")]
@@ -54,6 +57,7 @@ namespace Gameplay
         private readonly List<Customer> _activeCustomers = new List<Customer>();
         private readonly List<Customer> _waitingCustomers = new List<Customer>(); // 매장 밖 대기 줄 (선착순)
         private float _spawnTimer;
+        private int _spawnedToday; // 오늘 스폰된 손님 수 — 하루 상한 판정용, 아침마다 리셋
 
         private void Start()
         {
@@ -108,6 +112,7 @@ namespace Gameplay
         /// <summary>새 아침(취침 후): 어제의 잔여 손님(식사 중/퇴장 중)을 모두 정리하고 하루를 깨끗하게 시작한다.</summary>
         private void HandleDayStarted()
         {
+            _spawnedToday = 0; // 하루 손님 상한 리셋
             _waitingCustomers.Clear();
             // ForceLeave가 아닌 즉시 제거 — 밤 사이 손님이 매장에 남아 있는 상태를 만들지 않는다
             for (int i = _activeCustomers.Count - 1; i >= 0; i--)
@@ -145,6 +150,12 @@ namespace Gameplay
 
         private void TrySpawnCustomer()
         {
+            // 하루 손님 상한 — 채웠으면 다음 날 아침(리셋)까지 새 손님이 오지 않는다
+            if (_spawnedToday >= _maxCustomersPerDay)
+            {
+                return;
+            }
+
             Seat freeSeat = FindFreeSeat();
 
             // 만석: 대기 줄에 여유가 있으면 매장 밖에서 기다리는 손님으로 스폰한다
@@ -168,6 +179,7 @@ namespace Gameplay
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
             instance.AddComponent<CustomerStatusUI>(); // 주문번호 배지 + 인내심 게이지
             _activeCustomers.Add(customer);
+            _spawnedToday++;
 
             if (freeSeat == null)
             {

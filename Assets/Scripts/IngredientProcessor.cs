@@ -63,6 +63,9 @@ namespace Scripts
         [Tooltip("슬롯별 재료 배치 지점 — 한 지점에는 재료/완성품이 하나만 놓인다 (비워두면 기본 지점 사용)")]
         [SerializeField] private Transform[] _slotAnchors;
 
+        [Tooltip("슬롯 앵커 없이 용량이 2 이상일 때, 기본 지점에서 가로로 가상 슬롯을 펼치는 간격(m) — 도마 등")]
+        [SerializeField] private float _virtualSlotSpacing = 0.3f;
+
         [Tooltip("가공 결과물이 놓일 지점 (비워두면 재료 지점과 동일) — 히터처럼 투입/산출 위치를 나눌 때 사용")]
         [SerializeField] private Transform _resultAnchor;
 
@@ -83,6 +86,7 @@ namespace Scripts
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor; // F키 입력부가 공용 함수(TryPlaceFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera; // 조준 슬롯 선택용 (튀김기 바스켓 3개 등)
+        private Vector3 _virtualSlotAxis = Vector3.right; // 가상 슬롯을 펼 월드 축 — Start에서 긴 축으로 결정
         private readonly List<ProcessingSlot> _slots = new List<ProcessingSlot>(); // 올린 순서 유지 (FIFO)
         private PickupableItem[] _resultOccupants; // 결과 지점별 점유물 — 집어가기 전까지 그 자리를 막는다
         private PickupableItem[] _anchorResultOccupants; // 슬롯 앵커 위에 남은 완성품 — 치우기 전까지 그 슬롯에 새 재료를 못 올린다
@@ -92,8 +96,19 @@ namespace Scripts
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
             _playerActor = PlayerActor.GetOrAttach(_itemPickup);
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
+
+            // 가상 슬롯 축: 가공대 월드 바운드에서 수평으로 긴 쪽 —
+            // 도마처럼 회전/비균등 스케일된 오브젝트도 항상 "가로"로 나란히 펴진다
+            Renderer stationRenderer = GetComponentInChildren<Renderer>();
+            if (stationRenderer != null && stationRenderer.bounds.size.z > stationRenderer.bounds.size.x)
+            {
+                _virtualSlotAxis = Vector3.forward;
+            }
+
             _resultOccupants = new PickupableItem[_resultAnchors != null ? _resultAnchors.Length : 0];
-            _anchorResultOccupants = new PickupableItem[_slotAnchors != null && _slotAnchors.Length > 0 ? _slotAnchors.Length : 1];
+            // 슬롯 앵커가 없으면 용량만큼 가상 슬롯을 쓴다 (도마처럼 앵커 없이 여러 개 올리는 가공대)
+            _anchorResultOccupants = new PickupableItem[
+                _slotAnchors != null && _slotAnchors.Length > 0 ? _slotAnchors.Length : Mathf.Max(1, _capacity)];
 
             // 방어적 검증: 레시피가 비어 있으면 가공대가 아무 일도 할 수 없으므로 경고 후 비활성화한다
             if (_recipes == null || _recipes.Length == 0)
@@ -447,7 +462,11 @@ namespace Scripts
             return default;
         }
 
-        /// <summary>슬롯 번호에 해당하는 재료 배치 지점. 슬롯 앵커 배열이 없으면 기본 지점을 공유한다.</summary>
+        /// <summary>
+        /// 슬롯 번호에 해당하는 재료 배치 지점.
+        /// 슬롯 앵커 배열이 없으면 기본 지점에서 좌우(transform.right)로 가상 슬롯을 펼친다 —
+        /// 도마처럼 앵커 트랜스폼 없이 용량 2 이상을 쓰는 가공대 지원.
+        /// </summary>
         private Vector3 GetSlotAnchorPosition(int anchorIndex)
         {
             if (_slotAnchors != null && _slotAnchors.Length > 0 &&
@@ -455,7 +474,16 @@ namespace Scripts
             {
                 return _slotAnchors[anchorIndex].position;
             }
-            return GetAnchorPosition();
+
+            int capacity = Mathf.Max(1, _capacity);
+            if (capacity <= 1)
+            {
+                return GetAnchorPosition();
+            }
+
+            // 기본 지점을 중심으로 대칭 배치 (예: 3칸이면 -1, 0, +1 간격)
+            float offset = (anchorIndex - (capacity - 1) * 0.5f) * _virtualSlotSpacing;
+            return GetAnchorPosition() + _virtualSlotAxis * offset;
         }
 
         private Vector3 GetAnchorPosition()

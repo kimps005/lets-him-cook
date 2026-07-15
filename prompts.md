@@ -1953,3 +1953,41 @@
 - **변경 목적**: 썰린 치즈 한 묶음(5장)조차 다 안 들어가던 보관함 용량 문제 해소
 - **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Bin_SlicedCheese/Tomato/Onion의 _maxCount)
 - **세부 변경점**: 씬 저장 완료, 코드 변경 없음(직렬화 값만 조정)
+
+
+## 📌 71단계: 분노 마크 안쪽 꺾임·도마 3슬롯·스폰 완화·보관함 일괄 25
+
+### 사용자의 지시 프롬프트 원문
+> 화남 표시가 반대로 되어있어 / 도마에서 한번에 3개까지 썰 수 있게 / 손님 오는 속도 0.6배, 하루 15명 이하 / 걍 (보관함) 전부 25개로 / 화남 표시가 안쪽으로 오게 / 창고 감자 6개 2줄 12개로
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **분노 마크**: 꺾임(꼭짓점)이 바깥을 향하던 모서리 브래킷을 "대각 4방향, 꼭짓점이 중심(안쪽)을 향하는 셰브론"으로 교체. Unity 미접속 상태라 PowerShell(System.Drawing)로 동일 수식을 PNG 렌더링해 3회 반복(십자 뭉침 → 간격/팔 길이 조정)으로 형태 확정 후 CustomerStatusUI에 반영. u/v(대각 축/수직) 좌표계의 u = VDIST + slope·|v| 밴드 + 팔 끝 둥근 마감.
+- **도마 3슬롯**: IngredientProcessor에 가상 슬롯 지원 — 슬롯 앵커 배열이 비어 있고 용량이 2 이상이면 기본 지점에서 transform.right로 _virtualSlotSpacing(기본 0.2m) 간격 대칭 배치, 점유 배열도 용량 크기로 확장. 씬의 도마 _capacity 1→3 (YAML 직접 편집 — Unity 종료 상태라 안전).
+- **스폰 완화**: 씬 _spawnIntervalSeconds 15→25초(빈도 0.6배). CustomerSpawner에 _maxCustomersPerDay(기본 15) 신설 — TrySpawnCustomer 상한 게이트, DayStarted에 리셋. (씬에 필드가 없어 코드 기본값이 그대로 적용됨)
+- **보관함 일괄 25**: 씬 YAML의 IngredientBin _maxCount 9곳 전부 25로 통일.
+- **보류**: 창고 감자 6→12개 배치(씬 오브젝트 복제)는 YAML 수동 복제가 위험해 에디터 재연결 후 수행. 컴파일 확인·플레이 검증도 에디터 필요.
+
+### 🕒 [2026-07-14 23:55] - 분노 마크·도마·스폰·보관함 일괄 반영 (에디터 오프라인 작업)
+- **변경 목적**: 사용자 피드백 6건 반영
+- **수정/추가된 파일**:
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정 — 셰브론 분노 마크)
+  - [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — 가상 슬롯)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — 하루 상한, 간격 기본값 25)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (YAML 편집 — 도마 용량 3, 스폰 간격 25, 보관함 전부 25)
+- **세부 변경점**:
+  - 감자 12개 배치·컴파일·플레이 검증은 Unity 에디터 재연결 후 진행 예정
+
+
+### 🕒 [2026-07-15 00:25] - 71단계 후속: 창고 감자 12개 (씬 YAML 직접 복제)
+- **변경 목적**: 감자 6개 → 12개(6열x2줄) — Unity MCP 미연결 상태에서 씬 YAML 직접 편집으로 완료
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 기존 감자 6개 x 재배치(-0.85/-0.51/-0.17), 신규 PrefabInstance+stripped Transform 6쌍 삽입(x +0.17/+0.51/+0.85, z ±0.16), Shelf_Bacon m_Children 등록)
+- **세부 변경점**:
+  - 신규 fileID 90000000110~121 (중복 검사 통과), value:Potato 12개·x좌표 6열x2 검증 완료
+  - 편집 전 백업: 스크래치패드 Maps.unity.bak
+  - 에디터에서 씬 로드/컴파일 최종 확인 필요
+
+
+### 🕒 [2026-07-15 00:45] - 71단계 후속 2: 도마 가상 슬롯 가로 배치 수정
+- **변경 목적**: 도마의 가상 슬롯 3개가 겹쳐 보이던 문제 — 도마가 y축 90도 회전 + 스케일 (2,1,3)이라 transform.right가 짧은 깊이 방향(-z)을 가리켰음
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — 가상 슬롯 축을 렌더러 월드 바운드의 긴 수평 축(x/z)으로 자동 결정, 간격 0.2→0.3)
+- **세부 변경점**: 회전/비균등 스케일과 무관하게 항상 가로(ㅇ ㅇ ㅇ)로 배치, 씬에 _virtualSlotSpacing 직렬화 값 없음 확인(코드 기본값 적용)

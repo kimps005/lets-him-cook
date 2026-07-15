@@ -196,22 +196,24 @@ namespace Gameplay
 
         /// <summary>
         /// 만화식 분노 마크(💢) 스프라이트를 절차 생성한다 —
-        /// 정사각 링(체비쇼프 거리)의 네 모서리 구간만 남긴 코너 브래킷 4개 모양.
-        /// (원호 방식은 획이 뭉쳐 십자로 보여 폐기 — PNG 덤프 검증을 거친 수식)
+        /// 대각 4방향에 배치된, 꺾임(꼭짓점)이 중심(안쪽)을 향하는 셰브론 획 4개.
+        /// 각 획은 대각 축(u)/수직(v) 좌표계에서 u = VDIST + slope·|v| 밴드로 정의된다.
+        /// (모서리 브래킷 방식은 꺾임이 바깥을 향해 "반대"라는 피드백으로 교체 — PNG 덤프 검증 수식)
         /// </summary>
         private static Sprite GenerateAngerMarkSprite()
         {
             const int SIZE = 128;
-            const float RING_HALF = 30f;        // 정사각 링의 반변 길이
-            const float HALF_THICKNESS = 7f;    // 획 두께의 절반
+            const float VERTEX_DISTANCE = 30f;  // 중심에서 획 꼭짓점(안쪽 끝)까지 거리
+            const float ARM_SPAN = 12f;         // 팔이 옆(v)으로 벌어지는 최대 폭
+            const float ARM_SLOPE = 0.55f;      // 팔 기울기 — |v|당 u 증가량 (바깥으로 벌어짐)
+            const float HALF_THICKNESS = 6f;    // 획 두께의 절반
             const float SOFT_EDGE = 1.5f;       // 가장자리 안티에일리어싱 폭(px)
-            const float WINDOW_DEG = 28f;       // 대각 중심 각도 창(±)
-            const float WINDOW_SOFT_DEG = 8f;   // 획 양 끝의 부드러운 마감 폭(도)
 
             var texture = new Texture2D(SIZE, SIZE, TextureFormat.RGBA32, false);
             var pixels = new Color[SIZE * SIZE];
             Vector2 center = new Vector2(SIZE * 0.5f, SIZE * 0.5f);
             Color markColor = new Color(0.93f, 0.26f, 0.16f); // 붉은 주황
+            float slopeNorm = Mathf.Sqrt(1f + ARM_SLOPE * ARM_SLOPE);
 
             for (int y = 0; y < SIZE; y++)
             {
@@ -219,23 +221,34 @@ namespace Gameplay
                 {
                     Vector2 point = new Vector2(x + 0.5f, y + 0.5f) - center;
 
-                    // 정사각 링 밴드 판정 (체비쇼프 거리)
-                    float squareDistance = Mathf.Max(Mathf.Abs(point.x), Mathf.Abs(point.y));
-                    float band = Mathf.Clamp01((HALF_THICKNESS - Mathf.Abs(squareDistance - RING_HALF)) / SOFT_EDGE);
-
-                    float alpha = 0f;
-                    if (band > 0f && point.magnitude > 0.001f)
+                    float best = float.MaxValue;
+                    for (int quadrant = 0; quadrant < 4; quadrant++)
                     {
-                        // 가장 가까운 대각(45+90k도)에서의 각도 차가 창 안일 때만 그린다 — 모서리 구간만 남는다
-                        float angle = Mathf.Atan2(point.y, point.x) * Mathf.Rad2Deg;
-                        float nearestDiagonal = Mathf.Round((angle - 45f) / 90f) * 90f + 45f;
-                        float delta = Mathf.Abs(Mathf.DeltaAngle(angle, nearestDiagonal));
-                        float window = Mathf.Clamp01((WINDOW_DEG - delta) / WINDOW_SOFT_DEG);
-                        alpha = band * window;
+                        float rad = (45f + 90f * quadrant) * Mathf.Deg2Rad;
+                        float dx = Mathf.Cos(rad);
+                        float dy = Mathf.Sin(rad);
+                        float u = point.x * dx + point.y * dy;   // 대각 방향 성분
+                        float v = -point.x * dy + point.y * dx;  // 수직 성분
+                        float sideOffset = Mathf.Abs(v);
+
+                        float distance;
+                        if (sideOffset > ARM_SPAN)
+                        {
+                            // 팔 끝 둥근 마감: 끝점까지의 거리
+                            float endU = VERTEX_DISTANCE + ARM_SLOPE * ARM_SPAN;
+                            float du = u - endU;
+                            float dv = sideOffset - ARM_SPAN;
+                            distance = Mathf.Sqrt(du * du + dv * dv);
+                        }
+                        else
+                        {
+                            distance = Mathf.Abs(u - (VERTEX_DISTANCE + ARM_SLOPE * sideOffset)) / slopeNorm;
+                        }
+                        best = Mathf.Min(best, distance);
                     }
 
                     Color color = markColor;
-                    color.a = alpha;
+                    color.a = Mathf.Clamp01((HALF_THICKNESS - best) / SOFT_EDGE);
                     pixels[y * SIZE + x] = color;
                 }
             }

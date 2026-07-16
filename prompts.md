@@ -2038,3 +2038,37 @@
   - git diff 확인: 1 insertion(+), 1 deletion(-) — 병합 충돌 위험 최소화
   - 검증(플레이 모드): Maps 진입 시 InGameSettingsController.didStart=True, 팝업 초기 비활성(Start 정상 동작), 열기 시 Button_Save 활성·커서 잠금 해제, 닫기 정상, 콘솔 에러 0건
   - 편집 전 백업: 스크래치패드 Maps.unity.bak
+
+## 📌 73단계: 세이브 슬롯 4개 시스템
+
+**사용자의 지시 프롬프트 원문**
+> 내가 추가하고 싶은 기능은 이어하기 누르면 빈 슬롯이 4개 정도 뜨고 거기에서 슬롯을 선택해서 저장할 수 있게 변경하고 싶어 / (정정) 나는 메인메뉴 씬 처음 시작할 때 이어하기 누르면 거기에 빈 슬롯 나왔으면 좋겠다고 한 건데.... 인게임에선 그냥 저장하기, 게임 끝내기(?) 이렇게만 잇어야지
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- **ADR-1 슬롯 키 설계**: PlayerPrefs 키에 슬롯 번호를 끼워 넣는 방식("Save_Slot{n}_Day" 등, SLOT_COUNT=4). JSON 파일 직렬화 대비 인프라 비용 없이 기존 규약 유지.
+- **ADR-2 CurrentSlot 개념**: "지금 플레이 중인 판이 묶인 슬롯"(static, -1=미배정). 이어하기 시 선택 슬롯이 배정되어 복원 대상 겸 이후 저장 대상이 됨. 새 게임은 -1로 시작해 첫 저장 때 첫 빈 슬롯 자동 배정(기존 세이브 보호, 4칸 만석이면 저장 거부+안내).
+- **ADR-3 슬롯 UI 위치**: 슬롯 선택 창(Popup_SaveSlots)은 메인메뉴 이어하기 전용. 인게임 ESC 창은 [저장하기](원클릭, 라벨 피드백) + [메인메뉴로](저장 없이 씬 전환)만 노출. 사용자 정정 반영으로 인게임 중첩 슬롯 창은 제거.
+- **ADR-4 SaveSlotPanel SRP**: 패널은 "슬롯 고르기"만 책임지고 Save/Load 모드와 선택 후 동작은 호출자가 콜백(Action<int>)으로 주입 — 화면 간 재사용 구조.
+
+### 🕒 [2026-07-16 14:40] - 세이브 슬롯 4개 시스템 구현
+- **변경 목적**: 단일 세이브 → 슬롯 4개. 이어하기 시 슬롯 선택 창, 인게임은 원클릭 저장 + 메인메뉴로 나가기
+- **수정/추가된 파일**:
+  - [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (수정 — 슬롯 키 구조, CurrentSlot, SaveCurrentGame/SaveToSlot/AnySave/HasSave(slot))
+  - [SaveSlotPanel.cs](file:///C:/mainproject/Assets/Scripts/UI/SaveSlotPanel.cs) (신규 — Save/Load 모드 슬롯 선택 창, 콜백 주입식)
+  - [Popup_SaveSlots.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_SaveSlots.prefab) (신규 — 기존 설정 팝업 스타일 재사용, 슬롯 4개+닫기)
+  - [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — 이어하기→슬롯 창 Load 모드, 새 게임 시 CurrentSlot=-1)
+  - [InGameSettingsController.cs](file:///C:/mainproject/Assets/Scripts/UI/InGameSettingsController.cs) (수정 — 저장하기=SaveCurrentGame 원클릭+라벨 피드백, Button_Exit 배선)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — CurrentSlot 슬롯에서 복원)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — Popup_SaveSlots 인스턴스 배치·배선)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — Button_Exit "메인메뉴로" 추가·기본 비활성, 중간에 잘못 중첩한 슬롯 창은 제거)
+- **세부 변경점**:
+  - 슬롯 라벨: "슬롯 N — D일차 HH:MM" / "슬롯 N — 빈 슬롯", Load 모드는 빈 슬롯 비활성
+  - 검증(플레이 모드): 새 게임 저장→슬롯1 자동 배정(기존 슬롯2 보존), 라벨 "슬롯 1 저장 완료!", 메인메뉴로 버튼 씬 전환, 이어하기→슬롯창(슬롯1·2만 활성)→슬롯2 선택→08:06 복원+CurrentSlot=1 유지, 콘솔 에러 0건, 테스트 세이브 삭제 원복
+  - 참고: 구세이브 키(Save_HasProgress 등)는 마이그레이션하지 않음 — 릴리즈 전이라 무시 가능
+
+### 🕒 [2026-07-16 14:55] - 메인메뉴 시작 시 설정창이 떠 있던 문제 수정
+- **변경 목적**: 메인메뉴 씬 진입 시 설정 팝업이 열린 채로 보이던 문제 — 씬에 Popup_Setting 이 활성 상태로 저장되어 있는데 메인메뉴 쪽엔 꺼주는 코드가 없었음 (Maps 는 InGameSettingsController 가 꺼줌)
+- **수정/추가된 파일**: [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — Start 마지막에 settingPopup.SetActive(false))
+- **세부 변경점**:
+  - 씬 파일은 그대로 두고(에디터에서 UI 작업 편의 유지) 런타임 시작 시 코드로 닫는 방식 — 인게임 컨트롤러와 동일 패턴
+  - 검증(플레이 모드): 시작 시 닫힘, 설정 버튼으로 열기, X 버튼으로 닫기 모두 정상, 콘솔 에러 0건

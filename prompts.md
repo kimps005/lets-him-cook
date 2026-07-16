@@ -2095,7 +2095,74 @@
   - 세트메뉴는 Order.Items 전 품목 정가 합산 (예: 치즈버거 세트 $20+$5+$5 = $30)
   - 인내심 소진 이탈 손님은 결제 경로를 타지 않음 — 밸런스 문서의 "실제 현금 손실 $0" 모델 그대로
 
-## 📌 75단계: 결제 연출 강화 · 택배 운반 입고 · 진열대 2열 적재 · 편의 조정
+
+## 📌 75단계: 설정창 UI 리디자인 (탭 구조·가독성)
+
+**사용자의 지시 프롬프트 원문**
+> 기능은 다 추가 됐는데 뭔가 설정창 UI 디자인이 너무 글자도 안보이고 별론 것 같아 어떤 식으로 수정하면 좋을까? / 그래 그럼 너가 보여준 이미지대로 수정해줄래?
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- **진단**: 반투명 배경 위 게임 화면 비침(대비 붕괴), 3개 섹션 동시 나열로 1400px 팝업 빈 공간, 저장/나가기 버튼이 비활성처럼 보이고 조작키 목록과 겹침.
+- **ADR-1 잠든 탭 인프라 활용**: 팀원이 만들어둔 Btn_Tab_* 3개(비활성)와 ShowTab() 하이라이트가 이미 존재 — ShowTab 의 "전 패널 SetActive(true)"를 "선택 패널만"으로 3줄 수정하는 것으로 탭 전환 완성 (팀원 코드 최소 침습).
+- **ADR-2 불투명화**: 스프라이트 자체 반투명 한계를 동일 스프라이트 백킹 레이어(Bg_Backing) 1장 추가로 보정, Dimed 를 검정 0.65 로.
+- **ADR-3 MainMenu 프리팹 인스턴스 통일**: MainMenu 의 설정창은 프리팹 연결이 끊긴 씬 복사본이라 프리팹 수정이 반영 안 됨 → 복사본을 삭제하고 프리팹 인스턴스로 교체 + MainMenuUI 재배선. 이후 프리팹만 고치면 양쪽 동기화.
+- **Maps 미접촉**: 인게임 설정창은 Popup_Setting 프리팹 인스턴스이므로 프리팹 수정만으로 반영 (Maps.unity 무변경, 오버라이드 간섭 없음 플레이 모드 확인).
+
+### 🕒 [2026-07-16 15:40] - 설정창 탭 구조 + 가독성 리디자인
+- **변경 목적**: 설정창 글자 안 보임·빈 공간·버튼 겹침 개선 (목업 시안 승인 후 반영)
+- **수정/추가된 파일**:
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — ShowTab 선택 패널만 표시, 3줄)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — 820x660 축소, Bg_Backing 불투명 보정, 헤더[제목+탭 3개+구분선+닫기], 패널 위치 통일, 저장하기 주황 강조/메인메뉴로 보조 스타일, 중복 섹션 제목 [그래픽]/[사운드] 숨김)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — 끊긴 설정창 복사본을 프리팹 인스턴스로 교체, settingPopup/settingCloseButton 재배선)
+- **세부 변경점**:
+  - 검증(플레이 모드 스크린샷): 메인메뉴 그래픽/오디오/조작법 3개 탭 전환·중앙 정렬 확인, 인게임 저장하기(주황)·메인메뉴로 버튼 하단 우측 표시 확인, 콘솔 게임 에러 0건
+  - 참고: 콘솔의 PlayerLoop 재귀 경고는 검증 도구(QueuePlayerLoopUpdate)가 남긴 것으로 게임 무관, 정리 완료. 검증용 Assets/Screenshots 삭제
+
+### 🕒 [2026-07-16 16:30] - 설정창 다이너 테마 리스킨 (크림+주황+갈색)
+- **변경 목적**: 다크 네이비 설정창이 밝은 로우폴리 게임 톤과 어긋남 — 게임에 어울리는 밝은 캐주얼 테마로 전면 리스킨 (목업 승인 후 진행)
+- **수정/추가된 파일**:
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — GUI Pro-CasualGame 에셋 스프라이트 적용: 크림 팝업 배경(Popoup01~03_White_Bg), 만화풍 흰 버튼(Button01_195_White), 빨간 원형 닫기(Button_Circle128), 슬라이더 베이지 트랙+머스타드 fill, 전체 텍스트 진갈색, 섹션 배지 주황+흰 글자, 버튼 라벨 28개 자동 크기+영역 정리, 화면모드/해상도 버튼 겹침 보정)
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — SetButtonActiveVisual 팔레트: 활성 주황+흰 글자 / 비활성 흰색+갈색 글자. 이전 커밋에서 ShowTab 배타 전환·ApplySavedSettingsOnBoot 부트스트랩 추가됨)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — 설정 팝업 비활성 상태로 저장: 첫 프레임 겹침 노출 제거)
+- **세부 변경점**:
+  - 폰트는 한글 지원 SDF가 MalgunSDF 뿐이라 유지 (에셋 팩 폰트는 영문 전용). 추후 상업용 무료 한글 폰트 SDF 제작 검토 가능
+  - 검증(플레이 모드 스크린샷): 메인메뉴 그래픽 탭 — 크림 패널·주황 활성 탭·흰 버튼·갈색 라벨 확인, 오디오 탭 머스타드 슬라이더 확인, 탭 배타 전환·색상 하이라이트 정상
+  - 참고: 스크린샷 캡처를 위해 플레이 모드 한정으로 Canvas 를 임시 ScreenSpaceCamera 전환 (씬 미저장, 원복됨)
+
+### 🕒 [2026-07-16 16:50] - 세이브 슬롯 창 다이너 테마 통일
+- **변경 목적**: 이어하기 슬롯 선택 창이 구 네이비 스타일로 남아 있어 설정창과 테마 불일치 — 동일한 다이너 테마로 통일
+- **수정/추가된 파일**: [Popup_SaveSlots.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_SaveSlots.prefab) (수정 — 크림 팝업 배경, 슬롯 버튼 4개 흰 만화풍 스프라이트+갈색 라벨+자동 크기, 빨간 원형 닫기, 딤 0.5)
+- **세부 변경점**:
+  - 검증(플레이 모드 스크린샷): 채워진 슬롯(흰 버튼+진행도 라벨)·빈 슬롯(자동 회색 비활성)·닫기 버튼 스타일 확인
+  - 인게임 ESC 설정창은 Popup_Setting 프리팹 공유라 이미 동일 테마 적용 상태
+
+### 🕒 [2026-07-16 17:10] - 메인메뉴 버튼 다이너 테마 통일
+- **변경 목적**: 메인메뉴 버튼 4개가 구 다크 스타일로 남아 팝업(크림 테마)과 불일치 — 게임 로고(주황·갈색 만화체)와 같은 톤으로 통일
+- **수정/추가된 파일**: [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — 게임 시작=주황+흰 글자(주요 동작 강조), 이어하기/설정/게임 종료=흰 버튼+갈색 글자, 라벨 자동 크기)
+- **세부 변경점**:
+  - 검증(플레이 모드 스크린샷): 로고와 버튼 톤 일치, 4개 버튼 렌더 확인
+  - 이어하기 비활성 시(세이브 없음) Unity 기본 disabled 틴트로 자동 회색 처리
+
+### 🕒 [2026-07-16 17:35] - 게임 종료 확인 팝업 추가
+- **변경 목적**: 게임 종료 버튼 실수 클릭 시 즉시 종료되는 문제 — 확인 단계 추가 (다이너 테마)
+- **수정/추가된 파일**:
+  - [Popup_QuitConfirm.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_QuitConfirm.prefab) (신규 — 크림 팝업 460x230, "게임을 종료할까요?", 취소(흰)/종료(빨강) 버튼, 기본 비활성)
+  - [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — quitConfirmPopup 필드, 종료 버튼→팝업 열기(미배선 시 기존처럼 즉시 종료 폴백), Panel/Button_Quit→QuitGame, Button_Cancel→닫기)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — 팝업 인스턴스 배치·배선)
+- **세부 변경점**:
+  - 검증(플레이 모드): 게임 종료 클릭→팝업 표시(즉시 종료 안 됨), 취소→닫힘, 재오픈 후 종료→플레이 중지 확인, 콘솔 에러 0건
+
+### 🕒 [2026-07-16 17:50] - 메인메뉴 로고 펄스(숨쉬기) 효과
+- **변경 목적**: 타이틀 화면 로고에 커졌다 작아지는 생동감 효과 요청
+- **수정/추가된 파일**:
+  - [LogoPulse.cs](file:///C:/mainproject/Assets/Scripts/UI/LogoPulse.cs) (신규 — 사인파 기반 스케일 펄스, 진폭 ±4%/주기 2.5초 인스펙터 조절 가능, OnDisable 시 원복)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — GameLogo 에 LogoPulse 부착)
+- **세부 변경점**:
+  - 애니메이션 클립/외부 트윈 없이 Update 사인파로 구현 (의존성 0)
+  - 검증(플레이 모드): 스케일 0.983→1.030 진동 확인, 콘솔 에러 0건
+
+
+## 📌 76단계: 결제 연출 강화 · 택배 운반 입고 · 진열대 2열 적재 · 편의 조정
 - **지시 프롬프트 원문**: "트레이 위에 +@$ 뜨는거 좀 더 크게 해주고, 왼쪽 위에 돈 ui에도 +@$도 뜨게 해줘. 그리고 택배 F 누르면 들어지고, 주방 와서 F 누르면 창고에 재고 수 만큼 재고 채워지게 해줘. 그리고 지금 매장 조명 6개 있던거 사라져서 조명 다시 되돌려주고, 팔 길이 1만큼만 늘려줘. 창고에서 재료 꺼낼 떄 위에서부터 꺼내지게 해주고, 바닥 오염물 나오는건 꺼줘. 나중에 다시 키게. 그리고 진열대에 진열대 높이 넘어갈 것 같으면 재료 뒤로 보내주고, 재료 꺼낼 땐 앞 줄 위에서부터 꺼내고, 앞줄 다 꺼내면 뒷 줄 앞으로 밀어줘."
 - **ADR 요약**: ① 택배는 원격 개봉 대신 "운반" 동선으로 변경 — 상자에 PickupableItem을 붙여 기존 조준-F 줍기 규약을 재사용하고, 들고 있는 상태의 F는 재료통 4m 이내에서만 입고로 동작. ② 진열대(IngredientBin)는 단일 스택을 앞줄/뒷줄 2열로 확장 — 렌더러 바운드 기반 높이 예측으로 진열대 높이(_maxStackHeight, 기본 0.5m) 초과분을 뒷줄로 보내고, 꺼내기는 앞줄 LIFO, 앞줄 소진 시 뒷줄 전체를 앞줄로 승격. ③ 조명 복구/컴파일 검증은 Unity MCP로 에디터에서 직접 수행하고 씬 저장까지 완료.
 
@@ -2114,7 +2181,8 @@
   - 진열대 승격 로직은 뒷줄 순서를 유지한 채 앞줄 앵커에 재적재 — 시각적 순간이동 1회로 처리(별도 애니메이션 없음)
   - 검증: Unity MCP로 스크립트 컴파일 에러 0건 확인, 씬 저장 완료
 
-## 📌 76단계: 트레이 증설 · 주문서 인내심 게이지 · 차량 탑승자 · 재료 결제 시스템
+
+## 📌 77단계: 트레이 증설 · 주문서 인내심 게이지 · 차량 탑승자 · 재료 결제 시스템
 - **지시 프롬프트 원문**: "트레이 갯수 3개 더 늘려주고, 손님 인내심 게이지를 화면 오른쪽 위 ui 주문서에서도 볼 수 있게 해줘. 자동차랑, 오토바이에 사람 태워줘. 그리고 내가 준 pdf에 햄버거 레시피가 이상했는데 (…정정 레시피 6종…) 이게 맞고, 저 레시피를 대입해서 다시 생각해줘. 결제창 ui에 비용도 써주고, 재료들 결제하면 플레이어 돈에서 돈 나가게 해줘. 지금 콜라랑 감튀는 원가가 안 정해져있는데 이것들도 그냥 마진율 90% 나오게 원가 정해줘"
 - **ADR 요약**: ① 정정 레시피 6종은 기존 메뉴 에셋 레시피와 완전 일치함을 검증 — 정가(10/15/15/15/20/25) 변경 불요. ② 콜라·감자튀김 원가는 마진 90% 기준 각 $0.5로 확정(문서 수치, 별도 코드 반영 없음 — 자판/튀김기 재고 시스템 도입 시 사용). ③ 재료 결제는 MoneyManager를 float로 확장(원가 $0.1~0.4 단위)하고 TrySpend 추가, 키오스크가 기결제액과의 차액만 청구/환불하는 방식으로 재확정 이중청구를 방지. ④ 주문서 인내심 게이지는 Order.Customer.PatienceNormalized를 매 프레임 폴링해 하단 바(초록→빨강)로 표시. ⑤ 차량 탑승자는 SimplePeople2 프리팹을 차량 자식으로 배치하고 팔 관절(Arm_jnt)을 회전시켜 T포즈 해소 — Unity MCP 스크린샷 루프로 위치 검증.
 
@@ -2133,7 +2201,8 @@
   - 레시피 검증: 정정 레시피 6종 = 기존 에셋과 일치, 가격 변경 없음 / 콜라·감튀 원가 $0.5(마진 90%) 문서 확정
   - 검증: Unity MCP 컴파일 에러 0건, 차량 4대 탑승자 스크린샷 확인, 씬 저장 완료
 
-## 📌 77단계: 창고(선반 칸) 시스템 — 위에서부터 꺼내기 · 택배 창고 입고 · 콜라/감자 주문 · 진열대 높이 수정
+
+## 📌 78단계: 창고(선반 칸) 시스템 — 위에서부터 꺼내기 · 택배 창고 입고 · 콜라/감자 주문 · 진열대 높이 수정
 - **지시 프롬프트 원문**: "지금 창고에 있는 것들 위에서부터 안 꺼내져 진열대 왜이래 처음엔 3줄만 쌓였다가 그 다음줄은 진열대천장을 초과하질 않나... 앞엔 너무 낮고 뒤엔 뚜껑이 뚫려. 지금 택배 가지고 F 눌렀는데 창고가 아니라 진열대에 쌓이네 창고에 쌓이게 해줘. 그리고 창고에 있는거 내가 위에서부터 꺼내지게 하라했잖아. 마감 하고 재료 시킬 때 콜라랑 감자도 시킬 수 있게 해줘."
 - **ADR 요약**: 창고(Storage/Shelf_A~C·Drinks·Bacon)가 라벨(TextMesh)+낱개 PickupableItem 더미로만 존재하고 관리 주체가 없던 것이 근본 원인. 신규 ShelfSlot 컴포넌트를 각 ShelfLabel에 부착(이름 끝 재료명 자동 파싱)해 층별 재고를 수거·격자 정돈하고, ① 꺼내기는 Player_ItemPickup의 조준 결과를 RedirectToTop으로 맨 위 아이템에 재지정, ② 택배(DeliveryBox)·신청(SupplyKiosk/UI)은 IngredientBin 기준에서 재료명(string) 기준의 ShelfSlot 집계로 전환 — 감자·음료 슬롯이 자동 포함됨, ③ 입고 복제는 프리팹 참조 없이 시작 재고 1개를 비활성 템플릿으로 보관해 해결. 진열대(IngredientBin)는 유리 높이 실측(판 1.51→유리 2.49)으로 _maxStackHeight 0.5→0.85 상향, 뒷줄에도 높이 제한 적용(둘 다 차면 수납 거절).
 
@@ -2160,3 +2229,103 @@
   - 꺼내기 = 가장 높은 자리부터, 택배 입고 = 빈 자리(낮은 곳부터)에 복제 배치 → 원래 모양 그대로 복원
   - 칸 수용량 = 원래 자리 수 (예: 양상추 20, 토마토 5) — 신청 상한도 이에 따름
   - 검증(플레이 모드): 선반 배치가 씬 원본과 동일함을 스크린샷으로 확인, 콘솔 에러 0건
+
+## 📌 79단계: 새 게임 슬롯 선택 + 페이드 씬 전환
+
+**사용자의 지시 프롬프트 원문**
+> 시작하기 누르면 Maps 씬으로 바로 넘어가고 시작되는 게 아니라 슬롯이 뜨고 거기서 슬롯을 선택해서 저장을 고르고 그 다음에 페이드 아웃?? 됏다가 게임 시작되게 변경해야 해
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- **ADR-1 NewGame 모드**: SaveSlotPanel 에 세 번째 모드 추가. 모든 슬롯 선택 가능하되 채워진 슬롯은 덮어쓰기 확인 창(패널 내장 서브 다이얼로그) 통과 후에만 콜백 발화. 덮어쓰기 확정 시 호출자(MainMenuUI)가 DeleteSave 후 CurrentSlot 배정 — 패널은 여전히 "슬롯 고르기"만 책임(SRP).
+- **ADR-2 ScreenFader 자가조립 오버레이**: FadeToScene() 정적 호출 한 줄로 동작. 런타임에 스스로 최상위 Canvas+검은 이미지를 만들어 DontDestroyOnLoad 로 씬 전환을 넘어 생존, 페이드 인 후 자멸. 어느 씬에도 사전 배치 불필요(Maps 씬 미접촉 원칙 유지). unscaledDeltaTime 사용, 중복 호출 가드, 연출 중 클릭 차단.
+- 이어하기(Load)에도 동일 페이드 적용으로 전환 연출 일관화.
+
+### 🕒 [2026-07-16 18:20] - 새 게임 슬롯 선택 + 덮어쓰기 확인 + 페이드 전환
+- **변경 목적**: 게임 시작 시 슬롯을 먼저 고르고(기존 세이브 보호) 페이드와 함께 진입하는 흐름으로 변경
+- **수정/추가된 파일**:
+  - [SaveSlotPanel.cs](file:///C:/mainproject/Assets/Scripts/UI/SaveSlotPanel.cs) (수정 — PanelMode.NewGame, 덮어쓰기 확인 서브창 로직/배선 필드)
+  - [ScreenFader.cs](file:///C:/mainproject/Assets/Scripts/UI/ScreenFader.cs) (신규 — 페이드 아웃→씬 로드→페이드 인, 각 0.6초)
+  - [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — StartGame: NewGame 슬롯 창→DeleteSave→CurrentSlot 배정→페이드, ContinueGame 도 페이드 적용, 패널 미배선 폴백 유지)
+  - [Popup_SaveSlots.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_SaveSlots.prefab) (수정 — Panel_Confirm 덮어쓰기 확인 창(로컬 딤+크림 박스+취소/덮어쓰기) 추가·배선)
+- **세부 변경점**:
+  - 검증(플레이 모드): 게임 시작→"새 게임을 시작할 슬롯 선택" 창(전 슬롯 선택 가능), 채워진 슬롯 클릭→확인 창(씬 전환 없음), 취소→닫힘, 덮어쓰기→해당 슬롯 세이브 삭제+CurrentSlot 배정+페이드 아웃→Maps 로드→페이드 인→페이더 자멸, 콘솔 에러 0건
+  - 사용자 실세이브(슬롯1) 보존, 테스트 세이브(슬롯4)는 덮어쓰기 플로우로 자연 소거
+
+
+## 📌 80단계: 하루 단위 자동 저장 (수시 저장 제거)
+
+**사용자의 지시 프롬프트 원문**
+> 인게임에서 저장 바로바로 할 수 있게 하는 건 없애야 할 것 같은데... 하루하루마다 저장을 할 수 있게 해야할 것 같은데 / 응 그렇게 하자 그리고 설정 ui가 좀 에셋이 깨지는 느낌인데..?
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- **ADR-1 스타듀 밸리 방식**: 하루 루프 + 영업 중 상태(손님/주문)가 휘발성인 게임 구조상 취침 = 자동 저장이 표준 패턴. 수시 저장의 "영업 중 저장 → 복원 시 손님 증발" 문제를 원천 해결 (복원은 항상 N일차 아침 08:00 깨끗한 상태).
+- **ADR-2 나가기 경고**: 저장이 하루 단위가 되면서 [메인메뉴로]가 미저장 진행을 버리는 행동이 됨 → 확인 창("저장은 하루를 마칠 때 자동으로 됩니다") 필수화. 나가기에도 ScreenFader 페이드 적용.
+- **UI 깨짐 진단**: ① Bg_Backing 이중 레이어로 팝업 외곽선 2배 진하게 겹침 → 제거. ② Button01 계열 스프라이트 9-슬라이스 보더 합(65~195px)이 작은 버튼 높이(34~46px) 초과 → pixelsPerUnitMultiplier(1.3~2.2) 높이 기반 적용. (Button03_White_Light 필 교체 실험은 오버레이 조각으로 판명되어 롤백)
+
+### 🕒 [2026-07-16 19:10] - 하루 단위 자동 저장 + 나가기 경고 + UI 슬라이스 수리
+- **변경 목적**: 수시 저장 제거, 취침 시 자동 저장, 설정 UI 에셋 깨짐 수리
+- **수정/추가된 파일**:
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — SleepToNextDay 에서 다음날 전환 후 SaveManager.SaveCurrentGame() 자동 호출)
+  - [InGameSettingsController.cs](file:///C:/mainproject/Assets/Scripts/UI/InGameSettingsController.cs) (수정 — 저장 버튼 로직/라벨 피드백 제거, 나가기→확인 창→페이드 흐름)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — Button_Save 삭제, Button_Exit 우하단 이동, Panel_ExitConfirm 추가, Bg_Backing 제거, 슬라이스 배율 31개)
+  - [Popup_SaveSlots.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_SaveSlots.prefab) / [Popup_QuitConfirm.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_QuitConfirm.prefab) (수정 — 슬라이스 배율)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — 메뉴 버튼 4개 슬라이스 배율)
+- **세부 변경점**:
+  - 검증(플레이 모드): ESC 창에 저장 버튼 없음, 나가기→경고 확인 창→취소/확정(페이드 후 메인메뉴), 취침 강제 테스트(Phase=Closed 리플렉션)→Day 2 08:00 이 CurrentSlot 에 자동 저장 확인, 콘솔 에러 0건
+  - SaveSlotPanel 의 Save 모드는 코드에 남아 있으나 미사용 (추후 필요 시 재활용 가능)
+
+### 🕒 [2026-07-16 19:40] - 설정창 내부 플랫 UI 전환 (버튼 찌그러짐 근본 해결)
+- **변경 목적**: 에셋 팩 버튼 스프라이트(원본 145~195px 입체 버튼)가 작은 크기에서 구조적으로 찌그러지는 문제 — 사용자 요청으로 설정창 내부를 깔끔한 플랫 스타일로 전환
+- **수정/추가된 파일**:
+  - [FlatRoundRect.png](file:///C:/mainproject/Assets/_Project/Art/UI/FlatRoundRect.png) (신규 — 코드 생성 64px 플랫 라운드 사각형, 반경 14, 9-슬라이스 보더 20, 어떤 크기에서도 안 깨짐)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — 내부 버튼/배지 32개 + 슬라이더 4개(트랙 도톰하게+베이지, fill 머스타드)를 플랫 스프라이트로 교체)
+- **세부 변경점**:
+  - 활성 = 주황 채움+흰 글자 / 비활성 = 흰 채움+갈색 글자 (SetButtonActiveVisual 틴트 그대로 호환)
+  - 검증(플레이 모드 스크린샷): 그래픽/오디오/조작법 3개 탭 — 모서리 뭉개짐 완전 해소, 슬라이더 트랙·fill 통일감 확인
+  - 참고: Button03_White_Light 필 교체 실험은 오버레이 조각으로 판명되어 롤백했음. 슬롯/종료확인/메인메뉴 버튼은 큰 크기(54~90px)라 기존 입체 스프라이트 유지
+
+### 🕒 [2026-07-16 20:00] - 마우스 감도 슬라이더 트랙/값 표시 수정
+- **변경 목적**: 감도 값 텍스트가 슬라이더와 겹치고, 트랙이 검은 선으로 남아 있던 문제
+- **수정/추가된 파일**: [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — 감도 슬라이더 트랙("Empty", 이름이 달라 일괄 교체에서 누락)을 플랫 베이지로 교체·도톰하게, 값 텍스트를 슬라이더 오른쪽 빈 공간(x320)으로 이동)
+- **세부 변경점**: 검증(플레이 모드 스크린샷) — 겹침 해소, 트랙 통일감 확인
+
+### 🕒 [2026-07-16 20:25] - 오디오 % 라벨 + 그래픽/오디오 탭 간격 정리
+- **변경 목적**: 감도 값 겹침에 이어, 그래픽/오디오 탭이 비어 보이는 문제 — 볼륨 % 표시와 행 간격 확대로 해소 (품질 설정 활성화는 팀원 확인 필요로 보류)
+- **수정/추가된 파일**:
+  - [SliderValueLabel.cs](file:///C:/mainproject/Assets/Scripts/UI/SliderValueLabel.cs) (신규 — 슬라이더 onValueChanged 자체 구독으로 "70%" 표시, SettingsManager 무수정)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — 오디오 3개 행에 Text_Value+SliderValueLabel 추가, VLG spacing 2.56→35, 그래픽 행 간격 90px 로 확대)
+- **세부 변경점**: 검증(플레이 모드 스크린샷) — 오디오 탭 % 값 컬럼 표시·간격 확인, 그래픽 탭 간격 확인, 콘솔 에러 0건
+
+
+## 📌 81단계: 설정 3종 추가 — 프레임 제한·화면 밝기·상하 반전
+
+**사용자의 지시 프롬프트 원문**
+> 그래픽 품질 그거 추가하는 거 말곤 우리 게임에 더 넣을 설정 없나? / 응 근데 프레임 제한이 진짜 기능하긴 해?? 기능 넣을 수 잇는겨? 글고 화면밝기도 넣자
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- **프레임 제한**: QualitySettings.vSyncCount=0 + Application.targetFrameRate(60/120/-1). 부팅 부트스트랩에도 포함. 플레이 모드에서 적용값 실측 검증(60/120/-1 정확).
+- **화면 밝기(50~150%)**: 전역 오버레이 2장 — 어둡게는 검정 알파, 밝게는 가산 블렌딩(전용 셰이더 UI/BrightnessAdditive + Resources 머티리얼로 빌드 포함 보장). ScreenBrightness 가 부팅 시 자가 생성(DontDestroyOnLoad, 씬 배치 불필요), 클릭 통과(raycastTarget=false).
+- **상하 반전**: PlayerPrefs "InvertY" — CameraRig/AICameraRig 의 pitch 계산에 부호 반영 (기존 "매 프레임 프리팹 읽기" 패턴 유지).
+
+### 🕒 [2026-07-16 21:00] - 설정 3종 구현
+- **수정/추가된 파일**:
+  - [UIBrightnessAdditive.shader](file:///C:/mainproject/Assets/_Project/Art/Shaders/UIBrightnessAdditive.shader) (신규) / [BrightnessAdditive.mat](file:///C:/mainproject/Assets/_Project/Resources/UI/BrightnessAdditive.mat) (신규)
+  - [ScreenBrightness.cs](file:///C:/mainproject/Assets/Scripts/UI/ScreenBrightness.cs) (신규 — 전역 밝기 오버레이)
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — 필드/배선/SetFrameRate·SetBrightness·SetInvertY/LoadSettings/부트스트랩)
+  - [CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) / [AICameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/AICameraRig.cs) (수정 — InvertY 반영)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — 그래픽 탭 Row_FrameRate·Row_Brightness 추가(4행 재배치), 조작법 탭 Row_InvertY 추가+조작키 구역 40px 하향, SettingsManager 배선)
+- **세부 변경점**:
+  - 검증(플레이 모드): targetFrameRate 60/120/-1 실측, 밝기 0.6/1.4 오버레이 알파(0.36) 실측, InvertY 0/1 토글, 그래픽·조작법 탭 배치 스크린샷, "프레임 제한" 라벨 겹침 보정, 콘솔 에러 0건
+
+### 🕒 [2026-07-16 21:20] - 밝기 셰이더 오류 수정 + 프레임 제한 무제한 옵션 제거
+- **변경 목적**: Canvas 가 요구하는 _MainTex 속성이 셰이더에 없어 콘솔 오류 발생, 무제한 프레임 옵션은 사용자 결정으로 제거(60/120만, 기본 120)
+- **수정/추가된 파일**:
+  - [UIBrightnessAdditive.shader](file:///C:/mainproject/Assets/_Project/Art/Shaders/UIBrightnessAdditive.shader) (수정 — _MainTex 속성/샘플링 추가)
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — btnFpsUnlimited 제거, SetFrameRate 0~1 클램프(과거 저장값 방어), 기본값 120)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — 무제한 버튼 삭제, 60/120 을 표준 2버튼 배치로)
+- **세부 변경점**: 검증(플레이 모드) — 밝기 가산 오버레이 활성 상태에서 콘솔 오류 0건, 기본 targetFrameRate=120, 무제한 버튼 부재 확인
+
+### 🕒 [2026-07-16 21:35] - 이어하기 버튼 상시 활성화
+- **변경 목적**: 세이브가 없어도 이어하기를 누를 수 있게 하고, 슬롯 창에서 빈 슬롯(전부 비활성)을 보여주는 UX 로 변경
+- **수정/추가된 파일**: [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — AnySave 게이트 제거, 리스너 상시 배선)
+- **세부 변경점**: 검증(플레이 모드) — 세이브 0개 상태에서 이어하기 클릭 → 슬롯 창 표시(4칸 전부 "빈 슬롯"·비활성), X로 닫기 정상

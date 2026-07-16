@@ -17,6 +17,9 @@ namespace UI
         private MonoBehaviour _cameraRig;
         private bool _wasActive = false;
 
+        [Header("메인메뉴 씬 이름")]
+        [SerializeField] private string _mainMenuSceneName = "MainMenu";
+
         // 저장 버튼: 프리팹에는 비활성으로 숨겨져 있고 인게임에서만 켠다
         private TMPro.TextMeshProUGUI _saveButtonLabel;
         private Coroutine _saveFeedbackRoutine;
@@ -43,8 +46,8 @@ namespace UI
                     closeBtn.onClick.AddListener(CloseSettings);
                 }
 
-                // 저장하기 버튼: 프리팹 기본값은 비활성(메인메뉴 노출 방지)이므로
-                // 인게임 씬에서만 여기서 활성화하고 저장 로직을 배선한다.
+                // 저장하기/나가기 버튼: 프리팹 기본값은 비활성(메인메뉴 노출 방지)이므로
+                // 인게임 씬에서만 여기서 활성화하고 로직을 배선한다.
                 Transform saveTr = settingsPopup.transform.Find("Popup/Button_Save");
                 if (saveTr != null)
                 {
@@ -55,6 +58,18 @@ namespace UI
                     if (saveBtn != null)
                     {
                         saveBtn.onClick.AddListener(OnClickSave);
+                    }
+                }
+
+                Transform exitTr = settingsPopup.transform.Find("Popup/Button_Exit");
+                if (exitTr != null)
+                {
+                    exitTr.gameObject.SetActive(true);
+
+                    Button exitBtn = exitTr.GetComponent<Button>();
+                    if (exitBtn != null)
+                    {
+                        exitBtn.onClick.AddListener(ExitToMainMenu);
                     }
                 }
 
@@ -121,18 +136,25 @@ namespace UI
             SetPlayerControlLocked(false);
         }
 
-        /// <summary>저장하기 버튼 클릭 — 진행도를 저장하고 버튼 라벨로 결과를 잠시 알려준다.</summary>
+        /// <summary>
+        /// 저장하기 버튼 클릭 — 현재 판의 슬롯(새 게임이면 첫 빈 슬롯 자동 배정)에 바로 저장하고,
+        /// 결과를 버튼 라벨로 잠시 알려준다.
+        /// </summary>
         private void OnClickSave()
         {
-            bool saved = SaveManager.SaveCurrentProgress();
+            bool saved = SaveManager.SaveCurrentGame();
 
             if (_saveButtonLabel != null)
             {
+                string message = saved
+                    ? $"슬롯 {SaveManager.CurrentSlot + 1} 저장 완료!"
+                    : "빈 슬롯 없음";
+
                 if (_saveFeedbackRoutine != null)
                 {
                     StopCoroutine(_saveFeedbackRoutine);
                 }
-                _saveFeedbackRoutine = StartCoroutine(ShowSaveFeedback(saved ? "저장 완료!" : "저장 실패"));
+                _saveFeedbackRoutine = StartCoroutine(ShowSaveFeedback(message));
             }
         }
 
@@ -142,6 +164,12 @@ namespace UI
             _saveButtonLabel.text = message;
             yield return new WaitForSecondsRealtime(1.5f);
             _saveButtonLabel.text = "저장하기";
+        }
+
+        /// <summary>메인메뉴로 나가기 버튼 클릭 — 저장 없이 바로 메인메뉴 씬으로 돌아간다.</summary>
+        private void ExitToMainMenu()
+        {
+            UnityEngine.SceneManagement.SceneManager.LoadScene(_mainMenuSceneName);
         }
 
         /// <summary>열려 있는 동안 커서를 풀고 이동/시점 스크립트를 잠근다.</summary>

@@ -103,7 +103,7 @@ namespace Gameplay
         /// </summary>
         private void RestoreFromSave()
         {
-            if (!SaveManager.TryGetSavedProgress(out int day, out float hour, out int phaseInt))
+            if (!SaveManager.TryGetSavedProgress(SaveManager.CurrentSlot, out int day, out float hour, out int phaseInt))
             {
                 return; // 세이브가 없으면 기본값 유지
             }

@@ -43,7 +43,7 @@ namespace Gameplay
         [Tooltip("꾹 누르는 동안 시간이 배속으로 흐른다 (테스트용)")]
         [SerializeField] private KeyCode _debugFastKey = KeyCode.F9;
 
-        [SerializeField] private float _debugFastMultiplier = 3f;
+        [SerializeField] private float _debugFastMultiplier = 50f;
 
         /// <summary>현재 게임 시각 (시 단위, 예: 17.5 = 17시 30분).</summary>
         public float CurrentHour { get; private set; } = DAY_START_HOUR;

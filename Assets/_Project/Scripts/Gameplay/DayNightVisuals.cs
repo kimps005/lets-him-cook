@@ -7,7 +7,8 @@ namespace Gameplay
     /// TimeManager의 시각에 맞춰 하늘과 조명을 연출한다.
     /// - 태양: 디렉셔널 라이트를 시간에 따라 회전/감쇠 (프로시저럴 스카이박스의 태양 디스크가 자동 연동)
     /// - 달: 마감(밤)에 태양 반대편 하늘에 발광 구체로 표시
-    /// - 조명: 어두워지면 매장 천장 조명과 거리 가로등("street lamp" 프랍 자동 탐색)을 켠다
+    /// - 가로등: "street lamp" 프랍을 자동 탐색해 점등 시각(기본 17:30)에 일괄 점등한다
+    /// (매장 천장 조명은 씬의 ShopLights 오브젝트에 상시 켜져 있어 이 스크립트가 관여하지 않는다)
     /// 낮→밤 전환은 블렌드 값을 초 단위로 보간해 부드럽게 진행된다.
     /// </summary>
     public class DayNightVisuals : MonoBehaviour
@@ -32,29 +33,21 @@ namespace Gameplay
         [Tooltip("낮↔밤 전환에 걸리는 시간(초)")]
         [SerializeField] private float _transitionSeconds = 2.5f;
 
-        [Tooltip("태양 고도가 이 값(도) 아래로 내려가면(해질녘) 매장/가로등을 미리 켠다")]
-        [SerializeField] private float _lightsOnSunElevation = 15f;
+        [Header("가로등 (점등 시각에 일괄 점등)")]
+        [Tooltip("이 시각(시 단위, 예: 17.5 = 오후 5시 30분)이 되면 가로등을 전부 켠다")]
+        [SerializeField] private float _lampsOnHour = 17.5f;
 
-        [Header("매장 조명 (어두워지면 점등)")]
-        [Tooltip("매장 천장 포인트 라이트를 생성할 위치들")]
-        [SerializeField] private Vector3[] _shopLightPositions;
-        [SerializeField] private Color _shopLightColor = new Color(1f, 0.92f, 0.78f);
-        [SerializeField] private float _shopLightIntensity = 1.3f;
-        [SerializeField] private float _shopLightRange = 11f;
-
-        [Header("가로등 (어두워지면 점등)")]
         [Tooltip("이 접두사로 시작하는 프랍의 꼭대기에 라이트를 붙인다")]
         [SerializeField] private string _streetLampNamePrefix = "street lamp";
         [SerializeField] private Color _lampColor = new Color(1f, 0.85f, 0.6f);
         [SerializeField] private float _lampIntensity = 1.2f;
         [SerializeField] private float _lampRange = 12f;
 
-        private readonly List<Light> _nightLights = new List<Light>(); // 매장 조명 + 가로등 (어두우면 켠다)
+        private readonly List<Light> _lampLights = new List<Light>(); // 가로등 (점등 시각이 되면 전부 켠다)
         private Transform _moon;
         private float _initialSunYaw;
         private float _nightBlend;        // 0=낮, 1=밤
-        private float _currentSunElevation; // 시간 기반 태양 고도(도) — 해질녘 조명 점등 판정용
-        private bool _nightLightsOn;
+        private bool _lampsOn;
 
         private void Start()
         {
@@ -80,9 +73,8 @@ namespace Gameplay
 
             _initialSunYaw = _sunLight.transform.eulerAngles.y;
             CreateMoon();
-            CreateShopLights();
             CreateStreetLampLights();
-            SetNightLights(false);
+            SetLampLights(false);
 
             // 기상(새 아침) 시점에는 암전 중이므로 보간 없이 즉시 아침 하늘로 전환한다
             // — 집에서 나오는 순간 이미 해가 떠 있게 하기 위함
@@ -120,11 +112,11 @@ namespace Gameplay
             ApplySun(TimeManager.Instance.CurrentHour);
             ApplyMoon();
 
-            // 점등 조건: 밤이거나, 아직 낮이라도 해질녘(태양 고도가 기준 이하)이면 미리 켠다
-            bool shouldBeOn = _nightBlend > 0.5f || _currentSunElevation < _lightsOnSunElevation;
-            if (shouldBeOn != _nightLightsOn)
+            // 가로등 점등: 점등 시각(기본 17:30)이 되면 전부 켠다 (매장 조명은 항상 켜 둔다)
+            bool lampsShouldBeOn = TimeManager.Instance.CurrentHour >= _lampsOnHour;
+            if (lampsShouldBeOn != _lampsOn)
             {
-                SetNightLights(shouldBeOn);
+                SetLampLights(lampsShouldBeOn);
             }
         }
 
@@ -134,7 +126,6 @@ namespace Gameplay
             // 낮: 일출~일몰 사이를 사인 곡선으로 오르내리는 태양 고도
             float dayProgress = Mathf.Clamp01((hour - SUNRISE_HOUR) / (SUNSET_HOUR - SUNRISE_HOUR));
             float dayElevation = Mathf.Sin(dayProgress * Mathf.PI) * _maxSunElevation;
-            _currentSunElevation = dayElevation; // 해질녘 조명 점등 판정에 사용
             Quaternion dayRotation = Quaternion.Euler(Mathf.Max(dayElevation, 4f), _initialSunYaw, 0f);
 
             // 일몰 부근에서는 색이 붉어지고 강도가 줄어드는 보정
@@ -191,22 +182,6 @@ namespace Gameplay
             moonGo.SetActive(false);
         }
 
-        /// <summary>지정 위치들에 매장 천장 포인트 라이트를 만든다.</summary>
-        private void CreateShopLights()
-        {
-            if (_shopLightPositions == null)
-            {
-                return;
-            }
-
-            var parent = new GameObject("ShopLights").transform;
-            parent.SetParent(transform, false);
-            foreach (Vector3 position in _shopLightPositions)
-            {
-                _nightLights.Add(CreatePointLight(parent, position, _shopLightColor, _shopLightIntensity, _shopLightRange));
-            }
-        }
-
         /// <summary>이름 접두사로 가로등 프랍을 찾아 꼭대기에 포인트 라이트를 만든다.</summary>
         private void CreateStreetLampLights()
         {
@@ -231,7 +206,7 @@ namespace Gameplay
 
                 Vector3 top = lampRenderer.bounds.center;
                 top.y = lampRenderer.bounds.max.y - 0.3f;
-                _nightLights.Add(CreatePointLight(lampRoot, top, _lampColor, _lampIntensity, _lampRange));
+                _lampLights.Add(CreatePointLight(lampRoot, top, _lampColor, _lampIntensity, _lampRange));
             }
             Debug.Log($"[DayNightVisuals] 가로등 라이트 {visited.Count}개 생성");
         }
@@ -251,14 +226,14 @@ namespace Gameplay
             return pointLight;
         }
 
-        private void SetNightLights(bool on)
+        private void SetLampLights(bool on)
         {
-            _nightLightsOn = on;
-            foreach (Light nightLight in _nightLights)
+            _lampsOn = on;
+            foreach (Light lampLight in _lampLights)
             {
-                if (nightLight != null)
+                if (lampLight != null)
                 {
-                    nightLight.enabled = on;
+                    lampLight.enabled = on;
                 }
             }
         }

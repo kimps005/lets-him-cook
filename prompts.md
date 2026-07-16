@@ -2072,3 +2072,91 @@
 - **세부 변경점**:
   - 씬 파일은 그대로 두고(에디터에서 UI 작업 편의 유지) 런타임 시작 시 코드로 닫는 방식 — 인게임 컨트롤러와 동일 패턴
   - 검증(플레이 모드): 시작 시 닫힘, 설정 버튼으로 열기, X 버튼으로 닫기 모두 정상, 콘솔 에러 0건
+
+## 📌 74단계: 인공 달 제거 · 팁 시스템 제거 · 결제(돈) 시스템 도입
+- **지시 프롬프트 원문**: "지금 밤 되면 인공 달이랑 조명이랑 같이 보여 걍 인공달 없애서 조명을 달 처럼 하던 해야될거같아 그리고 장사 할 때 기존에 팁 에셋 두고 가는거 없애줘. pdf 내용 보고 왼쪽 위 시간 ui 아래에 돈 ui 둬서 손님이 먹고 가면 트레이만 남기고 가고, 그 트레이 위에 +@$ 뜨면서 돈 ui에 돈 들어오게 해줘."
+- **ADR 요약**: ① 달 구체(Unlit 스피어)를 제거하고 프로시저럴 스카이박스가 밤 라이트 방향에 그리는 디스크 하나만 달로 사용. ② 팁 시스템(Tip.cs, TipSettings, Seat 팁 잠금, 스포너 주입)을 전면 제거 — 좌석은 점유 여부만으로 배정. ③ 수입 모델은 밸런스 문서(LetsHimCook_밸런스정리.pdf) §3 정가 기준: 식사 완료 시 주문 품목 정가 합계를 지급, 이탈 손님은 $0(기회손실만). MoneyManager는 씬 오브젝트가 필요 없는 정적 클래스로, HUD는 기존 TimeHudUI와 동일한 코드 조립+폴링 패턴으로 설계.
+
+### 🕒 [2026-07-16 14:53] - 인공 달 제거 · 팁 제거 · 돈 UI/결제 연출 추가
+- **변경 목적**: 밤에 인공 달 구체와 스카이박스 디스크가 이중으로 보이는 문제 해소, 팁 줍기 동선 제거, 매출이 눈에 보이는 경제 루프(결제 → +$ 팝업 → 잔액 HUD) 구축
+- **수정/추가된 파일**:
+  - [DayNightVisuals.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/DayNightVisuals.cs) (수정 — 달 구체 생성/배치 로직 제거)
+  - [Tip.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Tip.cs) (삭제 — TipSettings 포함)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — SpawnTip 제거, 식사 완료 시 PayForMeal: 정가 합계 입금 + 트레이 위 +$ 팝업)
+  - [Seat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Seat.cs) (수정 — 팁 잠금(HasTip/PlaceTip/ClearTip) 제거)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — TipSettings 필드/주입 제거)
+  - [MoneyManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyManager.cs) (신규 — 정적 지갑, 플레이 시작 시 잔액 초기화)
+  - [MoneyPopup.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyPopup.cs) (신규 — 트레이 위 "+$N" 월드 텍스트, 1.4초 상승·페이드)
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (신규 — 시간 HUD 아래 잔액 패널, TimeSystem에 부착)
+  - [Tip_Dollar_Easy.prefab](file:///C:/mainproject/Assets/Assets_Used/Tip_Dollar_Easy.prefab) · [Tip_Dollar_Hard.prefab](file:///C:/mainproject/Assets/Assets_Used/Tip_Dollar_Hard.prefab) (수정 — 삭제된 Tip 스크립트 참조 제거)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 스포너 팁 설정 제거, TimeSystem에 MoneyHudUI 부착)
+- **세부 변경점**:
+  - 결제 트리거는 식사 완료(UpdateEating 종료) 시점 — 트레이는 기존대로 테이블에 남고 그 위로 +$ 팝업이 떠오름
+  - 세트메뉴는 Order.Items 전 품목 정가 합산 (예: 치즈버거 세트 $20+$5+$5 = $30)
+  - 인내심 소진 이탈 손님은 결제 경로를 타지 않음 — 밸런스 문서의 "실제 현금 손실 $0" 모델 그대로
+
+## 📌 75단계: 결제 연출 강화 · 택배 운반 입고 · 진열대 2열 적재 · 편의 조정
+- **지시 프롬프트 원문**: "트레이 위에 +@$ 뜨는거 좀 더 크게 해주고, 왼쪽 위에 돈 ui에도 +@$도 뜨게 해줘. 그리고 택배 F 누르면 들어지고, 주방 와서 F 누르면 창고에 재고 수 만큼 재고 채워지게 해줘. 그리고 지금 매장 조명 6개 있던거 사라져서 조명 다시 되돌려주고, 팔 길이 1만큼만 늘려줘. 창고에서 재료 꺼낼 떄 위에서부터 꺼내지게 해주고, 바닥 오염물 나오는건 꺼줘. 나중에 다시 키게. 그리고 진열대에 진열대 높이 넘어갈 것 같으면 재료 뒤로 보내주고, 재료 꺼낼 땐 앞 줄 위에서부터 꺼내고, 앞줄 다 꺼내면 뒷 줄 앞으로 밀어줘."
+- **ADR 요약**: ① 택배는 원격 개봉 대신 "운반" 동선으로 변경 — 상자에 PickupableItem을 붙여 기존 조준-F 줍기 규약을 재사용하고, 들고 있는 상태의 F는 재료통 4m 이내에서만 입고로 동작. ② 진열대(IngredientBin)는 단일 스택을 앞줄/뒷줄 2열로 확장 — 렌더러 바운드 기반 높이 예측으로 진열대 높이(_maxStackHeight, 기본 0.5m) 초과분을 뒷줄로 보내고, 꺼내기는 앞줄 LIFO, 앞줄 소진 시 뒷줄 전체를 앞줄로 승격. ③ 조명 복구/컴파일 검증은 Unity MCP로 에디터에서 직접 수행하고 씬 저장까지 완료.
+
+### 🕒 [2026-07-16 15:54] - 결제 연출 강화 · 택배 운반 입고 · 진열대 2열 적재 · 편의 조정
+- **변경 목적**: 결제 피드백 가시성 향상, 택배 개봉을 운반 상호작용으로 변경, 진열대 재고가 유리 높이를 뚫고 쌓이는 문제 해결, 조작 편의(팔 길이) 개선
+- **수정/추가된 파일**:
+  - [MoneyPopup.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyPopup.cs) (수정 — 팝업 크기 2배 이상: characterSize 0.02→0.045)
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정 — 잔액 증가 시 패널 우측 "+$N" 1.5초 표시·페이드, 연속 수입 누적)
+  - [DeliveryBox.cs](file:///C:/mainproject/Assets/Scripts/DeliveryBox.cs) (수정 — F로 집어 들고 재료통 4m 이내에서 F로 일괄 입고하는 운반 동선으로 재설계)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 팔 길이 _pickupRange 2→3)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — 앞줄/뒷줄 2열 적재, 높이 초과 시 뒷줄, 앞줄 위에서부터 꺼내기·소진 시 뒷줄 승격, 상호작용 범위 2→3)
+  - [ContaminationSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/ContaminationSpawner.cs) (수정 — 오염 생성 기본 꺼짐, F10으로 재활성)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — ShopLight 중앙 2개 추가로 6개 복구, 플레이어/재료통 9곳 범위 값 3으로 갱신)
+- **세부 변경점**:
+  - 택배: 빈손 조준-F = 들기(Player_ItemPickup 규약 재사용), 든 상태 F = 주방 판정(입고 대상 재료통과 수평 4m) 후 신청 수량만큼 입고
+  - 진열대 승격 로직은 뒷줄 순서를 유지한 채 앞줄 앵커에 재적재 — 시각적 순간이동 1회로 처리(별도 애니메이션 없음)
+  - 검증: Unity MCP로 스크립트 컴파일 에러 0건 확인, 씬 저장 완료
+
+## 📌 76단계: 트레이 증설 · 주문서 인내심 게이지 · 차량 탑승자 · 재료 결제 시스템
+- **지시 프롬프트 원문**: "트레이 갯수 3개 더 늘려주고, 손님 인내심 게이지를 화면 오른쪽 위 ui 주문서에서도 볼 수 있게 해줘. 자동차랑, 오토바이에 사람 태워줘. 그리고 내가 준 pdf에 햄버거 레시피가 이상했는데 (…정정 레시피 6종…) 이게 맞고, 저 레시피를 대입해서 다시 생각해줘. 결제창 ui에 비용도 써주고, 재료들 결제하면 플레이어 돈에서 돈 나가게 해줘. 지금 콜라랑 감튀는 원가가 안 정해져있는데 이것들도 그냥 마진율 90% 나오게 원가 정해줘"
+- **ADR 요약**: ① 정정 레시피 6종은 기존 메뉴 에셋 레시피와 완전 일치함을 검증 — 정가(10/15/15/15/20/25) 변경 불요. ② 콜라·감자튀김 원가는 마진 90% 기준 각 $0.5로 확정(문서 수치, 별도 코드 반영 없음 — 자판/튀김기 재고 시스템 도입 시 사용). ③ 재료 결제는 MoneyManager를 float로 확장(원가 $0.1~0.4 단위)하고 TrySpend 추가, 키오스크가 기결제액과의 차액만 청구/환불하는 방식으로 재확정 이중청구를 방지. ④ 주문서 인내심 게이지는 Order.Customer.PatienceNormalized를 매 프레임 폴링해 하단 바(초록→빨강)로 표시. ⑤ 차량 탑승자는 SimplePeople2 프리팹을 차량 자식으로 배치하고 팔 관절(Arm_jnt)을 회전시켜 T포즈 해소 — Unity MCP 스크린샷 루프로 위치 검증.
+
+### 🕒 [2026-07-16 16:15] - 트레이 +3 · 주문서 인내심 게이지 · 차량 탑승자 4명 · 재료 결제
+- **변경 목적**: 서빙 물량 확보, 손님 대기 상태의 원거리 가시성, 거리 활기 연출, 재료비 지출 경제 루프 완성
+- **수정/추가된 파일**:
+  - [MoneyManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyManager.cs) (수정 — Balance float 전환, TrySpend 추가)
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정 — 소수점 금액 표기)
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정 — 주문서 하단 인내심 게이지 바)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — 낱개 원가(_unitCost) 필드/프로퍼티)
+  - [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정 — 행별 개당 원가·합계·보유 현금 표시, 잔액 부족 안내, 확정 콜백 bool화)
+  - [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs) (수정 — 확정 시 차액 결제/환불, 배달 시 기결제액 리셋)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 서빙 트레이 8→11개, 재료통 9곳 원가 입력, 차량 4대에 운전자/라이더 배치)
+- **세부 변경점**:
+  - 재료 원가(밸런스 문서 §2 기준): 번 상/하 각 $0.1(합 $0.2), 패티·치즈·베이컨 $0.4, 양상추·토마토·양파·피클 $0.2
+  - 레시피 검증: 정정 레시피 6종 = 기존 에셋과 일치, 가격 변경 없음 / 콜라·감튀 원가 $0.5(마진 90%) 문서 확정
+  - 검증: Unity MCP 컴파일 에러 0건, 차량 4대 탑승자 스크린샷 확인, 씬 저장 완료
+
+## 📌 77단계: 창고(선반 칸) 시스템 — 위에서부터 꺼내기 · 택배 창고 입고 · 콜라/감자 주문 · 진열대 높이 수정
+- **지시 프롬프트 원문**: "지금 창고에 있는 것들 위에서부터 안 꺼내져 진열대 왜이래 처음엔 3줄만 쌓였다가 그 다음줄은 진열대천장을 초과하질 않나... 앞엔 너무 낮고 뒤엔 뚜껑이 뚫려. 지금 택배 가지고 F 눌렀는데 창고가 아니라 진열대에 쌓이네 창고에 쌓이게 해줘. 그리고 창고에 있는거 내가 위에서부터 꺼내지게 하라했잖아. 마감 하고 재료 시킬 때 콜라랑 감자도 시킬 수 있게 해줘."
+- **ADR 요약**: 창고(Storage/Shelf_A~C·Drinks·Bacon)가 라벨(TextMesh)+낱개 PickupableItem 더미로만 존재하고 관리 주체가 없던 것이 근본 원인. 신규 ShelfSlot 컴포넌트를 각 ShelfLabel에 부착(이름 끝 재료명 자동 파싱)해 층별 재고를 수거·격자 정돈하고, ① 꺼내기는 Player_ItemPickup의 조준 결과를 RedirectToTop으로 맨 위 아이템에 재지정, ② 택배(DeliveryBox)·신청(SupplyKiosk/UI)은 IngredientBin 기준에서 재료명(string) 기준의 ShelfSlot 집계로 전환 — 감자·음료 슬롯이 자동 포함됨, ③ 입고 복제는 프리팹 참조 없이 시작 재고 1개를 비활성 템플릿으로 보관해 해결. 진열대(IngredientBin)는 유리 높이 실측(판 1.51→유리 2.49)으로 _maxStackHeight 0.5→0.85 상향, 뒷줄에도 높이 제한 적용(둘 다 차면 수납 거절).
+
+### 🕒 [2026-07-16 17:03] - 창고 선반 칸 시스템 구축 및 진열대 적재 수정
+- **변경 목적**: 창고 재고의 관리 주체 부재로 인한 무질서(떠 있는 더미, 아무거나 집힘), 택배가 진열대로 직행하던 동선 오류, 진열대 유리 초과 적재 문제 해결, 감자·음료 발주 지원
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (신규 — 창고 칸: 층별 재고 수거·격자 정돈, 맨 위 꺼내기 재지정, 템플릿 복제 입고, 재료명별 원가표)
+  - [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정 — SetOrigin: 정돈된 자리를 새 원위치로 갱신)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 조준 아이템이 선반 칸 소속이면 맨 위 아이템으로 재지정)
+  - [DeliveryBox.cs](file:///C:/mainproject/Assets/Scripts/DeliveryBox.cs) (수정 — 입고 대상을 재료통→창고 선반 칸으로 전환)
+  - [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs) · [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정 — 재료명 기준 집계/결제, 감자·음료 행 자동 포함)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — 높이 상한 0.85 실측 반영, 뒷줄도 높이 제한, 원가 필드 제거(창고로 이관))
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — ShelfLabel 15곳에 ShelfSlot 부착, 재료통 9곳 높이 값 갱신)
+- **세부 변경점**:
+  - 창고 칸 규격: 칸당 최대 25개, 격자 = 가로 열 × 앞뒤 2줄 × 위로 층, 같은 재료가 여러 칸이면 신청 시 합산 표시·순서대로 입고
+  - 원가: 기존 §2 단가 + 감자·음료 $0.5 (마진 90% 역산)
+  - 검증(플레이 모드): 선반 5개 전부 격자 정돈 스크린샷 확인, 콘솔 에러/경고 0건, 씬 저장 완료
+
+### 🕒 [2026-07-16 17:15] - (정정) 창고 원래 배치 보존 — 재정렬 제거
+- **변경 목적**: 77단계에서 임의로 넣은 "격자 재정돈"이 씬에 배치된 창고 재고의 원래 모양을 바꿔버림 — 사용자가 원한 것은 꺼내는 순서와 입고 자동화뿐이었음
+- **수정/추가된 파일**: [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — 기존 아이템을 절대 이동시키지 않도록 재설계)
+- **세부 변경점**:
+  - 씬에 원래 놓여 있던 위치/회전을 "자리표(앵커)"로만 기억 (y 오름차순) — 시작 시 아이템 이동 없음
+  - 꺼내기 = 가장 높은 자리부터, 택배 입고 = 빈 자리(낮은 곳부터)에 복제 배치 → 원래 모양 그대로 복원
+  - 칸 수용량 = 원래 자리 수 (예: 양상추 20, 토마토 5) — 신청 상한도 이에 따름
+  - 검증(플레이 모드): 선반 배치가 씬 원본과 동일함을 스크린샷으로 확인, 콘솔 에러 0건

@@ -28,7 +28,7 @@ namespace Gameplay
         [SerializeField] private KeyCode _toggleKey = KeyCode.F10;
 
         private float _spawnTimer;
-        private bool _spawningEnabled = true;
+        private bool _spawningEnabled = false; // 기본 꺼짐 (기획 조정 중) — F10으로 다시 켠다
 
         private void Start()
         {

@@ -7,7 +7,8 @@ namespace Scripts
     /// 진열대의 재료통 한 칸 (김밥천국식 재료 보관 방식).
     /// 통마다 담을 수 있는 재료 1종이 지정되어 있으며, 재료를 손에 들고 통을 조준해 F를 누르면
     /// 통에 채워지고(수량 +1), 빈손으로 조준해 F를 누르면 하나 꺼내 손에 들려준다(수량 -1).
-    /// 수량은 통 위에 실제 재료 모형이 쌓이는 것으로 시각화된다.
+    /// 수량은 통 위에 실제 재료 모형이 쌓이는 것으로 시각화된다 — 앞줄부터 쌓고 진열대 높이를
+    /// 넘길 것 같으면 뒷줄로 보내며, 꺼낼 땐 앞줄 위에서부터 꺼내고 앞줄이 비면 뒷줄을 당겨온다.
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
     /// "꺼내자마자 같은 프레임에 다시 처리되는" 이중 처리를 방지한다.
     /// </summary>
@@ -28,18 +29,22 @@ namespace Scripts
         [SerializeField] private int _maxCount = 10;
         [SerializeField] private int _initialCount = 0;
 
+        [Tooltip("진열대(유리) 높이 — 이 높이를 넘길 것 같으면 뒷줄로, 뒷줄도 차면 수납 거절 (실측: 판 1.51 → 유리 최고점 2.49)")]
+        [SerializeField] private float _maxStackHeight = 0.85f;
+
         [Header("라벨 설정")]
         [Tooltip("칸 앞뒤에 표시할 재료 이름 (예: 썰린 치즈)")]
         [SerializeField] private string _displayName;
         [SerializeField] private float _labelCharacterSize = 0.014f;
 
-        // 재고 모형을 쌓기 시작할 지점의 로컬 오프셋 — 칸 뒤쪽(조립대 방향, -z) 끝.
-        // 조립 동선이 진열대 뒤편에 있으므로 꺼내기 쉽도록 뒤에서부터 배치한다.
-        private static readonly Vector3 STOCK_LOCAL_OFFSET = new Vector3(0f, 0f, -1.1f);
+        // 재고 모형을 쌓는 줄의 로컬 오프셋 — 조립 동선이 진열대 뒤편(-z)에 있으므로
+        // 꺼내기 쉬운 -z 끝이 "앞줄"이고, 그보다 손님 쪽(+z)이 "뒷줄"이다.
+        private static readonly Vector3 FRONT_ROW_LOCAL_OFFSET = new Vector3(0f, 0f, -1.1f);
+        private static readonly Vector3 BACK_ROW_LOCAL_OFFSET = new Vector3(0f, 0f, -0.72f);
 
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
-        [SerializeField] private float _interactRange = 2f;
+        [SerializeField] private float _interactRange = 3f;
         [SerializeField] private float _aimRayDistance = 8f;
 
         private Player_ItemPickup _itemPickup;
@@ -47,29 +52,34 @@ namespace Scripts
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
 
-        // 재고 시각화 모형 리스트 — 리스트 길이가 곧 현재 수량이며, 순서가 곧 쌓인 순서다
-        private readonly List<GameObject> _stockVisuals = new List<GameObject>();
+        // 재고 시각화 모형 — 앞줄/뒷줄 두 스택. 길이 합이 곧 수량이며, 각 리스트의 순서가 쌓인 순서다
+        private readonly List<GameObject> _frontRow = new List<GameObject>();
+        private readonly List<GameObject> _backRow = new List<GameObject>();
 
         /// <summary>현재 통에 담긴 재료 수량.</summary>
-        public int Count => _stockVisuals.Count;
+        public int Count => _frontRow.Count + _backRow.Count;
 
         /// <summary>통의 최대 수용량. 신청 UI가 수량 상한으로 사용한다.</summary>
         public int MaxCount => _maxCount;
 
-        /// <summary>재료 표시 이름. 신청 UI가 항목명으로 사용한다.</summary>
+        /// <summary>재료 표시 이름. 로그/실패 사유 표기에 사용한다.</summary>
         public string DisplayName => _displayName;
 
         /// <summary>
-        /// 재고를 지정 수만큼 입고한다 (택배 배달 등 외부 공급 전용).
-        /// 최대치를 넘는 초과분은 버려지며, 실제 입고된 수를 반환한다.
+        /// 재고를 지정 수만큼 입고한다 (외부 공급 전용).
+        /// 최대치나 진열대 높이를 넘는 초과분은 버려지며, 실제 입고된 수를 반환한다.
         /// </summary>
         public int AddStock(int count)
         {
-            int space = _maxCount - _stockVisuals.Count;
-            int added = Mathf.Clamp(count, 0, space);
-            for (int i = 0; i < added; i++)
+            int space = Mathf.Clamp(count, 0, _maxCount - Count);
+            int added = 0;
+            for (int i = 0; i < space; i++)
             {
-                AddStockVisual();
+                if (!TryAddStockVisual())
+                {
+                    break; // 두 줄 모두 진열대 높이까지 찼다
+                }
+                added++;
             }
             return added;
         }
@@ -99,7 +109,10 @@ namespace Scripts
 
             for (int i = 0; i < Mathf.Min(_initialCount, _maxCount); i++)
             {
-                AddStockVisual();
+                if (!TryAddStockVisual())
+                {
+                    break; // 초기 재고가 진열대 높이를 넘는 만큼은 생략한다
+                }
             }
         }
 
@@ -208,7 +221,7 @@ namespace Scripts
                 return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
             }
 
-            int space = _maxCount - _stockVisuals.Count;
+            int space = _maxCount - Count;
             if (space <= 0)
             {
                 return ActionResult.Fail(ActionResult.REASON_BIN_FULL, "최대 " + _maxCount + "개");
@@ -221,10 +234,21 @@ namespace Scripts
                     "이 통의 재료(" + _displayName + ")가 아님: " + held.name);
             }
 
-            int insertCount = Mathf.Min(space, held.UnitCount);
-            for (int i = 0; i < insertCount; i++)
+            // 수량 상한과 진열대 높이(앞줄→뒷줄) 안에서 들어가는 만큼만 수납한다
+            int insertCount = 0;
+            int insertLimit = Mathf.Min(space, held.UnitCount);
+            for (int i = 0; i < insertLimit; i++)
             {
-                AddStockVisual();
+                if (!TryAddStockVisual())
+                {
+                    break;
+                }
+                insertCount++;
+            }
+
+            if (insertCount == 0)
+            {
+                return ActionResult.Fail(ActionResult.REASON_BIN_FULL, "진열대 높이까지 가득 참");
             }
 
             // 낱개 소모 — 전부 소모됐으면 실물 자체를 정리한다 (통은 "종류+수량"만 저장)
@@ -243,7 +267,7 @@ namespace Scripts
         /// </summary>
         public ActionResult TakeFrom(Actor actor)
         {
-            if (_stockVisuals.Count == 0)
+            if (Count == 0)
             {
                 return ActionResult.Fail(ActionResult.REASON_BIN_EMPTY, _displayName + " 재고 없음");
             }
@@ -278,23 +302,42 @@ namespace Scripts
             return ActionResult.Ok(item.name + " 꺼냄 (재고 " + Count + "/" + _maxCount + ")", transform);
         }
 
-        /// <summary>재고 모형 하나를 스택 맨 위에 추가한다. (콜라이더 제거 — 에임 레이는 통 콜라이더가 받는다)</summary>
-        private void AddStockVisual()
+        /// <summary>
+        /// 재고 모형 하나를 추가한다 — 다음 개가 진열대 높이를 넘길 것 같으면 뒷줄로 보내고,
+        /// 뒷줄마저 높이까지 찼으면 실패(false)를 반환한다.
+        /// </summary>
+        private bool TryAddStockVisual()
         {
-            // 재고는 칸의 뒤쪽 끝(조립대 방향)에 쌓는다 — 뒤편에서 조립하며 꺼내기 쉽게
-            Vector3 anchor = transform.TransformPoint(STOCK_LOCAL_OFFSET);
-
-            // 새 모형의 바닥이 현재 스택 꼭대기(비었으면 통 바닥)에 오도록 배치한다
-            float baseY = transform.position.y;
-            if (_stockVisuals.Count > 0)
+            List<GameObject> row;
+            if (RowHasHeightRoom(_frontRow))
             {
-                Renderer topRenderer = _stockVisuals[_stockVisuals.Count - 1].GetComponentInChildren<Renderer>();
-                if (topRenderer != null)
-                {
-                    baseY = topRenderer.bounds.max.y;
-                }
+                row = _frontRow;
+            }
+            else if (RowHasHeightRoom(_backRow))
+            {
+                row = _backRow; // 앞줄이 진열대 높이에 닿았다 — 뒷줄로 보낸다
+            }
+            else
+            {
+                return false; // 두 줄 모두 진열대 높이까지 찼다
             }
 
+            Vector3 offset = row == _frontRow ? FRONT_ROW_LOCAL_OFFSET : BACK_ROW_LOCAL_OFFSET;
+            float baseY = row.Count > 0 ? GetRowTopY(row) : transform.position.y;
+            row.Add(CreateStockVisual(transform.TransformPoint(offset), baseY));
+            return true;
+        }
+
+        /// <summary>이 줄에 하나를 더 쌓아도 진열대 높이를 넘지 않는지 판정한다.</summary>
+        private bool RowHasHeightRoom(List<GameObject> row)
+        {
+            return row.Count == 0 ||
+                   GetRowTopY(row) + GetTopItemHeight(row) <= transform.position.y + _maxStackHeight;
+        }
+
+        /// <summary>지정 앵커 자리의 스택 꼭대기(baseY) 위에 재고 모형 하나를 생성한다. (콜라이더 제거 — 에임 레이는 통 콜라이더가 받는다)</summary>
+        private GameObject CreateStockVisual(Vector3 anchor, float baseY)
+        {
             GameObject visual = Instantiate(_itemPrefab, new Vector3(anchor.x, baseY, anchor.z), Quaternion.identity, transform);
             foreach (Collider visualCollider in visual.GetComponentsInChildren<Collider>())
             {
@@ -310,15 +353,67 @@ namespace Scripts
                 visual.transform.position += Vector3.up * (baseY + 0.002f - visualRenderer.bounds.min.y);
             }
 
-            _stockVisuals.Add(visual);
+            return visual;
         }
 
-        /// <summary>스택 맨 위의 재고 모형 하나를 제거한다.</summary>
+        /// <summary>줄의 현재 꼭대기 높이(월드 y). 비었거나 렌더러가 없으면 통 바닥 높이.</summary>
+        private float GetRowTopY(List<GameObject> row)
+        {
+            if (row.Count > 0)
+            {
+                Renderer topRenderer = row[row.Count - 1].GetComponentInChildren<Renderer>();
+                if (topRenderer != null)
+                {
+                    return topRenderer.bounds.max.y;
+                }
+            }
+            return transform.position.y;
+        }
+
+        /// <summary>줄 맨 위 모형의 높이 — 다음 개를 쌓았을 때의 높이 예측에 쓴다.</summary>
+        private float GetTopItemHeight(List<GameObject> row)
+        {
+            Renderer topRenderer = row[row.Count - 1].GetComponentInChildren<Renderer>();
+            return topRenderer != null ? topRenderer.bounds.size.y : 0.1f;
+        }
+
+        /// <summary>앞줄 맨 위의 재고 모형 하나를 제거한다. 앞줄이 다 비면 뒷줄을 앞으로 당겨온다.</summary>
         private void RemoveTopStockVisual()
         {
-            GameObject top = _stockVisuals[_stockVisuals.Count - 1];
-            _stockVisuals.RemoveAt(_stockVisuals.Count - 1);
+            List<GameObject> row = _frontRow.Count > 0 ? _frontRow : _backRow;
+            GameObject top = row[row.Count - 1];
+            row.RemoveAt(row.Count - 1);
             Destroy(top);
+
+            if (_frontRow.Count == 0 && _backRow.Count > 0)
+            {
+                PromoteBackRow();
+            }
+        }
+
+        /// <summary>뒷줄 재고 전체를 앞줄 자리로 옮겨 아래에서부터 다시 쌓는다.</summary>
+        private void PromoteBackRow()
+        {
+            Vector3 anchor = transform.TransformPoint(FRONT_ROW_LOCAL_OFFSET);
+            float baseY = transform.position.y;
+            foreach (GameObject visual in _backRow)
+            {
+                Renderer visualRenderer = visual.GetComponentInChildren<Renderer>();
+                if (visualRenderer != null)
+                {
+                    Vector3 boundsOffset = visualRenderer.bounds.center - visual.transform.position;
+                    visual.transform.position = new Vector3(
+                        anchor.x - boundsOffset.x, visual.transform.position.y, anchor.z - boundsOffset.z);
+                    visual.transform.position += Vector3.up * (baseY + 0.002f - visualRenderer.bounds.min.y);
+                    baseY = visualRenderer.bounds.max.y; // 이동 직후의 바운드 기준으로 다음 개의 바닥을 잡는다
+                }
+                else
+                {
+                    visual.transform.position = new Vector3(anchor.x, baseY, anchor.z);
+                }
+                _frontRow.Add(visual);
+            }
+            _backRow.Clear();
         }
     }
 }

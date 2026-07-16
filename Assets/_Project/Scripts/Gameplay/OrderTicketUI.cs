@@ -40,6 +40,7 @@ namespace Gameplay
             public RectTransform Root;
             public Image Header;
             public Text StateLabel;
+            public Image PatienceFill; // 하단 인내심 게이지 (남은 비율만큼 왼쪽부터 채워진다)
         }
 
         private RectTransform _canvasRect;
@@ -73,6 +74,24 @@ namespace Gameplay
             foreach (TicketView ticket in _tickets)
             {
                 ticket.Order.StateChanged -= HandleOrderStateChanged;
+            }
+        }
+
+        private void Update()
+        {
+            // 대기/조리 중인 주문서의 인내심 게이지를 손님 상태와 동기화한다 (초록→빨강)
+            foreach (TicketView ticket in _tickets)
+            {
+                if (ticket.PatienceFill == null || ticket.Order.Customer == null ||
+                    (ticket.Order.State != OrderState.Pending && ticket.Order.State != OrderState.Cooking))
+                {
+                    continue;
+                }
+
+                float patience = ticket.Order.Customer.PatienceNormalized;
+                ticket.PatienceFill.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(patience), 1f);
+                ticket.PatienceFill.color = Color.Lerp(
+                    new Color(0.85f, 0.25f, 0.2f), new Color(0.35f, 0.75f, 0.35f), patience);
             }
         }
 
@@ -230,12 +249,28 @@ namespace Gameplay
                 string.Join("\n", itemNames), isSetOrder ? 13 : 18, FontStyle.Bold, _bodyTextColor, TextAnchor.MiddleCenter);
             menuLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
 
+            // 하단 인내심 게이지: 어두운 배경 띠 + 남은 비율만큼 채워지는 바
+            GameObject gaugeGo = CreateChildRect("PatienceGauge", rootRect,
+                new Vector2(0.5f, 0f), new Vector2(0f, 5f), new Vector2(TICKET_WIDTH - 10f, 6f));
+            gaugeGo.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.25f);
+
+            GameObject fillGo = new GameObject("Fill");
+            RectTransform fillRect = fillGo.AddComponent<RectTransform>();
+            fillRect.SetParent(gaugeGo.transform, false);
+            fillRect.anchorMin = Vector2.zero;
+            fillRect.anchorMax = Vector2.one; // Update에서 x가 남은 비율로 줄어든다
+            fillRect.offsetMin = Vector2.zero;
+            fillRect.offsetMax = Vector2.zero;
+            Image fill = fillGo.AddComponent<Image>();
+            fill.color = new Color(0.35f, 0.75f, 0.35f);
+
             TicketView view = new TicketView
             {
                 Order = order,
                 Root = rootRect,
                 Header = header,
-                StateLabel = stateLabel
+                StateLabel = stateLabel,
+                PatienceFill = fill
             };
             return view;
         }

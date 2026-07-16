@@ -70,7 +70,6 @@ namespace Gameplay
         private Transform _exitPoint;
         private MenuItemData[] _menuChoices;
         private Action<Customer> _onDespawn;
-        private TipSettings _tipSettings;
         private float _stateTimer;
         private bool _isInitialized;
         private float _angryFlashTimer; // 오답 서빙 직후 화남 리액션(배지 붉게) 남은 시간
@@ -93,11 +92,11 @@ namespace Gameplay
         private int _returnIndex;
 
         /// <summary>
-        /// 스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지/팁 설정을 주입한다.
+        /// 스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지를 주입한다.
         /// seat이 null이면 만석 상태이므로 매장 밖 대기(WaitingOutside)에서 시작하며,
         /// 이후 스포너가 AssignSeat으로 좌석을 배정해야 입장한다 (기획서 §5-①).
         /// </summary>
-        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, TipSettings tipSettings = null, OrderCounter orderCounter = null, Transform counterGapWaypoint = null, float setMenuChance = 0f)
+        public void Initialize(Seat seat, Transform exitPoint, MenuItemData[] menuChoices, Action<Customer> onDespawn, Transform[] doorWaypoints = null, OrderCounter orderCounter = null, Transform counterGapWaypoint = null, float setMenuChance = 0f)
         {
             // 방어적 검증: 필수 참조가 없으면 FSM이 동작할 수 없으므로 즉시 비활성화한다
             if (exitPoint == null || menuChoices == null || menuChoices.Length == 0)
@@ -110,7 +109,6 @@ namespace Gameplay
             _exitPoint = exitPoint;
             _menuChoices = menuChoices;
             _onDespawn = onDespawn;
-            _tipSettings = tipSettings;
             _setMenuChance = setMenuChance;
 
             // 정문 경유지는 선택 사항 — 없으면(빈 배열/null) 기존처럼 스폰 지점→좌석 직행 동선으로 동작한다
@@ -490,10 +488,43 @@ namespace Gameplay
                 return;
             }
 
-            Debug.Log($"[Customer] {name}: 식사 완료, 팁을 남기고 퇴장");
+            Debug.Log($"[Customer] {name}: 식사 완료, 결제하고 퇴장");
+            // 결제 팝업 위치는 트레이 위 — FinishMeal이 트레이 참조를 정리하기 전에 잡아둔다
+            Vector3 payPopupPosition = _deliveredTray != null
+                ? _deliveredTray.transform.position + Vector3.up * 0.25f
+                : transform.position + Vector3.up * 1.5f;
             FinishMeal();
-            SpawnTip();
+            PayForMeal(payPopupPosition);
             BeginLeaving();
+        }
+
+        /// <summary>
+        /// 식사값을 결제한다: 주문 품목 정가 합계(밸런스 문서 §3)를 지갑(MoneyManager)에 넣고,
+        /// 테이블에 남은 트레이 위로 "+$" 팝업을 띄운다. 이탈 손님은 이 경로를 타지 않으므로 수입이 없다.
+        /// </summary>
+        private void PayForMeal(Vector3 popupPosition)
+        {
+            if (CurrentOrder == null)
+            {
+                return;
+            }
+
+            int total = 0;
+            foreach (MenuItemData item in CurrentOrder.Items)
+            {
+                if (item != null)
+                {
+                    total += item.price;
+                }
+            }
+
+            if (total <= 0)
+            {
+                return;
+            }
+
+            MoneyManager.Add(total);
+            MoneyPopup.Show(popupPosition, total);
         }
 
         /// <summary>
@@ -523,52 +554,6 @@ namespace Gameplay
                 }
                 _deliveredTray = null;
             }
-        }
-
-        /// <summary>
-        /// 식사를 마친 테이블 위에 팁(달러)을 생성한다 (기획서 §5-⑥).
-        /// 쉬운 주문은 낱장, 어려운 주문(재료 수 기준)은 뭉치 프리팹을 사용하며,
-        /// 팁이 수거될 때까지 좌석(테이블)은 새 손님에게 배정되지 않는다.
-        /// </summary>
-        private void SpawnTip()
-        {
-            // 팁 설정이 주입되지 않았거나(구버전 호출) 주문 정보가 없으면 조용히 생략한다
-            if (_tipSettings == null || CurrentOrder == null || CurrentOrder.Menu == null)
-            {
-                return;
-            }
-
-            bool isHardOrder = CurrentOrder.Menu.ingredients != null &&
-                               CurrentOrder.Menu.ingredients.Count >= _tipSettings.hardOrderIngredientCount;
-            GameObject prefab = isHardOrder ? _tipSettings.hardTipPrefab : _tipSettings.easyTipPrefab;
-            if (prefab == null)
-            {
-                return;
-            }
-
-            // 좌석 앞(테이블 중심)의 상판 높이를 레이캐스트로 감지하고, 실패 시 폴백 높이를 쓴다
-            Vector3 tableCenter = _seat.transform.position + _seat.transform.forward * _tipSettings.tableDistance;
-            float surfaceY = _seat.transform.position.y + _tipSettings.fallbackTableHeight;
-            // 시작점은 스탠딩 테이블 상판(약 1.76m)보다 확실히 높게 잡고,
-            // 발밑 높이 수준의 히트(바닥)는 상판이 아닌 것으로 보고 폴백 높이를 유지한다
-            Vector3 rayOrigin = new Vector3(tableCenter.x, _seat.transform.position.y + 3f, tableCenter.z);
-            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 4f, ~0, QueryTriggerInteraction.Ignore)
-                && hit.point.y > _seat.transform.position.y + 0.2f)
-            {
-                surfaceY = hit.point.y;
-            }
-
-            Vector3 tipPosition = new Vector3(tableCenter.x, surfaceY + 0.005f, tableCenter.z);
-            GameObject tipGo = Instantiate(prefab, tipPosition, Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f));
-            tipGo.name = prefab.name;
-
-            Tip tip = tipGo.GetComponent<Tip>();
-            if (tip != null)
-            {
-                tip.Initialize(_seat, _tipSettings.lifetimeSeconds);
-            }
-            _seat.PlaceTip();
-            Debug.Log($"[Customer] {name}: 팁 생성 ({(isHardOrder ? "어려운 주문 — 달러 뭉치" : "쉬운 주문 — 달러 낱장")})");
         }
 
         private void UpdateLeaving()

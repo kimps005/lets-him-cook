@@ -6,7 +6,7 @@ namespace Gameplay
     /// <summary>
     /// TimeManager의 시각에 맞춰 하늘과 조명을 연출한다.
     /// - 태양: 디렉셔널 라이트를 시간에 따라 회전/감쇠 (프로시저럴 스카이박스의 태양 디스크가 자동 연동)
-    /// - 달: 마감(밤)에 태양 반대편 하늘에 발광 구체로 표시
+    ///   밤에는 라이트가 달 방향으로 돌아가므로 스카이박스 디스크가 그대로 달처럼 보인다
     /// - 가로등: "street lamp" 프랍을 자동 탐색해 점등 시각(기본 17:30)에 일괄 점등한다
     /// (매장 천장 조명은 씬의 ShopLights 오브젝트에 상시 켜져 있어 이 스크립트가 관여하지 않는다)
     /// 낮→밤 전환은 블렌드 값을 초 단위로 보간해 부드럽게 진행된다.
@@ -44,7 +44,6 @@ namespace Gameplay
         [SerializeField] private float _lampRange = 12f;
 
         private readonly List<Light> _lampLights = new List<Light>(); // 가로등 (점등 시각이 되면 전부 켠다)
-        private Transform _moon;
         private float _initialSunYaw;
         private float _nightBlend;        // 0=낮, 1=밤
         private bool _lampsOn;
@@ -72,7 +71,6 @@ namespace Gameplay
             }
 
             _initialSunYaw = _sunLight.transform.eulerAngles.y;
-            CreateMoon();
             CreateStreetLampLights();
             SetLampLights(false);
 
@@ -110,7 +108,6 @@ namespace Gameplay
             _nightBlend = Mathf.MoveTowards(_nightBlend, targetBlend, Time.deltaTime / _transitionSeconds);
 
             ApplySun(TimeManager.Instance.CurrentHour);
-            ApplyMoon();
 
             // 가로등 점등: 점등 시각(기본 17:30)이 되면 전부 켠다 (매장 조명은 항상 켜 둔다)
             bool lampsShouldBeOn = TimeManager.Instance.CurrentHour >= _lampsOnHour;
@@ -142,44 +139,6 @@ namespace Gameplay
 
             float dayAmbient = Mathf.Lerp(0.8f, 1f, duskFactor); // 해질녘에는 주변광도 살짝 낮춰 실내 조명이 티가 나게
             RenderSettings.ambientIntensity = Mathf.Lerp(dayAmbient, _nightAmbient, _nightBlend);
-        }
-
-        /// <summary>달 구체를 라이트(달빛) 방향의 반대편 하늘에 배치한다. 밤에만 보인다.</summary>
-        private void ApplyMoon()
-        {
-            if (_moon == null)
-            {
-                return;
-            }
-
-            bool visible = _nightBlend > 0.25f;
-            if (_moon.gameObject.activeSelf != visible)
-            {
-                _moon.gameObject.SetActive(visible);
-            }
-
-            if (visible)
-            {
-                Quaternion moonRotation = Quaternion.Euler(_moonElevation, _initialSunYaw + 180f, 0f);
-                Vector3 pivot = new Vector3(15f, 0f, 12f); // 매장 상공 기준
-                _moon.position = pivot - moonRotation * Vector3.forward * 90f;
-            }
-        }
-
-        /// <summary>발광 재질의 달 구체를 만든다 (콜라이더 제거 — 시각 전용).</summary>
-        private void CreateMoon()
-        {
-            GameObject moonGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            moonGo.name = "Moon";
-            Destroy(moonGo.GetComponent<Collider>());
-            moonGo.transform.localScale = Vector3.one * 7f;
-
-            var moonMaterial = new Material(Shader.Find("Unlit/Color"));
-            moonMaterial.color = new Color(0.95f, 0.95f, 0.85f);
-            moonGo.GetComponent<Renderer>().material = moonMaterial;
-
-            _moon = moonGo.transform;
-            moonGo.SetActive(false);
         }
 
         /// <summary>이름 접두사로 가로등 프랍을 찾아 꼭대기에 포인트 라이트를 만든다.</summary>

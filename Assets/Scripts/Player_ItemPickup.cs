@@ -14,7 +14,7 @@ namespace Scripts
     {
         [Header("줍기 설정")]
         [SerializeField] private KeyCode _pickupKey = KeyCode.F;
-        [SerializeField] private float _pickupRange = 2f;
+        [SerializeField] private float _pickupRange = 3f;
 
         [Tooltip("화면 중앙 조준 레이의 최대 사거리 — 3인칭 카메라가 뒤에 있어도 닿도록 여유를 둔다")]
         [SerializeField] private float _aimRayDistance = 8f;
@@ -230,6 +230,9 @@ namespace Scripts
             {
                 return null;
             }
+
+            // 창고 선반 칸의 재고를 조준했으면 그 칸의 맨 위 아이템으로 바꾼다 — 위에서부터 꺼내기
+            item = ShelfSlot.RedirectToTop(item);
 
             // 빈손 전용 줍기 대상(서빙 트레이 등)은 아이템을 든 동안 조준 대상에서 제외한다
             // — 음식을 든 채 트레이를 조준한 F가 "트레이 줍기"가 아닌 "트레이에 적재"로 동작하게 한다

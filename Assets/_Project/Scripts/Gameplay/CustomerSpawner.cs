@@ -51,9 +51,6 @@ namespace Gameplay
         [Tooltip("대기 줄에서 손님 사이의 간격(m)")]
         [SerializeField] private float _waitingSpacing = 1.2f;
 
-        [Header("팁 규칙 (기획서 §5-⑥)")]
-        [SerializeField] private TipSettings _tipSettings;
-
         private readonly List<Customer> _activeCustomers = new List<Customer>();
         private readonly List<Customer> _waitingCustomers = new List<Customer>(); // 매장 밖 대기 줄 (선착순)
         private float _spawnTimer;
@@ -175,7 +172,7 @@ namespace Gameplay
 
             // 외부 아트 에셋 프리팹 원본을 수정하지 않기 위해(팀 룰 4-2) Customer를 런타임에 부착한다
             Customer customer = instance.AddComponent<Customer>();
-            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _tipSettings, _orderCounter, _counterGapWaypoint, _setMenuChance);
+            customer.Initialize(freeSeat, _exitPoint, _menuChoices, HandleCustomerDespawn, _doorWaypoints, _orderCounter, _counterGapWaypoint, _setMenuChance);
             instance.AddComponent<CustomerAnimator>(); // 걷기/착석 프로시저럴 애니메이션
             instance.AddComponent<CustomerStatusUI>(); // 주문번호 배지 + 인내심 게이지
             _activeCustomers.Add(customer);
@@ -237,7 +234,6 @@ namespace Gameplay
         private Seat FindFreeSeat()
         {
             // 좌석 수가 적으므로 선형 탐색 O(n)으로 충분하다.
-            // 팁이 남아 있는 테이블은 사용 불가이므로 IsAvailable로 판정한다 (기획서 §5-⑥)
             // 배열 앞쪽 테이블부터 채워지는 편향을 없애기 위해 빈 좌석 중 하나를 무작위로 고른다.
             int availableCount = 0;
             for (int i = 0; i < _seats.Length; i++)

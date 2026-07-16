@@ -107,6 +107,14 @@ namespace Scripts
             _originParent = transform.parent;
         }
 
+        /// <summary>정리 시스템(창고 선반 칸 등)이 아이템의 원위치를 새 자리로 갱신할 때 호출한다.</summary>
+        public void SetOrigin(Vector3 position, Quaternion rotation, Transform parent)
+        {
+            _originPosition = position;
+            _originRotation = rotation;
+            _originParent = parent;
+        }
+
         /// <summary>아이템을 게임 시작 시점의 자리(부모/위치/회전)로 되돌려놓는다.</summary>
         public void ReturnToOrigin()
         {

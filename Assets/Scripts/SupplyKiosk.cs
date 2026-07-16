@@ -30,8 +30,9 @@ namespace Scripts
         private UnityEngine.Camera _camera;
         private SupplyOrderUI _orderUi;
 
-        // 확정된 신청 내역 — 다음날 아침 배달로 소진된다
-        private readonly Dictionary<IngredientBin, int> _pendingOrder = new Dictionary<IngredientBin, int>();
+        // 확정된 신청 내역 (재료명 → 수량) — 다음날 아침 배달로 소진된다
+        private readonly Dictionary<string, int> _pendingOrder = new Dictionary<string, int>();
+        private float _paidTotal; // 현재 신청 내역에 대해 이미 결제된 금액 — 재확정 시 차액만 청구/환불한다
 
         private void Start()
         {
@@ -88,28 +89,73 @@ namespace Scripts
             }
         }
 
-        /// <summary>씬의 재료통 목록을 모아 신청 UI를 연다.</summary>
+        /// <summary>창고 선반 칸(ShelfSlot)들을 재료명으로 집계해 신청 UI를 연다.</summary>
         private void OpenOrderUi()
         {
-            var bins = new List<IngredientBin>(FindObjectsByType<IngredientBin>(FindObjectsSortMode.None));
-            bins.Sort((a, b) => string.Compare(a.DisplayName, b.DisplayName, System.StringComparison.Ordinal));
-            _orderUi.Open(bins, _pendingOrder, HandleOrderConfirmed);
+            var rowsByName = new Dictionary<string, SupplyOrderUI.RowInfo>();
+            foreach (ShelfSlot slot in ShelfSlot.All)
+            {
+                if (!rowsByName.TryGetValue(slot.IngredientName, out SupplyOrderUI.RowInfo row))
+                {
+                    row = new SupplyOrderUI.RowInfo { Name = slot.IngredientName, UnitCost = slot.UnitCost };
+                    rowsByName[slot.IngredientName] = row;
+                }
+                row.Stock += slot.Count;
+                row.MaxCount += slot.MaxCount;
+            }
+
+            if (rowsByName.Count == 0)
+            {
+                Debug.LogWarning("[SupplyKiosk] 창고 선반 칸(ShelfSlot)이 씬에 없어 신청 UI를 열 수 없습니다.", this);
+                return;
+            }
+
+            var rows = new List<SupplyOrderUI.RowInfo>(rowsByName.Values);
+            rows.Sort((a, b) => string.Compare(a.Name, b.Name, System.StringComparison.Ordinal));
+            _orderUi.Open(rows, _pendingOrder, HandleOrderConfirmed, _paidTotal);
         }
 
-        /// <summary>확정된 신청 내역을 저장한다 — 다음날 아침 배달된다.</summary>
-        private void HandleOrderConfirmed(Dictionary<IngredientBin, int> order)
+        /// <summary>
+        /// 확정된 신청 내역을 결제하고 저장한다 — 다음날 아침 배달된다.
+        /// 재확정이면 기결제액과의 차액만 청구(부족 시 false)하거나 환불한다.
+        /// </summary>
+        private bool HandleOrderConfirmed(Dictionary<string, int> order)
         {
+            // 재료비 합계 계산 (밸런스 문서 §2: 낱개 원가 × 수량)
+            float newTotal = 0f;
+            int count = 0;
+            foreach (KeyValuePair<string, int> entry in order)
+            {
+                if (entry.Value > 0)
+                {
+                    newTotal += entry.Value * ShelfSlot.GetUnitCost(entry.Key);
+                    count += entry.Value;
+                }
+            }
+
+            // 결제: 늘어난 만큼만 청구, 줄었으면 환불 — 잔액이 부족하면 신청 자체를 취소한다
+            float delta = newTotal - _paidTotal;
+            if (delta > 0f && !MoneyManager.TrySpend(delta))
+            {
+                Debug.Log($"[SupplyKiosk] 잔액 부족 — 추가 결제 ${delta:0.##} 필요 (보유 ${MoneyManager.Balance:0.##})");
+                return false;
+            }
+            if (delta < 0f)
+            {
+                MoneyManager.Add(-delta); // 수량을 줄인 만큼 환불
+            }
+            _paidTotal = newTotal;
+
             _pendingOrder.Clear();
-            int total = 0;
-            foreach (KeyValuePair<IngredientBin, int> entry in order)
+            foreach (KeyValuePair<string, int> entry in order)
             {
                 if (entry.Value > 0)
                 {
                     _pendingOrder[entry.Key] = entry.Value;
-                    total += entry.Value;
                 }
             }
-            Debug.Log($"[SupplyKiosk] 재료 신청 확정: {_pendingOrder.Count}종 {total}개 — 내일 아침 배달");
+            Debug.Log($"[SupplyKiosk] 재료 신청 확정: {_pendingOrder.Count}종 {count}개, 결제 ${newTotal:0.##} — 내일 아침 배달");
+            return true;
         }
 
         /// <summary>새 아침(DayStarted): 신청 내역이 있으면 가게 앞에 택배 상자를 놓는다.</summary>
@@ -128,8 +174,9 @@ namespace Scripts
             }
 
             DeliveryBox box = boxGo.AddComponent<DeliveryBox>();
-            box.Initialize(new Dictionary<IngredientBin, int>(_pendingOrder));
+            box.Initialize(new Dictionary<string, int>(_pendingOrder));
             _pendingOrder.Clear();
+            _paidTotal = 0f; // 결제분이 배달로 소진됐다 — 다음 신청은 0부터 다시 계산
             Debug.Log("[SupplyKiosk] 택배 도착 — 가게 앞 상자를 확인하세요");
         }
 

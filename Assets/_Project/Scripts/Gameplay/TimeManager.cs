@@ -87,6 +87,37 @@ namespace Gameplay
                 return;
             }
             Instance = this;
+
+            // 이어하기(Continue)로 진입했다면 저장된 진행도를 복원한다.
+            // 새 게임이면 PendingLoad 가 false 이므로 기본값(1일차 08:00 준비 단계)으로 시작한다.
+            if (SaveManager.PendingLoad)
+            {
+                RestoreFromSave();
+                SaveManager.PendingLoad = false; // 복원은 1회만 수행
+            }
+        }
+
+        /// <summary>
+        /// SaveManager 에 저장된 진행도(며칠차/시각/단계)를 현재 상태에 주입한다.
+        /// 값만 복원하며, 저장 시점의 손님·주문 등 씬 오브젝트 상태는 복원 대상이 아니다.
+        /// </summary>
+        private void RestoreFromSave()
+        {
+            if (!SaveManager.TryGetSavedProgress(out int day, out float hour, out int phaseInt))
+            {
+                return; // 세이브가 없으면 기본값 유지
+            }
+
+            Day = Mathf.Max(1, day);
+            CurrentHour = hour;
+            // 저장된 정수가 정의되지 않은 enum 값이 되지 않도록 유효 범위로 방어
+            Phase = (DayPhase)Mathf.Clamp(phaseInt, (int)DayPhase.Preparation, (int)DayPhase.Closed);
+
+            // 영업 단계에서 이미 주문 마감(17:30)을 지난 시점에 저장했다면,
+            // 복원 직후 Update 가 마감 이벤트를 중복 발행하지 않도록 플래그를 맞춰둔다.
+            _lastOrderNotified = Phase == DayPhase.Open && CurrentHour >= LAST_ORDER_HOUR;
+
+            Debug.Log($"[TimeManager] 이어하기 — {Day}일차 {GetClockText()} ({Phase}) 복원");
         }
 
         private void OnDestroy()

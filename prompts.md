@@ -1991,3 +1991,50 @@
 - **변경 목적**: 도마의 가상 슬롯 3개가 겹쳐 보이던 문제 — 도마가 y축 90도 회전 + 스케일 (2,1,3)이라 transform.right가 짧은 깊이 방향(-z)을 가리켰음
 - **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — 가상 슬롯 축을 렌더러 월드 바운드의 긴 수평 축(x/z)으로 자동 결정, 간격 0.2→0.3)
 - **세부 변경점**: 회전/비균등 스케일과 무관하게 항상 가로(ㅇ ㅇ ㅇ)로 배치, 씬에 _virtualSlotSpacing 직렬화 값 없음 확인(코드 기본값 적용)
+
+
+## 📌 72단계: 저장하기 / 이어하기 (진행도 세이브 시스템)
+
+**사용자 지시 프롬프트 원문**
+> 메인메뉴에 지금 시작하기, 설정, 게임 끝내기? 이렇게 있잖아 근데 이어하기가 거기에 추가되어서 게임했던 걸 저장할 수 있는 기능이 있으면 좋겠고, 인게임에선 esc 눌렀을 때 뜨는 세팅패널에 저장하기 기능이 추가되면 좋겠어 (+ 단일 슬롯, 저장 대상: 진행도/스테이지)
+
+**에이전트 기술적 해결책 및 ADR 요약**
+- **제약**: Maps 씬 파일은 절대 수정 금지(타 팀원 작업 영역). 따라서 복원 로직을 씬 오브젝트가 아닌 코드 레벨에서만 처리.
+- **ADR-1 저장 매체 = PlayerPrefs**: 저장 대상이 진행도 3값(Day/CurrentHour/Phase)뿐이라 JSON 직렬화 인프라 도입은 과잉. 기존 SettingsManager 도 PlayerPrefs 를 쓰므로 규약 일관성 확보.
+- **ADR-2 SaveManager = 순수 static 클래스**: 세이브는 씬 비종속 앱 전역 서비스. MonoBehaviour 로 만들어 씬에 배치하면 Maps.unity 를 건드리게 되므로 static 으로 격리. `PendingLoad` static 플래그가 씬 전환 너머로 "이어하기 진입" 신호를 전달.
+- **ADR-3 복원 주체 = TimeManager 자신**: Maps 로드 후 새로 생성된 TimeManager 가 Awake 에서 PendingLoad 를 읽고 스스로 값을 주입 → Maps 씬에 복원용 오브젝트 불필요(씬 파일 미접촉).
+- **범위 한계**: 진행도(며칠차/시각/단계)만 복원. 저장 시점의 손님·주문·인벤토리 등 씬 오브젝트 상태는 복원 대상 아님(OrderManager/CustomerSpawner 직렬화는 별도 대규모 작업).
+- **미완**: MainMenu 이어하기 버튼 GameObject 배치·배선, 세팅 패널 저장 버튼 배치·배선은 Unity MCP 재연결 필요. 컴파일 검증도 에디터 필요.
+
+### 🕒 [2026-07-16 04:17] - 세이브 시스템 코어 코드 작성 (에디터 오프라인)
+- **변경 목적**: 저장하기/이어하기 기능의 코드 뼈대 구축 (UI 배치 제외)
+- **수정/추가된 파일**:
+  - [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (신규 — PlayerPrefs 기반 세이브 코어)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — Awake 복원 훅 + RestoreFromSave)
+  - [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — continueButton 필드·활성화 로직·ContinueGame)
+- **세부 변경점**:
+  - SaveManager: `PendingLoad` 플래그, `HasSave`, `SaveCurrentProgress`(TimeManager.Instance 값 저장), `TryGetSavedProgress`, `DeleteSave`
+  - TimeManager: Awake 에서 PendingLoad 시 Day/CurrentHour/Phase 복원, enum 범위 clamp, `_lastOrderNotified` 정합성 보정, 복원 후 플래그 리셋
+  - MainMenuUI: 세이브 존재 시에만 이어하기 버튼 interactable, 새 게임은 PendingLoad=false, 이어하기는 PendingLoad=true 후 Maps 로드
+  - 남은 작업: MainMenu 이어하기 버튼 + 세팅 패널 저장 버튼 UI 배치·배선(MCP 필요), 컴파일·플레이 검증(에디터 필요)
+
+### 🕒 [2026-07-16 13:45] - 72단계 완료: 이어하기 버튼·인게임 저장 버튼 UI 배치/배선 (Unity MCP 재연결)
+- **변경 목적**: 전 세션에서 코드만 완성된 세이브 시스템의 남은 UI 작업 마무리 — MainMenu 이어하기 버튼 배치, 인게임 ESC 설정창 저장하기 버튼 추가
+- **수정/추가된 파일**:
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — Button_Continue 생성·배선, 버튼 재정렬)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — Button_Save 추가, 기본 비활성)
+  - [InGameSettingsController.cs](file:///C:/mainproject/Assets/Scripts/UI/InGameSettingsController.cs) (수정 — 저장 버튼 활성화·배선·라벨 피드백)
+- **세부 변경점**:
+  - MainMenu 씬: Button_Start_New 복제로 Button_Continue(라벨 "이어하기") 생성, y=-188 배치(설정 -276, 종료 -364로 88px 간격 유지), MainMenuUI.continueButton 필드 배선
+  - Popup_Setting 프리팹: Btn_Tab_Graphics 템플릿 복제로 Button_Save(200x60, 팝업 우하단 앵커) 추가 — 프리팹 기본값 비활성이라 메인메뉴 설정창에는 노출되지 않음 (Maps 씬 파일 미접촉 원칙 유지)
+  - InGameSettingsController: Start에서 Popup/Button_Save를 활성화하고 SaveManager.SaveCurrentProgress 배선, 결과를 버튼 라벨로 1.5초 피드백("저장 완료!"/"저장 실패" 후 원복)
+  - 검증(플레이 모드): 세이브 없음→이어하기 비활성 확인, 새 게임→설정창 저장 클릭→PlayerPrefs 기록·라벨 "저장 완료!" 확인, 메인메뉴 복귀→이어하기 활성·클릭→Maps 로드 후 "[TimeManager] 이어하기 — 1일차 08:36 (Preparation) 복원" 로그 확인, 콘솔 에러 0건, 테스트 세이브는 삭제해 원상 복구
+  - ⚠️ 미해결(팀 공유 필요): Maps 씬의 Canvas_Settings 오브젝트가 비활성으로 저장되어 있어 실제 플레이에서 ESC 설정창이 아예 열리지 않음(코드에서 켜주는 곳 없음). Maps 씬 수정 금지 제약으로 미조치 — 씬 담당 팀원이 Canvas_Settings를 활성화해야 저장 버튼 포함 설정창이 동작함
+
+### 🕒 [2026-07-16 13:55] - 72단계 후속: Maps 씬 Canvas_Settings 활성화 (사용자 승인 하 1줄 수정)
+- **변경 목적**: Canvas_Settings가 비활성으로 저장되어 있어 인게임 ESC 설정창(저장 버튼 포함)이 아예 열리지 않던 문제 해결 — 사용자 승인 후 진행
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Canvas_Settings m_IsActive 0→1, YAML 직접 편집으로 diff 1줄 제한)
+- **세부 변경점**:
+  - git diff 확인: 1 insertion(+), 1 deletion(-) — 병합 충돌 위험 최소화
+  - 검증(플레이 모드): Maps 진입 시 InGameSettingsController.didStart=True, 팝업 초기 비활성(Start 정상 동작), 열기 시 Button_Save 활성·커서 잠금 해제, 닫기 정상, 콘솔 에러 0건
+  - 편집 전 백업: 스크래치패드 Maps.unity.bak

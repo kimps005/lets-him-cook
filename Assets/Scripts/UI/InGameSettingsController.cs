@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UI;
+using Gameplay;
 
 namespace UI
 {
@@ -15,6 +16,10 @@ namespace UI
         private Scripts.Player_Movement _playerMovement;
         private MonoBehaviour _cameraRig;
         private bool _wasActive = false;
+
+        // 저장 버튼: 프리팹에는 비활성으로 숨겨져 있고 인게임에서만 켠다
+        private TMPro.TextMeshProUGUI _saveButtonLabel;
+        private Coroutine _saveFeedbackRoutine;
 
         private void Start()
         {
@@ -36,6 +41,21 @@ namespace UI
                 if (closeBtn != null)
                 {
                     closeBtn.onClick.AddListener(CloseSettings);
+                }
+
+                // 저장하기 버튼: 프리팹 기본값은 비활성(메인메뉴 노출 방지)이므로
+                // 인게임 씬에서만 여기서 활성화하고 저장 로직을 배선한다.
+                Transform saveTr = settingsPopup.transform.Find("Popup/Button_Save");
+                if (saveTr != null)
+                {
+                    saveTr.gameObject.SetActive(true);
+                    _saveButtonLabel = saveTr.GetComponentInChildren<TMPro.TextMeshProUGUI>(true);
+
+                    Button saveBtn = saveTr.GetComponent<Button>();
+                    if (saveBtn != null)
+                    {
+                        saveBtn.onClick.AddListener(OnClickSave);
+                    }
                 }
 
                 // 시작 시 설정창 비활성화
@@ -99,6 +119,29 @@ namespace UI
         private void OnSettingsClosed()
         {
             SetPlayerControlLocked(false);
+        }
+
+        /// <summary>저장하기 버튼 클릭 — 진행도를 저장하고 버튼 라벨로 결과를 잠시 알려준다.</summary>
+        private void OnClickSave()
+        {
+            bool saved = SaveManager.SaveCurrentProgress();
+
+            if (_saveButtonLabel != null)
+            {
+                if (_saveFeedbackRoutine != null)
+                {
+                    StopCoroutine(_saveFeedbackRoutine);
+                }
+                _saveFeedbackRoutine = StartCoroutine(ShowSaveFeedback(saved ? "저장 완료!" : "저장 실패"));
+            }
+        }
+
+        /// <summary>버튼 라벨을 잠시 결과 문구로 바꿨다가 원래대로 되돌린다.</summary>
+        private System.Collections.IEnumerator ShowSaveFeedback(string message)
+        {
+            _saveButtonLabel.text = message;
+            yield return new WaitForSecondsRealtime(1.5f);
+            _saveButtonLabel.text = "저장하기";
         }
 
         /// <summary>열려 있는 동안 커서를 풀고 이동/시점 스크립트를 잠근다.</summary>

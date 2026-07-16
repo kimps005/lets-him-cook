@@ -25,6 +25,9 @@ namespace UI
         [SerializeField] private Button btnQualityHigh;
         [SerializeField] private Button btnResFHD;
         [SerializeField] private Button btnResHD;
+        [SerializeField] private Button btnFps60;
+        [SerializeField] private Button btnFps120;
+        [SerializeField] private Slider brightnessSlider;
 
         [Header("Audio Settings UI")]
         [SerializeField] private Slider masterVolumeSlider;
@@ -34,6 +37,8 @@ namespace UI
         [Header("Controls Settings UI")]
         [SerializeField] private Slider mouseSensitivitySlider;
         [SerializeField] private TextMeshProUGUI sensitivityValueText;
+        [SerializeField] private Button btnInvertOff;
+        [SerializeField] private Button btnInvertOn;
 
         [Header("Key Bind Buttons")]
         [SerializeField] private Button btnKeyForward;
@@ -49,6 +54,28 @@ namespace UI
         private Button cachedCloseButton = null;
 
         public bool IsRebinding => isRebinding;
+
+        /// <summary>
+        /// 저장된 전역 설정(볼륨/화면 모드/해상도/품질)을 게임 부팅 시 1회 자동 적용한다.
+        /// 설정창 UI가 씬에서 꺼진 채 시작해도(첫 프레임 겹침 방지) 설정값은 즉시 반영되도록
+        /// UI(LoadSettings)와 분리해 둔 부트스트랩. 전역 값이라 앱 실행당 한 번이면 충분하다.
+        /// </summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void ApplySavedSettingsOnBoot()
+        {
+            AudioListener.volume = PlayerPrefs.GetFloat("MasterVolume", 1f);
+            QualitySettings.SetQualityLevel(PlayerPrefs.GetInt("QualityLevel", 2), true);
+
+            int screenMode = PlayerPrefs.GetInt("ScreenMode", 0);
+            Screen.fullScreenMode = screenMode == 2 ? FullScreenMode.Windowed : FullScreenMode.ExclusiveFullScreen;
+
+            int resIndex = PlayerPrefs.GetInt("ResolutionIndex", 0);
+            Screen.SetResolution(resIndex == 1 ? 1280 : 1920, resIndex == 1 ? 720 : 1080, Screen.fullScreenMode);
+
+            int fpsIndex = Mathf.Clamp(PlayerPrefs.GetInt("FrameRateIndex", 1), 0, 1); // 기본 120
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = fpsIndex == 0 ? 60 : 120;
+        }
 
         private void Start()
         {
@@ -68,6 +95,13 @@ namespace UI
 
             if (btnResFHD != null) btnResFHD.onClick.AddListener(() => SetResolution(0));
             if (btnResHD != null) btnResHD.onClick.AddListener(() => SetResolution(1));
+
+            if (btnFps60 != null) btnFps60.onClick.AddListener(() => SetFrameRate(0));
+            if (btnFps120 != null) btnFps120.onClick.AddListener(() => SetFrameRate(1));
+            if (brightnessSlider != null) brightnessSlider.onValueChanged.AddListener(SetBrightness);
+
+            if (btnInvertOff != null) btnInvertOff.onClick.AddListener(() => SetInvertY(0));
+            if (btnInvertOn != null) btnInvertOn.onClick.AddListener(() => SetInvertY(1));
 
             if (masterVolumeSlider != null) masterVolumeSlider.onValueChanged.AddListener(SetMasterVolume);
             if (bgmVolumeSlider != null) bgmVolumeSlider.onValueChanged.AddListener(SetBgmVolume);
@@ -167,9 +201,10 @@ namespace UI
 
         public void ShowTab(int index)
         {
-            if (graphicsPanel != null) graphicsPanel.SetActive(true);
-            if (audioPanel != null) audioPanel.SetActive(true);
-            if (controlsPanel != null) controlsPanel.SetActive(true);
+            // 탭 방식: 선택된 패널만 표시 (한 화면에 전부 나열하지 않음)
+            if (graphicsPanel != null) graphicsPanel.SetActive(index == 0);
+            if (audioPanel != null) audioPanel.SetActive(index == 1);
+            if (controlsPanel != null) controlsPanel.SetActive(index == 2);
 
             SetButtonActiveVisual(tabButtonGraphics, index == 0);
             SetButtonActiveVisual(tabButtonAudio, index == 1);
@@ -182,12 +217,14 @@ namespace UI
             var img = btn.GetComponent<Image>();
             if (img != null)
             {
-                img.color = active ? new Color(0.0f, 0.47f, 0.84f, 1f) : new Color(0.15f, 0.15f, 0.15f, 1f);
+                // 다이너 테마: 활성 = 주황 / 비활성 = 흰색 (흰 버튼 스프라이트에 틴트로 적용)
+                img.color = active ? new Color(0.96f, 0.61f, 0.17f, 1f) : Color.white;
             }
             var txt = btn.GetComponentInChildren<TextMeshProUGUI>();
             if (txt != null)
             {
-                txt.color = active ? Color.white : new Color(0.8f, 0.8f, 0.8f, 1f);
+                // 활성 = 흰 글자 / 비활성 = 진갈색 글자
+                txt.color = active ? Color.white : new Color(0.36f, 0.27f, 0.14f, 1f);
             }
         }
 
@@ -217,6 +254,14 @@ namespace UI
             float sensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             if (mouseSensitivitySlider != null) mouseSensitivitySlider.value = sensitivity;
             SetMouseSensitivity(sensitivity);
+
+            SetFrameRate(PlayerPrefs.GetInt("FrameRateIndex", 1)); // 기본 120
+
+            float brightness = PlayerPrefs.GetFloat(ScreenBrightness.PREF_KEY, 1f);
+            if (brightnessSlider != null) brightnessSlider.value = brightness;
+            SetBrightness(brightness);
+
+            SetInvertY(PlayerPrefs.GetInt("InvertY", 0));
 
             UpdateButtonText("Forward", PlayerPrefs.GetString("Key_Forward", "W"));
             UpdateButtonText("Left", PlayerPrefs.GetString("Key_Left", "A"));
@@ -285,6 +330,36 @@ namespace UI
         private void SetSfxVolume(float value)
         {
             PlayerPrefs.SetFloat("SfxVolume", value);
+            PlayerPrefs.Save();
+        }
+
+        /// <summary>프레임 제한: 0=60, 1=120. V-Sync 를 끄고 targetFrameRate 로 제한한다.</summary>
+        private void SetFrameRate(int index)
+        {
+            index = Mathf.Clamp(index, 0, 1); // 과거 저장값(무제한=2) 방어
+            PlayerPrefs.SetInt("FrameRateIndex", index);
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = index == 0 ? 60 : 120;
+
+            SetButtonActiveVisual(btnFps60, index == 0);
+            SetButtonActiveVisual(btnFps120, index == 1);
+            PlayerPrefs.Save();
+        }
+
+        /// <summary>화면 밝기(0.5~1.5)를 전역 오버레이에 반영한다.</summary>
+        private void SetBrightness(float value)
+        {
+            PlayerPrefs.SetFloat(ScreenBrightness.PREF_KEY, value);
+            ScreenBrightness.Apply(value);
+            PlayerPrefs.Save();
+        }
+
+        /// <summary>마우스 상하 반전: 0=일반, 1=반전. 카메라 스크립트가 PlayerPrefs 를 읽어 적용한다.</summary>
+        private void SetInvertY(int index)
+        {
+            PlayerPrefs.SetInt("InvertY", index);
+            SetButtonActiveVisual(btnInvertOff, index == 0);
+            SetButtonActiveVisual(btnInvertOn, index == 1);
             PlayerPrefs.Save();
         }
 

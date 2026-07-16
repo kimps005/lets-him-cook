@@ -32,6 +32,11 @@ namespace Scripts.Camera
         {
             // 마우스 상하 움직임으로 카메라 피치(pitch)만 조절한다. (좌우 요 회전은 AI 몸통이 담당)
             float mouseY = Input.GetAxis("Mouse Y") * _mousePitchSensitivity;
+            // 설정: 상하 반전 (1이면 반전)
+            if (PlayerPrefs.GetInt("InvertY", 0) == 1)
+            {
+                mouseY = -mouseY;
+            }
             _pitch = Mathf.Clamp(_pitch - mouseY, _minPitch, _maxPitch);
         }
 

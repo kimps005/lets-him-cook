@@ -83,6 +83,11 @@ namespace Scripts.Camera
         {
             _mousePitchSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             float mouseY = Input.GetAxis("Mouse Y") * _mousePitchSensitivity;
+            // 설정: 상하 반전 (1이면 반전)
+            if (PlayerPrefs.GetInt("InvertY", 0) == 1)
+            {
+                mouseY = -mouseY;
+            }
             _pitch = Mathf.Clamp(_pitch - mouseY, _minPitch, _maxPitch);
         }
 

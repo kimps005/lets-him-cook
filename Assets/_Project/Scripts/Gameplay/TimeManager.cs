@@ -201,6 +201,11 @@ namespace Gameplay
             CurrentHour = DAY_START_HOUR;
             Phase = DayPhase.Preparation;
             _lastOrderNotified = false;
+
+            // 하루 단위 자동 저장: 하루를 마치고 다음날 아침으로 넘어온 시점이 저장 지점이다.
+            // (스타듀 밸리 방식 — 수시 저장을 없애고 취침 = 저장으로 통일)
+            SaveManager.SaveCurrentGame();
+
             Debug.Log($"[TimeManager] {Day}일차 아침 (08:00) — 재고 정리 시간");
             DayStarted?.Invoke();
         }

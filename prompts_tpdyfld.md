@@ -1,0 +1,125 @@
+# 프롬프트 & Changelog — tpdyfld
+
+## 📌 1단계: 창고 픽업 버그·ESC 에임 버그 수정 + 테이블/의자 색 변경
+
+**사용자 지시 프롬프트 원문:**
+> 밑 빵 맨 위칸이 안집어지는 버그가 있고, 인게임에서 esc 누르면 esc 패널이 뜨는데 가운데 십자 에임이 안 사라져 이거 버그 고쳐주고, 테이블 색을 왼쪽 위에서 오른쪽, 위에서 아래 순서로 1,3,5 빨간색 테이블로 색 바꿔주고, 2,4,6은 회색 테이블로 바꿔줘. 의자는 좀 밝은 회색? 흰색같은거로 색 바꿔줘 전체다
+
+**기술적 해결책 및 ADR 요약:**
+1. **밑 빵 맨 윗줄 픽업 불가**: ShelfSlot의 층 판정이 고정 범위(라벨 y−0.1 기준 ±0.38)여서, Shelf_C 밑 빵 맨 윗줄(y=1.940)이 밑 빵 층 상한(1.939)을 0.001 초과해 윗 빵 층(하한 1.94)에 잘못 등록됨 → 조준 시 RedirectToTop이 윗 빵 칸으로 재지정되어 밑 빵이 집히지 않았음. 부가로 윗 빵 맨 윗줄(y=2.700)은 부동소수점 오차로 어느 층에도 미등록(재고 집계 누락). **판정 규칙을 "같은 선반 라벨 중 가장 가까운 라벨 소속(최대 거리 0.45)"으로 교체**(보로노이 분할 방식) — 층 경계 아이템도 결정적으로 정확히 배정된다.
+2. **ESC 설정창에서 십자 에임 미숨김**: Crosshair_UI는 캔버스를 코드로 조립만 하고 숨김 API가 없었음 → `SetVisible(bool)` 공개 메서드 추가, InGameSettingsController가 설정창 열림/닫힘(SetPlayerControlLocked)에 맞춰 호출.
+3. **테이블/의자 색**: 프리팹 원본(Assets_Zip)은 수정하지 않고(팀 룰 4-2), 씬의 프리팹 인스턴스별 `m_Materials.Array.data[0]` 오버라이드로 처리. `Assets/_Project/Materials`에 Standard 셰이더 단색 머티리얼 3종(Table_Red / Table_Gray / Chair_LightGray) 신규 생성. Table_01·03·05=빨강, Table_02·04·06=회색, 의자 12개 전부=밝은 회색.
+
+### 🕒 [2026-07-20 06:09] - 창고 픽업·ESC 에임 버그 수정 + 테이블/의자 색 변경
+- **변경 목적**: 밑 빵 맨 윗줄이 집히지 않는 버그와 ESC 설정창에서 십자 에임이 남는 버그 수정, 매장 테이블/의자 색상 변경 요청 반영
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정)
+  - [Crosshair_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Crosshair_UI.cs) (수정)
+  - [InGameSettingsController.cs](file:///C:/mainproject/Assets/Scripts/UI/InGameSettingsController.cs) (수정)
+  - [Table_Red.mat](file:///C:/mainproject/Assets/_Project/Materials/Table_Red.mat) (신규, .meta 포함)
+  - [Table_Gray.mat](file:///C:/mainproject/Assets/_Project/Materials/Table_Gray.mat) (신규, .meta 포함)
+  - [Chair_LightGray.mat](file:///C:/mainproject/Assets/_Project/Materials/Chair_LightGray.mat) (신규, .meta 포함)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - ShelfSlot: `ZONE_HALF_HEIGHT(0.38)` 고정 범위 판정을 제거하고, Start에서 같은 선반의 다른 층 라벨 y를 캐싱한 뒤 `IsInZone`을 "가장 가까운 라벨 소속 + 최대 거리 0.45" 판정으로 교체
+  - Crosshair_UI: 캔버스 오브젝트 참조를 필드로 보관하고 `SetVisible(bool)` 공개 메서드 추가
+  - InGameSettingsController: Crosshair_UI를 Start에서 캐싱, 설정창 열림/닫힘 시 십자 에임 숨김/복원
+  - Maps.unity: 테이블 6개·의자 12개 프리팹 인스턴스에 머티리얼 오버라이드 18건 삽입 (씬 배치·트랜스폼은 변경 없음)
+
+## 📌 2단계: F1 치트머니 + 주문 상한(빈 자리) 제한 + 차량 탑승자 제거
+
+**사용자 지시 프롬프트 원문:**
+> 테스트 할 겸 f1에 누르면 100달러 추가되게 해줘. 그리고 재고는 지금 설치된 수 만큼만 살 수 있게 하자. ex) 현재 창고에 있는 재고가 15개고, 전날에 재고를 3개 남겼으면 12개까지만 주문할 수 있게. 그리고 지금 차에 사람 타 있는게 너무 어색해...
+
+**기술적 해결책 및 ADR 요약:**
+1. **F1 치트**: 항상 씬에 존재하는 MoneyHudUI.Update에서 F1 키다운 감지 → `MoneyManager.Add(100f)`. 별도 컴포넌트를 만들면 씬 부착 작업이 추가로 필요하므로, 잔액 HUD에 테스트 치트를 얹는 최소 변경을 택함 (출시 전 제거 주석 명시).
+2. **주문 상한 = 창고 빈 자리**: SupplyOrderUI의 수량 클램프 상한을 `MaxCount(수용량)`에서 `MaxCount − Stock(빈 자리)`으로 변경. UI를 열 때 불러오는 기존 신청 수량도 같은 상한으로 잘라 재고 변동에 대응. 초과분 결제는 재확정 시 키오스크의 차액 환불 로직이 자동 처리.
+3. **차량 탑승자**: 도로 차량 4대(SI_Prop_Car ×2, Motorbike Red/Blue)의 자식으로 SimplePeople2 캐릭터 프리팹이 Driver/Rider로 세워져 있었음. 프리팹 인스턴스 오버라이드(`m_IsActive: 0`)로 비활성화 — 삭제가 아니므로 추후 앉은 포즈를 잡아 되살리기 쉽다.
+
+### 🕒 [2026-07-20 06:29] - F1 치트머니 + 주문 상한 제한 + 차량 탑승자 비활성화
+- **변경 목적**: 테스트 편의용 치트머니, 창고 빈 자리 초과 주문 방지, 차량에 어색하게 서 있는 탑승자 정리
+- **수정/추가된 파일**:
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정)
+  - [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - MoneyHudUI: Update 첫머리에 F1 키다운 시 $100 추가하는 테스트 치트 삽입
+  - SupplyOrderUI: `GetOrderCap(row) = max(0, MaxCount − Stock)` 헬퍼 추가, ChangeQuantity 클램프 상한과 Open 시 불러온 수량에 적용
+  - Maps.unity: 차량 4대의 Driver/Rider 프리팹 인스턴스에 `m_IsActive: 0` 오버라이드 4건 삽입
+
+## 📌 3단계: 차량 탑승자 착석 포즈 (프로시저럴)
+
+**사용자 지시 프롬프트 원문:**
+> 그럼 의자엔 어케 앉은거야? 앉는 모션 없으면 만들어주고.
+
+**기술적 해결책 및 ADR 요약:**
+- 손님 착석은 애니메이션 클립이 아니라 CustomerAnimator가 뼈대를 직접 회전시키는 프로시저럴 방식임을 확인 (SimplePeople 에셋에 클립 없음). 차량 탑승자에게는 이런 처리가 없었고, 팀원이 씬 오버라이드로 팔 본만 수동 회전해 둔 상태(다리는 직립)라 어색했음.
+- 동일 규약(바인드 포즈 기준 + transform 축 AngleAxis)의 `VehicleRiderPose` 신규 컴포넌트 작성: Start에서 1회 — Animator 비활성화(클립 없는 Animator의 힙 본 간섭 방지), 허벅지 −80°/정강이 +80°/팔 내림 60°+전방 −40°(운전대·핸들 방향) 적용.
+- 부착은 VehiclePatrol.Awake가 자식 중 `Hips_jnt`를 가진 캐릭터에 런타임 AddComponent (CustomerSpawner의 런타임 DI 패턴, 프리팹 원본 무수정).
+- 씬 정리: 2단계의 `m_IsActive: 0` 비활성화 4건 해제(재활성화), 수동 팔 본 회전 오버라이드 8건 제거(새 포즈의 바인드 기준을 오염시키므로). 탑승자 루트 배치(위치/회전/스케일) 오버라이드는 유지.
+
+### 🕒 [2026-07-20 06:45] - 차량 탑승자 착석 포즈 적용
+- **변경 목적**: 차량에 서 있던 탑승자를 손님과 같은 프로시저럴 방식으로 앉히기
+- **수정/추가된 파일**:
+  - [VehicleRiderPose.cs](file:///C:/mainproject/Assets/Scripts/VehicleRiderPose.cs) (신규, .meta 포함)
+  - [VehiclePatrol.cs](file:///C:/mainproject/Assets/Scripts/VehiclePatrol.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - VehicleRiderPose: 착석 각도 4종 SerializeField + Start 1회 포즈 적용, 다리 뼈대 미발견 시 경고 후 건너뜀
+  - VehiclePatrol: Awake에서 Hips_jnt를 가진 자식 캐릭터에 VehicleRiderPose 런타임 부착
+  - Maps.unity: 탑승자 4명 재활성화(m_IsActive 오버라이드 제거) + 팔 본 수동 회전 오버라이드 8건 제거
+
+### 🕒 [2026-07-20 06:52] - 운전자 위치 보정 + 치트 키 F1→F7 변경
+- **변경 목적**: 착석 포즈 적용 후 자동차 운전자가 앞으로 치우쳐 보여 뒤로 보정, 돈 치트 키를 기존 테스트 키(F8~F10) 옆 F7로 정리
+- **수정/추가된 파일**:
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - MoneyHudUI: 돈 추가 치트 키 F1 → F7 (테스트 키 배치 주석 추가: F7 돈 / F8 오픈 / F9 배속 / F10 오염 토글)
+  - Maps.unity: 자동차 운전자 2명(오토바이 제외)의 루트 로컬 z를 −0.2 → 0으로 이동 (차량 뒤쪽으로 0.2m)
+
+### 🕒 [2026-07-20 06:58] - 탑승자 스케일 축소 + 돈 치트 F10 이관 (오염 스포너 비활성화)
+- **변경 목적**: 차량 탑승자 4명이 커 보여 축소, 오염 시스템 미사용 결정에 따라 F10을 돈 추가 치트로 재배정
+- **수정/추가된 파일**:
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - MoneyHudUI: 돈 추가 치트 키 F7 → F10
+  - Maps.unity: 탑승자 4명 스케일 0.7로 통일 (자동차 0.85→0.7 수정, 오토바이는 오버라이드 신규 삽입 1.0→0.7)
+  - Maps.unity: CleaningSystem의 ContaminationSpawner 컴포넌트 m_Enabled 0 (F10 키 충돌 방지 — 삭제 아님, 재사용 시 체크박스만 켜면 됨)
+
+### 🕒 [2026-07-20 07:01] - 파란 오토바이 라이더 높이 보정
+- **변경 목적**: 스케일 축소 후 파란 오토바이 라이더가 낮게 파묻혀 보여 위로 보정
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**: Motorbike_Blue의 Rider 루트 로컬 y −0.95 → −0.75 (0.2 상향, 빨간 오토바이 −0.8과 유사 수준)
+
+### 🕒 [2026-07-20 07:04] - 빨간 오토바이 라이더 높이 보정
+- **변경 목적**: 빨간 오토바이 라이더도 낮아 보여 동일 폭 상향
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**: Motorbike_Red의 Rider 루트 로컬 y −0.8 → −0.6 (0.2 상향)
+
+### 🕒 [2026-07-20 07:07] - 재료 신청 UI: 십자 에임 숨김 + 초과 주문 안내
+- **변경 목적**: 신청 UI 위에 십자 에임이 겹쳐 보이는 문제 해결, 창고 빈 자리 초과 주문 시도 시 사용자 안내
+- **수정/추가된 파일**: [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정)
+- **세부 변경점**:
+  - Crosshair_UI를 Start에서 캐싱, UI 열림/닫힘(SetPlayerControlLocked)에 맞춰 십자 에임 숨김/복원 (설정창과 동일 규약)
+  - [+]로 빈 자리 상한 초과 시도 시 합계 줄에 "○○ 재고가 충분합니다. (창고 n/m)" 안내를 1.5초 표시 후 합계로 복원 (잔액 부족 안내와 동일 위치·방식)
+
+## 📌 4단계: 선반 줄(스택) 단위 독립 꺼내기/되돌려놓기
+
+**사용자 지시 프롬프트 원문:**
+> 이거 다 위에서부터가 아니라 각각 한줄씩 독립적으로 적용해줘. 빵 말고 다른 재고들도! 위에서부터로 바꿔주고, 지금 위에 배치된 빵 빼고 아래에 배치된 빵 뺏다가 다시 위에 배치됐던 빵을 자리에 넣으면 원래 자리로 배치되면서, 빵이 공중에 뜨게돼. 빵 f로 다시 둘 때 아래에서부터 배치될 수있게해줘 지금 말한건 모든 재고에 해당하는 말이야
+
+**기술적 해결책 및 ADR 요약:**
+- 기존 RedirectToTop은 칸(층) 전체에서 가장 높은 아이템으로 재지정 → 조준한 줄과 다른 줄에서 꺼내지는 문제. **앵커의 수평(XZ) 거리 0.25 이내를 같은 세로줄로 판정(COLUMN_MATCH_RADIUS)**하고, 조준한 아이템이 속한 줄 안에서만 최상단을 찾도록 변경.
+- F 되돌려놓기는 PickupableItem.ReturnToOrigin이 원래 자리로 복귀시켜, 아래 자리가 빈 채 위에 얹히는 공중 배치가 발생 → **RedirectReturnToBottom 신설**: 아이템 원위치가 선반 자리표와 일치하면 같은 줄의 가장 낮은 빈 자리로 SetOrigin을 갱신한 뒤 복귀. Player_ItemPickup.TryReturnHeldItem이 ReturnToOrigin 직전에 호출.
+- 줄 단위 위에서 꺼내기 + 아래부터 되돌리기 조합으로 줄이 항상 아래부터 채워진 상태를 유지 — 모든 재료 공통 (ShelfSlot 공통 로직).
+
+### 🕒 [2026-07-20 07:13] - 선반 줄 단위 독립 꺼내기/아래부터 되돌려놓기
+- **변경 목적**: 조준한 줄이 아닌 곳에서 꺼내지는 문제와 F 반납 시 공중 배치되는 문제 수정 (모든 재고 공통)
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정)
+- **세부 변경점**:
+  - ShelfSlot: COLUMN_MATCH_RADIUS(0.25) 상수와 IsSameColumn 판정 추가, RedirectToTop을 조준 줄 한정으로 변경, RedirectReturnToBottom(같은 줄 최저 빈 자리로 원위치 갱신) 신설
+  - Player_ItemPickup: TryReturnHeldItem에서 ReturnToOrigin 직전 ShelfSlot.RedirectReturnToBottom 호출

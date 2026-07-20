@@ -22,6 +22,16 @@ public class VehiclePatrol : MonoBehaviour
     {
         // 모델의 시각적 앞면이 transform.forward와 반대이므로 -forward로 주행
         _dir = -transform.forward;
+
+        // 자식으로 놓인 탑승자(SimplePeople 캐릭터)에게 착석 포즈를 런타임 부착한다
+        // (프리팹 원본 무수정 규약 — CustomerSpawner의 런타임 AddComponent 패턴과 동일)
+        foreach (Transform child in transform)
+        {
+            if (child.Find("Hips_jnt") != null)
+            {
+                child.gameObject.AddComponent<Scripts.VehicleRiderPose>();
+            }
+        }
     }
 
     private void Update()

@@ -15,6 +15,7 @@ namespace UI
 
         private Scripts.Player_Movement _playerMovement;
         private MonoBehaviour _cameraRig;
+        private Scripts.UI.Crosshair_UI _crosshair;
         private bool _wasActive = false;
 
         [Header("메인메뉴 씬 이름")]
@@ -26,7 +27,8 @@ namespace UI
         private void Start()
         {
             _playerMovement = FindFirstObjectByType<Scripts.Player_Movement>();
-            
+            _crosshair = FindFirstObjectByType<Scripts.UI.Crosshair_UI>();
+
             // CameraRig 컴포넌트 자동 캐싱
             var rig = FindFirstObjectByType<Scripts.Camera.CameraRig>();
             if (rig != null)
@@ -176,7 +178,13 @@ namespace UI
         {
             Cursor.lockState = locked ? CursorLockMode.None : CursorLockMode.Locked;
             Cursor.visible = locked;
-            
+
+            // 설정창이 열려 있는 동안 화면 중앙 십자 에임을 숨긴다 (마우스 커서와 겹쳐 혼란을 주는 문제)
+            if (_crosshair != null)
+            {
+                _crosshair.SetVisible(!locked);
+            }
+
             if (_playerMovement != null)
             {
                 _playerMovement.enabled = !locked;

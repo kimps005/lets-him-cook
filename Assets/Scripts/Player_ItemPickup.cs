@@ -325,6 +325,8 @@ namespace Scripts
             _inventory[_heldSlotIndex] = null;
             _heldSlotIndex = -1;
 
+            // 창고 선반 재고라면 같은 줄의 가장 낮은 빈 자리로 돌아가게 한다 (공중 배치 방지)
+            ShelfSlot.RedirectReturnToBottom(item);
             item.ReturnToOrigin();
 
             // 줍기 시 꺼두었던 콜라이더를 다시 활성화하여 상태 대칭을 유지한다.

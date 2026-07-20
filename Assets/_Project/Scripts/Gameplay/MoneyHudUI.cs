@@ -29,6 +29,13 @@ namespace Gameplay
 
         private void Update()
         {
+            // 테스트용 치트: F10으로 $100 추가 (밸런스 검증용 — 출시 전 제거 예정)
+            // 테스트 키 배치: F8 즉시 오픈 / F9 시간 배속 / F10 돈 추가 (기존 F10 오염 토글은 스포너 비활성화로 해제)
+            if (Input.GetKeyDown(KeyCode.F10))
+            {
+                MoneyManager.Add(100f);
+            }
+
             float balance = MoneyManager.Balance;
             _moneyText.text = $"$ {balance:#,0.##}";
 

@@ -30,11 +30,15 @@ namespace Scripts
         /// <summary>UI가 열려 있는지 여부 — 키오스크가 입력 분기에 사용한다.</summary>
         public bool IsOpen { get; private set; }
 
+        private const float NOTICE_SHOW_SECONDS = 1.5f; // 초과 주문 안내가 유지되는 시간
+
         private Canvas _canvas;
         private RectTransform _panel;
         private Font _font;
         private Player_Movement _playerMovement;
         private Behaviour _cameraRig;
+        private Scripts.UI.Crosshair_UI _crosshair;
+        private float _noticeTimer; // 초과 주문 안내 잔여 시간 — 끝나면 합계 표시로 복원
 
         // 행 상태: 재료명 ↔ 수량 텍스트/수량 값
         private readonly List<RowInfo> _rows = new List<RowInfo>();
@@ -53,6 +57,20 @@ namespace Scripts
         {
             _playerMovement = FindFirstObjectByType<Player_Movement>();
             _cameraRig = FindFirstObjectByType<Scripts.Camera.CameraRig>();
+            _crosshair = FindFirstObjectByType<Scripts.UI.Crosshair_UI>();
+        }
+
+        private void Update()
+        {
+            // 초과 주문 안내가 끝나면 합계 표시로 되돌린다
+            if (_noticeTimer > 0f)
+            {
+                _noticeTimer -= Time.deltaTime;
+                if (_noticeTimer <= 0f && IsOpen)
+                {
+                    UpdateTotalText();
+                }
+            }
         }
 
         /// <summary>신청 UI를 연다. 이전에 확정해 둔 수량이 있으면 그대로 보여준다.</summary>
@@ -71,7 +89,9 @@ namespace Scripts
             _quantities.Clear();
             foreach (RowInfo row in _rows)
             {
-                _quantities[row.Name] = pendingOrder.TryGetValue(row.Name, out int saved) ? saved : 0;
+                int saved = pendingOrder.TryGetValue(row.Name, out int pending) ? pending : 0;
+                // 이전 확정 이후 재고가 늘었을 수 있으므로 불러온 수량도 빈 자리 상한으로 잘라낸다
+                _quantities[row.Name] = Mathf.Min(saved, GetOrderCap(row));
             }
 
             EnsureEventSystem();
@@ -142,6 +162,12 @@ namespace Scripts
         {
             Cursor.lockState = locked ? CursorLockMode.None : CursorLockMode.Locked;
             Cursor.visible = locked;
+
+            // 신청 UI가 열려 있는 동안 화면 중앙 십자 에임을 숨긴다 (설정창과 동일 규약)
+            if (_crosshair != null)
+            {
+                _crosshair.SetVisible(!locked);
+            }
             if (_playerMovement != null)
             {
                 _playerMovement.enabled = !locked;
@@ -213,10 +239,27 @@ namespace Scripts
 
         private void ChangeQuantity(RowInfo row, int delta)
         {
-            // 상한: 창고 수용량 (배달 시점 초과분은 어차피 버려지므로 애초에 못 고르게 한다)
-            _quantities[row.Name] = Mathf.Clamp(_quantities[row.Name] + delta, 0, row.MaxCount);
+            // 상한: 창고 빈 자리 수 (남은 재고가 자리를 차지하므로, 수용량 15에 재고 3이면 12개까지만)
+            int cap = GetOrderCap(row);
+
+            // 빈 자리를 초과하는 주문 시도 — 수량은 그대로 두고 안내만 잠시 띄운다
+            if (delta > 0 && _quantities[row.Name] >= cap)
+            {
+                _totalText.text = $"{row.Name} 재고가 충분합니다.  (창고 {row.Stock}/{row.MaxCount})";
+                _totalText.color = new Color(1f, 0.55f, 0.35f);
+                _noticeTimer = NOTICE_SHOW_SECONDS;
+                return;
+            }
+
+            _quantities[row.Name] = Mathf.Clamp(_quantities[row.Name] + delta, 0, cap);
             _quantityTexts[row.Name].text = _quantities[row.Name].ToString();
             UpdateTotalText();
+        }
+
+        /// <summary>이 재료의 주문 가능 상한 = 창고 수용량 − 현재 재고 (빈 자리 수).</summary>
+        private static int GetOrderCap(RowInfo row)
+        {
+            return Mathf.Max(0, row.MaxCount - row.Stock);
         }
 
         private static RectTransform CreateRect(string rectName, RectTransform parent, Vector2 anchor, Vector2 anchoredPosition, Vector2 size)

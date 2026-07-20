@@ -171,3 +171,44 @@
   - 왼쪽 페이지: 해금 메뉴 전부(일차 순 정렬) — 2·3일차 메뉴도 해금되면 왼쪽에 합류
   - 오른쪽 페이지: "해금 예정" 제목 + 잠긴 메뉴를 회색으로 "이름 ??? · n일차 해금" 표기 (레시피 숨김), 전부 해금되면 안내 문구
   - 부제 "재료는 아래 → 위 순서"를 왼쪽 페이지로 이동
+
+### 🕒 [2026-07-20 17:15] - 레시피 북 다듬기 + 탈진 시 대쉬 잠금
+- **변경 목적**: 올인원버거 레시피가 페이지를 뚫는 문제, 잠긴 메뉴 이름 노출로 스포일러 되는 문제, 스테미너 0에서도 달릴 수 있는 문제 수정
+- **수정/추가된 파일**:
+  - [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정)
+  - [Player_Movement.cs](file:///C:/mainproject/Assets/Scripts/Player_Movement.cs) (수정)
+- **세부 변경점**:
+  - RecipeBookUI: 한 줄 텍스트가 페이지 폭을 넘으면 preferredWidth 실측으로 글자 크기 비례 축소 (RecipeBoard.FitTextWidth 규약)
+  - RecipeBookUI: 잠긴 메뉴를 "??? 버거 · n일차 해금"으로 이름까지 은닉, 전부 해금 시 문구 "COMING SOON.."으로 교체
+  - Player_Movement: 탈진(Exhausted) 히스테리시스 도입 — 스테미너 0 도달 시 대쉬 잠금, 회복 기준치(_dashRecoveryThreshold 30) 이상 회복해야 해제 (기존엔 0에서도 프레임 단위 자동회복분을 소모하며 달릴 수 있었음)
+
+### 🕒 [2026-07-20 17:20] - 레시피 북 확대 (자동 축소로 작아진 글씨 해결)
+- **변경 목적**: 올인원버거 줄이 자동 축소로 너무 작아져 가독성 저하 — 책 자체를 키워 축소 없이 표시
+- **수정/추가된 파일**: [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정)
+- **세부 변경점**: 책 1400×640 → 1700×760 (가장 긴 레시피가 폰트 26으로 축소 없이 들어가는 실측 폭), 본문 24→26, 제목 36→42, 부제/안내 20~22→22~24, 줄 간격 72→78 (자동 축소는 안전장치로 유지)
+
+## 📌 6단계: 길거리 행인 생성기
+
+**사용자 지시 프롬프트 원문:**
+> 길거리 사람 생성기도 만들어줘. 손님 말고 그냥 길에 다니는 사람들
+
+**기술적 해결책 및 ADR 요약:**
+- `PedestrianSpawner`(씬 컴포넌트) + `Pedestrian`(런타임 부착) 구조 — CustomerSpawner의 런타임 DI 패턴 재사용. 손님 시스템과 완전히 분리된 배경 NPC(상호작용 없음).
+- 보행: X축 왕복이 아닌 순환(도로 끝→반대편 끝 순간이동, VehiclePatrol과 동일 규약). 인도 라인은 z 배열로 지정(기본 −3/−4.3/−14 — 손님 스폰 길가 z=−3 실측 기준), 속도·방향·외형·시작 위상 무작위.
+- 걷기 애니메이션: CustomerAnimator와 동일한 바인드 포즈 기준 뼈대 직접 제어(다리 ±25°, 팔 반대 위상 30°, 팔 내림 75°) — SimplePeople 에셋에 클립이 없기 때문.
+- 씬 배치: 루트에 PedestrianSpawner 오브젝트 신설, 외형 프리팹은 CustomerSpawner의 손님 프리팹 5종을 그대로 참조(마을 주민 = 잠재 손님 느낌).
+
+### 🕒 [2026-07-20 17:32] - 길거리 행인 생성기 추가
+- **변경 목적**: 거리 생동감을 위한 배경 행인 NPC (손님과 무관)
+- **수정/추가된 파일**:
+  - [Pedestrian.cs](file:///C:/mainproject/Assets/Scripts/Pedestrian.cs) (신규, .meta 포함)
+  - [PedestrianSpawner.cs](file:///C:/mainproject/Assets/Scripts/PedestrianSpawner.cs) (신규, .meta 포함)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 루트에 PedestrianSpawner 오브젝트 + SceneRoots 등록)
+- **세부 변경점**:
+  - Pedestrian: X축 순환 보행 + 절차적 걷기 스윙, Animator 비활성화, 뼈대 미발견 시 스윙만 생략
+  - PedestrianSpawner: 시작 시 6명 생성 (프리팹/라인/속도/방향 무작위), 인스펙터에서 수·범위·라인 조정 가능
+
+### 🕒 [2026-07-20 17:36] - 행인 수 축소
+- **변경 목적**: 행인이 많아 보여 6명 → 3명으로 축소
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity), [PedestrianSpawner.cs](file:///C:/mainproject/Assets/Scripts/PedestrianSpawner.cs) (기본값 동기화)
+- **세부 변경점**: 씬의 _pedestrianCount 6 → 3, 스크립트 기본값도 3으로 통일

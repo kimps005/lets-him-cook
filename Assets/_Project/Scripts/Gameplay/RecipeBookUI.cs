@@ -19,10 +19,11 @@ namespace Gameplay
         [SerializeField] private KeyCode _toggleKey = KeyCode.Tab;
 
         // 펼친 책 레이아웃 치수 (px, 1920×1080 기준)
-        private const float BOOK_WIDTH = 1400f;
-        private const float BOOK_HEIGHT = 640f;
+        // 폭 1700: 가장 긴 레시피(올인원버거)가 글자 축소 없이 폰트 26으로 한 줄에 들어가는 실측 폭
+        private const float BOOK_WIDTH = 1700f;
+        private const float BOOK_HEIGHT = 760f;
         private const float PAGE_MARGIN = 24f; // 표지 테두리 + 가운데 책등 폭
-        private const float ROW_STEP = 72f;    // 메뉴 한 줄 간격
+        private const float ROW_STEP = 78f;    // 메뉴 한 줄 간격
 
         private Canvas _canvas;
         private Font _font;
@@ -107,40 +108,40 @@ namespace Gameplay
 
             Color lockedGray = new Color(0.6f, 0.57f, 0.51f); // 종이 위 잠금 표시용 회색
 
-            CreateText(leftPage, "레시피 북", 36, FontStyle.Bold, ink,
-                new Vector2(0.5f, 1f), new Vector2(0f, -50f), new Vector2(pageWidth - 60f, 48f), TextAnchor.MiddleCenter);
-            CreateText(leftPage, "재료는 아래 → 위 순서", 20, FontStyle.Normal, inkSoft,
-                new Vector2(0.5f, 1f), new Vector2(0f, -92f), new Vector2(pageWidth - 60f, 32f), TextAnchor.MiddleCenter);
-            CreateText(rightPage, "해금 예정", 28, FontStyle.Bold, lockedGray,
-                new Vector2(0.5f, 1f), new Vector2(0f, -54f), new Vector2(pageWidth - 60f, 48f), TextAnchor.MiddleCenter);
+            CreateText(leftPage, "레시피 북", 42, FontStyle.Bold, ink,
+                new Vector2(0.5f, 1f), new Vector2(0f, -56f), new Vector2(pageWidth - 60f, 54f), TextAnchor.MiddleCenter);
+            CreateText(leftPage, "재료는 아래 → 위 순서", 24, FontStyle.Normal, inkSoft,
+                new Vector2(0.5f, 1f), new Vector2(0f, -102f), new Vector2(pageWidth - 60f, 36f), TextAnchor.MiddleCenter);
+            CreateText(rightPage, "해금 예정", 32, FontStyle.Bold, lockedGray,
+                new Vector2(0.5f, 1f), new Vector2(0f, -60f), new Vector2(pageWidth - 60f, 54f), TextAnchor.MiddleCenter);
 
             // 왼쪽 페이지: 해금된 메뉴 전부 — 한 메뉴 = 한 줄(줄바꿈 금지)
             for (int i = 0; i < unlockedMenus.Count; i++)
             {
-                float y = -140f - i * ROW_STEP;
+                float y = -156f - i * ROW_STEP;
                 string line = $"<b>{unlockedMenus[i].displayName}</b>   {RecipeBoard.BuildIngredientLine(unlockedMenus[i])}";
-                CreateText(leftPage, line, 24, FontStyle.Normal, ink,
+                CreateText(leftPage, line, 26, FontStyle.Normal, ink,
                     new Vector2(0f, 1f), new Vector2(30f + (pageWidth - 60f) * 0.5f, y),
                     new Vector2(pageWidth - 60f, ROW_STEP), TextAnchor.MiddleLeft, true);
             }
 
-            // 오른쪽 페이지: 아직 잠긴 메뉴 — 회색으로 이름과 해금 일차만 (레시피는 감춘다)
+            // 오른쪽 페이지: 아직 잠긴 메뉴 — 이름까지 "??? 버거"로 가려 플레이어가 예측할 수 없게 한다
             for (int i = 0; i < lockedMenus.Count; i++)
             {
-                float y = -140f - i * ROW_STEP;
-                string line = $"<b>{lockedMenus[i].displayName}</b>   ???  ·  {MenuUnlocks.GetUnlockDay(lockedMenus[i])}일차 해금";
-                CreateText(rightPage, line, 24, FontStyle.Normal, lockedGray,
+                float y = -156f - i * ROW_STEP;
+                string line = $"<b>??? 버거</b>   {MenuUnlocks.GetUnlockDay(lockedMenus[i])}일차 해금";
+                CreateText(rightPage, line, 26, FontStyle.Normal, lockedGray,
                     new Vector2(0f, 1f), new Vector2(30f + (pageWidth - 60f) * 0.5f, y),
                     new Vector2(pageWidth - 60f, ROW_STEP), TextAnchor.MiddleLeft, true);
             }
             if (lockedMenus.Count == 0)
             {
-                CreateText(rightPage, "모든 메뉴가 해금되었습니다!", 24, FontStyle.Normal, lockedGray,
-                    new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(pageWidth - 60f, 40f), TextAnchor.MiddleCenter);
+                CreateText(rightPage, "COMING SOON..", 32, FontStyle.BoldAndItalic, lockedGray,
+                    new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(pageWidth - 60f, 46f), TextAnchor.MiddleCenter);
             }
 
-            CreateText(rightPage, "새 메뉴는 다음 날 해금됩니다  ·  [Tab] 닫기", 20, FontStyle.Normal, inkSoft,
-                new Vector2(0.5f, 0f), new Vector2(0f, 40f), new Vector2(pageWidth - 60f, 34f), TextAnchor.MiddleCenter);
+            CreateText(rightPage, "새 메뉴는 다음 날 해금됩니다  ·  [Tab] 닫기", 22, FontStyle.Normal, inkSoft,
+                new Vector2(0.5f, 0f), new Vector2(0f, 44f), new Vector2(pageWidth - 60f, 36f), TextAnchor.MiddleCenter);
 
             if (_crosshair != null)
             {
@@ -184,10 +185,16 @@ namespace Gameplay
             text.color = color;
             text.alignment = alignment;
 
-            // 한 줄 강제: 레시피가 페이지 폭을 넘어도 줄바꿈하지 않는다 (요청 사양)
+            // 한 줄 강제: 줄바꿈하지 않되, 페이지 폭을 넘는 긴 레시피는 글자 크기를 비례 축소해
+            // 페이지 안에 맞춘다 (RecipeBoard.FitTextWidth와 동일 규약 — 올인원버거 등 긴 레시피 대응)
             if (singleLine)
             {
                 text.horizontalOverflow = HorizontalWrapMode.Overflow;
+                float preferredWidth = text.preferredWidth;
+                if (preferredWidth > rectSize.x)
+                {
+                    text.fontSize = Mathf.FloorToInt(size * rectSize.x / preferredWidth);
+                }
             }
         }
     }

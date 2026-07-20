@@ -32,6 +32,9 @@ namespace Scripts
         [SerializeField] private float _jumpStaminaCost = 15f;
         [SerializeField] private float _staminaRegenPerSecond = 12f;
 
+        [Tooltip("스테미너가 바닥난(탈진) 뒤 대쉬가 다시 가능해지는 회복 기준치")]
+        [SerializeField] private float _dashRecoveryThreshold = 30f;
+
         [Header("Idle 숨쉬기 설정")]
         [SerializeField] private Transform _chestBone;
         [SerializeField] private float _breathSpeed = 1.2f;
@@ -86,6 +89,7 @@ namespace Scripts
 
         private float _currentStamina;
         private bool _isDashing;
+        private bool _isExhausted; // 스테미너가 바닥나 회복 기준치까지 대쉬가 잠긴 상태
 
         private bool _isDancing;
         private bool _isInSpinPhase;
@@ -381,8 +385,9 @@ namespace Scripts
             Vector3 inputDirection = new Vector3(inputX, 0f, inputZ);
             bool isMoving = inputDirection.sqrMagnitude > 0.01f;
 
-            // 대쉬는 "이동 중 + 대쉬 키 유지 + 스테미너 잔량"이 모두 충족될 때만 발동한다.
-            _isDashing = isMoving && Input.GetKey(_dashKey) && _currentStamina > 0f;
+            // 대쉬는 "이동 중 + 대쉬 키 유지 + 스테미너 잔량 + 탈진 아님"이 모두 충족될 때만 발동한다.
+            // (탈진 게이트가 없으면 바닥나도 매 프레임 자동회복분을 소모하며 계속 달릴 수 있다)
+            _isDashing = isMoving && Input.GetKey(_dashKey) && _currentStamina > 0f && !_isExhausted;
 
             Vector3 horizontalMove = Vector3.zero;
             if (isMoving)
@@ -452,6 +457,16 @@ namespace Scripts
             }
 
             _currentStamina = Mathf.Clamp(_currentStamina, 0f, _maxStamina);
+
+            // 탈진 판정: 바닥나면 잠그고, 회복 기준치를 넘어야 다시 대쉬를 허용한다 (히스테리시스)
+            if (_currentStamina <= 0f)
+            {
+                _isExhausted = true;
+            }
+            else if (_isExhausted && _currentStamina >= _dashRecoveryThreshold)
+            {
+                _isExhausted = false;
+            }
         }
 
         /// <summary>

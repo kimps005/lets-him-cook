@@ -37,12 +37,14 @@ namespace Gameplay
         [Tooltip("통로에서 계산대 앞으로 올라가는 경유지 (테이블 열 사이 갭)")]
         [SerializeField] private Transform _counterGapWaypoint;
 
-        [Header("스폰 규칙")]
-        [SerializeField] private float _spawnIntervalSeconds = 25f;
-        [SerializeField] private float _firstSpawnDelaySeconds = 3f;
+        [Header("스폰 규칙 (일차별)")]
+        [Tooltip("일차별 손님 생성 간격(초). 배열 길이를 넘는 일차는 마지막 원소를 재사용한다 (데모: 1~3일차 = 90/45/30)")]
+        [SerializeField] private float[] _dailySpawnIntervals = { 90f, 45f, 30f };
 
-        [Tooltip("하루에 오는 최대 손님 수 — 채우면 다음 날 아침까지 스폰이 멈춘다")]
-        [SerializeField] private int _maxCustomersPerDay = 15;
+        [Tooltip("일차별 하루 최대 손님 수 — 채우면 다음 날 아침까지 스폰이 멈춘다 (데모: 1~3일차 = 5/10/15)")]
+        [SerializeField] private int[] _dailyMaxCustomers = { 5, 10, 15 };
+
+        [SerializeField] private float _firstSpawnDelaySeconds = 3f;
 
         [Header("만석 시 매장 밖 대기 (기획서 §5-①)")]
         [Tooltip("매장 밖에서 동시에 줄 설 수 있는 최대 인원 — 초과분은 스폰을 건너뛴다")]
@@ -62,9 +64,11 @@ namespace Gameplay
             if (_customerPrefabs == null || _customerPrefabs.Length == 0 ||
                 _menuChoices == null || _menuChoices.Length == 0 ||
                 _spawnPoint == null || _exitPoint == null ||
-                _seats == null || _seats.Length == 0)
+                _seats == null || _seats.Length == 0 ||
+                _dailySpawnIntervals == null || _dailySpawnIntervals.Length == 0 ||
+                _dailyMaxCustomers == null || _dailyMaxCustomers.Length == 0)
             {
-                Debug.LogError("[CustomerSpawner] 필수 설정(프리팹/메뉴/지점/좌석)이 비어 있습니다.", this);
+                Debug.LogError("[CustomerSpawner] 필수 설정(프리팹/메뉴/지점/좌석/일차별 스폰 규칙)이 비어 있습니다.", this);
                 enabled = false;
                 return;
             }
@@ -134,7 +138,7 @@ namespace Gameplay
                 return;
             }
 
-            _spawnTimer = _spawnIntervalSeconds;
+            _spawnTimer = GetTodayValue(_dailySpawnIntervals);
 
             // 주문 가능 시간(영업 중 & 17:30 이전)에만 새 손님이 온다 (시간 시스템 없으면 상시 영업)
             if (TimeManager.Instance != null && !TimeManager.Instance.IsOpenForOrders)
@@ -145,10 +149,21 @@ namespace Gameplay
             TrySpawnCustomer();
         }
 
+        /// <summary>
+        /// 일차별 배열에서 오늘(TimeManager.Day)에 해당하는 값을 돌려준다.
+        /// 배열 길이를 넘는 일차는 마지막 원소를 재사용하고, 시간 시스템이 없으면 1일차 값을 쓴다.
+        /// </summary>
+        private static T GetTodayValue<T>(T[] values)
+        {
+            int day = TimeManager.Instance != null ? TimeManager.Instance.Day : 1;
+            int index = Mathf.Clamp(day - 1, 0, values.Length - 1);
+            return values[index];
+        }
+
         private void TrySpawnCustomer()
         {
-            // 하루 손님 상한 — 채웠으면 다음 날 아침(리셋)까지 새 손님이 오지 않는다
-            if (_spawnedToday >= _maxCustomersPerDay)
+            // 하루 손님 상한(일차별) — 채웠으면 다음 날 아침(리셋)까지 새 손님이 오지 않는다
+            if (_spawnedToday >= GetTodayValue(_dailyMaxCustomers))
             {
                 return;
             }

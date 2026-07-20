@@ -212,3 +212,32 @@
 - **변경 목적**: 행인이 많아 보여 6명 → 3명으로 축소
 - **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity), [PedestrianSpawner.cs](file:///C:/mainproject/Assets/Scripts/PedestrianSpawner.cs) (기본값 동기화)
 - **세부 변경점**: 씬의 _pedestrianCount 6 → 3, 스크립트 기본값도 3으로 통일
+
+## 📌 7단계: 플레이어=요리사 / AI=웨이트리스 외형 변경
+
+**사용자 지시 프롬프트 원문:**
+> 지금 플레이어 에셋 있잖아. 지금 플레이어 에셋 버리고 요리사 에셋을 플레이어로 지정해줘. 그리고 현재 내 캐릭터 에셋을 서빙하는 ai로 만들게 서빙하는 사람 같은 에셋으로 변경해줘
+
+**기술적 해결책 및 ADR 요약:**
+- 구조 파악: Player.prefab/AI.prefab은 SC(SimpleCharacter) 리그 하나에 외형 메시 12종(SC_Character_*)을 자식으로 두고 하나만 켜는 구조. 프리팹 기본값은 둘 다 Cook 활성이었고, 씬의 Player 인스턴스만 Cook을 끄는 오버라이드가 있었음.
+- **플레이어=요리사**: 씬 오버라이드(m_IsActive: 0) 제거만으로 프리팹 기본(Cook)이 복원됨 — 최소 변경.
+- **AI=웨이트리스**: SC 팩에는 서빙 외형이 없어 SimplePeople 팩의 Waitress 외형(CH_Woman 메시 + Waitress 머티리얼)을 이식. 두 팩의 리그가 본 이름·순서(22개)·기본 위치까지 동일함을 실측 검증 후, AI.prefab에 CH_Waitress 자식(SMR: 웨이트리스 메시/머티리얼 + 기존 본 배열 재사용)을 추가하고 Cook을 비활성화. 프리팹 원본(Assets_Zip)은 무수정 — 프로젝트 소유 AI.prefab만 수정.
+
+### 🕒 [2026-07-20 18:47] - 플레이어 요리사 외형 + AI 웨이트리스 외형
+- **변경 목적**: 플레이어를 요리사로, 서빙 AI를 서빙하는 사람 외형으로 구분
+- **수정/추가된 파일**:
+  - [AI.prefab](file:///C:/mainproject/Assets/Prefabs/AI.prefab) (수정 — CH_Waitress 추가, SC_Character_Cook 비활성)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Player 인스턴스의 Cook 비활성 오버라이드 제거)
+- **세부 변경점**:
+  - AI.prefab: Cook의 GameObject/Transform/SkinnedMeshRenderer 블록을 템플릿으로 CH_Waitress 신설 (메시 4300134/c72c97e9…, 머티리얼 3d7b59a2…, 본 배열·루트 본은 동일 리그라 그대로)
+  - Maps.unity: Player 프리팹 인스턴스의 SC_Character_Cook m_IsActive:0 오버라이드 4줄 제거
+
+### 🕒 [2026-07-20 19:01] - 씬의 회사원 캐릭터 삭제
+- **변경 목적**: 매장 안에 서 있던 기존 회사원(SimplePeople_BusinessMan_Brown) 장식 캐릭터 제거 요청
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**: Characters 그룹 아래 회사원 서브트리 전체 삭제 (Transform 36개 + GameObject + 컴포넌트, 총 86블록 2,250여 줄) — 삭제 후 잔여 참조 0건 검증 완료. AI 겹침 현상은 별개로, 프리팹 변경(Cook→Waitress)이 에디터에 반영되기 전의 과도기 표시로 진단
+
+### 🕒 [2026-07-20 19:04] - 플레이어 겹침 진짜 원인 수정 (씬에 추가된 회사원 메시 삭제)
+- **변경 목적**: Cook 복원 후에도 플레이어에 회사원 몸이 겹쳐 보이는 문제 — 씬에서 Player 인스턴스에 CH_BusinessMan 메시가 자식으로 직접 추가(m_AddedGameObjects)되어 있었고, 과거엔 Cook을 꺼서 이것만 보이게 해둔 구조였음
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**: Player 인스턴스에 추가돼 있던 CH_BusinessMan(GameObject/Transform/SkinnedMeshRenderer 3블록) 삭제 + m_AddedGameObjects 목록 비움. 잔여 참조 0건 검증. 주부 캐릭터 내부의 비활성 CH_BusinessMan 변형은 무해하여 유지

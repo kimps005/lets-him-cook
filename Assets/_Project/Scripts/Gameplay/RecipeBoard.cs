@@ -109,8 +109,8 @@ namespace Gameplay
             }
         }
 
-        /// <summary>메뉴의 재료 목록(아래→위 순서)을 "재료+재료+..." 한 줄로 만든다.</summary>
-        private string BuildIngredientLine(MenuItemData menu)
+        /// <summary>메뉴의 재료 목록(아래→위 순서)을 "재료+재료+..." 한 줄로 만든다. (레시피 북 UI와 공유)</summary>
+        public static string BuildIngredientLine(MenuItemData menu)
         {
             if (menu.ingredients == null || menu.ingredients.Count == 0)
             {
@@ -125,8 +125,8 @@ namespace Gameplay
             return string.Join("+", names);
         }
 
-        /// <summary>재료 식별자의 한글 표시 이름.</summary>
-        private static string GetIngredientName(IngredientType type)
+        /// <summary>재료 식별자의 한글 표시 이름. (레시피 북 UI와 공유)</summary>
+        public static string GetIngredientName(IngredientType type)
         {
             switch (type)
             {

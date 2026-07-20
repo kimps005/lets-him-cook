@@ -394,13 +394,27 @@ namespace Gameplay
         /// </summary>
         private IReadOnlyList<MenuItemData> ChooseOrderItems()
         {
+            // 데모 일차 해금: 해금된 메뉴만 주문 후보로 삼는다 (전부 잠긴 예외 상황이면 원본 폴백)
+            List<MenuItemData> candidates = new List<MenuItemData>(_menuChoices.Length);
+            foreach (MenuItemData menu in _menuChoices)
+            {
+                if (MenuUnlocks.IsUnlocked(menu))
+                {
+                    candidates.Add(menu);
+                }
+            }
+            if (candidates.Count == 0)
+            {
+                candidates.AddRange(_menuChoices);
+            }
+
             if (UnityEngine.Random.value < _setMenuChance)
             {
                 List<MenuItemData> burgers = null;
                 MenuItemData fries = null;
                 MenuItemData cola = null;
 
-                foreach (MenuItemData menu in _menuChoices)
+                foreach (MenuItemData menu in candidates)
                 {
                     if (menu.ingredients != null && menu.ingredients.Count > 0)
                     {
@@ -423,7 +437,7 @@ namespace Gameplay
                 }
             }
 
-            return new[] { _menuChoices[UnityEngine.Random.Range(0, _menuChoices.Length)] };
+            return new[] { candidates[UnityEngine.Random.Range(0, candidates.Count)] };
         }
 
         /// <summary>

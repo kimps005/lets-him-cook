@@ -10,7 +10,7 @@
 2. **ESC 설정창에서 십자 에임 미숨김**: Crosshair_UI는 캔버스를 코드로 조립만 하고 숨김 API가 없었음 → `SetVisible(bool)` 공개 메서드 추가, InGameSettingsController가 설정창 열림/닫힘(SetPlayerControlLocked)에 맞춰 호출.
 3. **테이블/의자 색**: 프리팹 원본(Assets_Zip)은 수정하지 않고(팀 룰 4-2), 씬의 프리팹 인스턴스별 `m_Materials.Array.data[0]` 오버라이드로 처리. `Assets/_Project/Materials`에 Standard 셰이더 단색 머티리얼 3종(Table_Red / Table_Gray / Chair_LightGray) 신규 생성. Table_01·03·05=빨강, Table_02·04·06=회색, 의자 12개 전부=밝은 회색.
 
-### 🕒 [2026-07-20 06:09] - 창고 픽업·ESC 에임 버그 수정 + 테이블/의자 색 변경
+### 🕒 [2026-07-20 15:09] - 창고 픽업·ESC 에임 버그 수정 + 테이블/의자 색 변경
 - **변경 목적**: 밑 빵 맨 윗줄이 집히지 않는 버그와 ESC 설정창에서 십자 에임이 남는 버그 수정, 매장 테이블/의자 색상 변경 요청 반영
 - **수정/추가된 파일**:
   - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정)
@@ -36,7 +36,7 @@
 2. **주문 상한 = 창고 빈 자리**: SupplyOrderUI의 수량 클램프 상한을 `MaxCount(수용량)`에서 `MaxCount − Stock(빈 자리)`으로 변경. UI를 열 때 불러오는 기존 신청 수량도 같은 상한으로 잘라 재고 변동에 대응. 초과분 결제는 재확정 시 키오스크의 차액 환불 로직이 자동 처리.
 3. **차량 탑승자**: 도로 차량 4대(SI_Prop_Car ×2, Motorbike Red/Blue)의 자식으로 SimplePeople2 캐릭터 프리팹이 Driver/Rider로 세워져 있었음. 프리팹 인스턴스 오버라이드(`m_IsActive: 0`)로 비활성화 — 삭제가 아니므로 추후 앉은 포즈를 잡아 되살리기 쉽다.
 
-### 🕒 [2026-07-20 06:29] - F1 치트머니 + 주문 상한 제한 + 차량 탑승자 비활성화
+### 🕒 [2026-07-20 15:29] - F1 치트머니 + 주문 상한 제한 + 차량 탑승자 비활성화
 - **변경 목적**: 테스트 편의용 치트머니, 창고 빈 자리 초과 주문 방지, 차량에 어색하게 서 있는 탑승자 정리
 - **수정/추가된 파일**:
   - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정)
@@ -58,7 +58,7 @@
 - 부착은 VehiclePatrol.Awake가 자식 중 `Hips_jnt`를 가진 캐릭터에 런타임 AddComponent (CustomerSpawner의 런타임 DI 패턴, 프리팹 원본 무수정).
 - 씬 정리: 2단계의 `m_IsActive: 0` 비활성화 4건 해제(재활성화), 수동 팔 본 회전 오버라이드 8건 제거(새 포즈의 바인드 기준을 오염시키므로). 탑승자 루트 배치(위치/회전/스케일) 오버라이드는 유지.
 
-### 🕒 [2026-07-20 06:45] - 차량 탑승자 착석 포즈 적용
+### 🕒 [2026-07-20 15:45] - 차량 탑승자 착석 포즈 적용
 - **변경 목적**: 차량에 서 있던 탑승자를 손님과 같은 프로시저럴 방식으로 앉히기
 - **수정/추가된 파일**:
   - [VehicleRiderPose.cs](file:///C:/mainproject/Assets/Scripts/VehicleRiderPose.cs) (신규, .meta 포함)
@@ -69,7 +69,7 @@
   - VehiclePatrol: Awake에서 Hips_jnt를 가진 자식 캐릭터에 VehicleRiderPose 런타임 부착
   - Maps.unity: 탑승자 4명 재활성화(m_IsActive 오버라이드 제거) + 팔 본 수동 회전 오버라이드 8건 제거
 
-### 🕒 [2026-07-20 06:52] - 운전자 위치 보정 + 치트 키 F1→F7 변경
+### 🕒 [2026-07-20 15:52] - 운전자 위치 보정 + 치트 키 F1→F7 변경
 - **변경 목적**: 착석 포즈 적용 후 자동차 운전자가 앞으로 치우쳐 보여 뒤로 보정, 돈 치트 키를 기존 테스트 키(F8~F10) 옆 F7로 정리
 - **수정/추가된 파일**:
   - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정)
@@ -78,7 +78,7 @@
   - MoneyHudUI: 돈 추가 치트 키 F1 → F7 (테스트 키 배치 주석 추가: F7 돈 / F8 오픈 / F9 배속 / F10 오염 토글)
   - Maps.unity: 자동차 운전자 2명(오토바이 제외)의 루트 로컬 z를 −0.2 → 0으로 이동 (차량 뒤쪽으로 0.2m)
 
-### 🕒 [2026-07-20 06:58] - 탑승자 스케일 축소 + 돈 치트 F10 이관 (오염 스포너 비활성화)
+### 🕒 [2026-07-20 15:58] - 탑승자 스케일 축소 + 돈 치트 F10 이관 (오염 스포너 비활성화)
 - **변경 목적**: 차량 탑승자 4명이 커 보여 축소, 오염 시스템 미사용 결정에 따라 F10을 돈 추가 치트로 재배정
 - **수정/추가된 파일**:
   - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정)
@@ -88,17 +88,17 @@
   - Maps.unity: 탑승자 4명 스케일 0.7로 통일 (자동차 0.85→0.7 수정, 오토바이는 오버라이드 신규 삽입 1.0→0.7)
   - Maps.unity: CleaningSystem의 ContaminationSpawner 컴포넌트 m_Enabled 0 (F10 키 충돌 방지 — 삭제 아님, 재사용 시 체크박스만 켜면 됨)
 
-### 🕒 [2026-07-20 07:01] - 파란 오토바이 라이더 높이 보정
+### 🕒 [2026-07-20 16:01] - 파란 오토바이 라이더 높이 보정
 - **변경 목적**: 스케일 축소 후 파란 오토바이 라이더가 낮게 파묻혀 보여 위로 보정
 - **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
 - **세부 변경점**: Motorbike_Blue의 Rider 루트 로컬 y −0.95 → −0.75 (0.2 상향, 빨간 오토바이 −0.8과 유사 수준)
 
-### 🕒 [2026-07-20 07:04] - 빨간 오토바이 라이더 높이 보정
+### 🕒 [2026-07-20 16:04] - 빨간 오토바이 라이더 높이 보정
 - **변경 목적**: 빨간 오토바이 라이더도 낮아 보여 동일 폭 상향
 - **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
 - **세부 변경점**: Motorbike_Red의 Rider 루트 로컬 y −0.8 → −0.6 (0.2 상향)
 
-### 🕒 [2026-07-20 07:07] - 재료 신청 UI: 십자 에임 숨김 + 초과 주문 안내
+### 🕒 [2026-07-20 16:07] - 재료 신청 UI: 십자 에임 숨김 + 초과 주문 안내
 - **변경 목적**: 신청 UI 위에 십자 에임이 겹쳐 보이는 문제 해결, 창고 빈 자리 초과 주문 시도 시 사용자 안내
 - **수정/추가된 파일**: [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정)
 - **세부 변경점**:
@@ -115,7 +115,7 @@
 - F 되돌려놓기는 PickupableItem.ReturnToOrigin이 원래 자리로 복귀시켜, 아래 자리가 빈 채 위에 얹히는 공중 배치가 발생 → **RedirectReturnToBottom 신설**: 아이템 원위치가 선반 자리표와 일치하면 같은 줄의 가장 낮은 빈 자리로 SetOrigin을 갱신한 뒤 복귀. Player_ItemPickup.TryReturnHeldItem이 ReturnToOrigin 직전에 호출.
 - 줄 단위 위에서 꺼내기 + 아래부터 되돌리기 조합으로 줄이 항상 아래부터 채워진 상태를 유지 — 모든 재료 공통 (ShelfSlot 공통 로직).
 
-### 🕒 [2026-07-20 07:13] - 선반 줄 단위 독립 꺼내기/아래부터 되돌려놓기
+### 🕒 [2026-07-20 16:13] - 선반 줄 단위 독립 꺼내기/아래부터 되돌려놓기
 - **변경 목적**: 조준한 줄이 아닌 곳에서 꺼내지는 문제와 F 반납 시 공중 배치되는 문제 수정 (모든 재고 공통)
 - **수정/추가된 파일**:
   - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정)
@@ -123,3 +123,51 @@
 - **세부 변경점**:
   - ShelfSlot: COLUMN_MATCH_RADIUS(0.25) 상수와 IsSameColumn 판정 추가, RedirectToTop을 조준 줄 한정으로 변경, RedirectReturnToBottom(같은 줄 최저 빈 자리로 원위치 갱신) 신설
   - Player_ItemPickup: TryReturnHeldItem에서 ReturnToOrigin 직전 ShelfSlot.RedirectReturnToBottom 호출
+
+## 📌 5단계: 데모 일차별 메뉴 해금 + Tab 레시피 북
+
+**사용자 지시 프롬프트 원문:**
+> 우리가 지금 데모버전까지만 만들거야. 그래서 1일차엔 햄버거랑 치즈버거, 2일차엔 어니언 버거랑 베이컨버거, 3일차엔 클래식 버거랑 올인원 버거가 해금되게 해줘. 그리고 원래는 메뉴 조합법이 벽에 써있잖아 그거 지워주고, 탭 누르면 조합법이 뜨게해줘. 해금된 메뉴 조합법만 뜨게! 지금 UI들 참고해서 해줘.
+
+**기술적 해결책 및 ADR 요약:**
+- **해금 단일 기준**: `MenuUnlocks` 정적 클래스 신설 — menuId→해금 일차 테이블(햄버거·치즈 1 / 어니언·베이컨 2 / 클래식·올인원 3, 미등록 메뉴는 상시). TimeManager.Day 기준, 시간 시스템 없으면 전부 해금 폴백. 손님 주문과 레시피 북이 같은 기준을 공유(SSOT).
+- **손님 주문 필터**: Customer.ChooseOrderItems 진입 시 해금 메뉴만 후보 목록으로 추려 세트/단품 선택 — 해금 전 메뉴는 주문되지 않는다.
+- **벽 안내판 제거**: 씬의 RecipeBoard 컴포넌트 m_Enabled 0 (오브젝트/스크립트는 보존). 재료명 표기·재료 나열 헬퍼는 public static으로 승격해 레시피 북과 공유(DRY).
+- **Tab 레시피 북**: RecipeBookUI 신설 — 기존 UI 규약(코드 조립 캔버스, ScaleWithScreenSize 1920×1080) 준수. 열 때마다 해금 목록을 다시 계산해 조립, 버튼 없는 열람 전용이라 이동/커서는 잠그지 않고 십자 에임만 숨김. RecipeBoard 오브젝트에 씬 컴포넌트로 추가(기존 메뉴 6종 참조 복사).
+
+### 🕒 [2026-07-20 16:30] - 데모 일차별 메뉴 해금 + Tab 레시피 북
+- **변경 목적**: 데모 스코프 확정에 따른 일차별 메뉴 해금과 벽 안내판의 Tab 팝업 대체
+- **수정/추가된 파일**:
+  - [MenuUnlocks.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MenuUnlocks.cs) (신규)
+  - [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (신규)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정)
+  - [RecipeBoard.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBoard.cs) (수정 — 헬퍼 2개 public static 승격)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - MenuUnlocks: menuId→해금 일차 정적 테이블과 IsUnlocked 판정 (TimeManager 부재 시 전부 해금)
+  - Customer: ChooseOrderItems가 해금된 메뉴만 후보로 사용 (전부 잠김 예외 시 원본 폴백)
+  - RecipeBookUI: Tab 토글 오버레이 — 해금 버거의 "이름 + 재료(아래→위)" 행 나열, 하단에 해금 안내 문구
+  - Maps.unity: RecipeBoard 컴포넌트 비활성화, 같은 오브젝트에 RecipeBookUI 컴포넌트 추가(메뉴 6종 참조 동일)
+
+### 🕒 [2026-07-20 16:46] - 씬 덮어쓰기 사고 복구
+- **변경 목적**: Unity 에디터가 옛 메모리 상태로 씬을 저장(16:44)해 레시피 북 씬 수정과 팀원 커밋 콘텐츠(랜드마크 512줄)가 유실 → 복구
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (복구)
+- **세부 변경점**: `git checkout`으로 커밋본(32398c6) 복원 후 레시피 북 수정(RecipeBoard 비활성화 + RecipeBookUI 추가, 23줄)만 재적용. 워킹트리 유실분은 포맷 재직렬화뿐임을 확인 후 폐기
+
+### 🕒 [2026-07-20 16:50] - 레시피 북 펼친 책 디자인 + 확대
+- **변경 목적**: 레시피 북이 작고 이름/재료가 겹치며 줄바꿈되는 문제 — 책 펼침 디자인·확대·한 줄 표기 요청
+- **수정/추가된 파일**: [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정)
+- **세부 변경점**:
+  - 갈색 표지(1400×640) + 크림색 좌우 페이지 + 가운데 책등 여백의 펼친 책 레이아웃으로 재구성
+  - 메뉴를 좌/우 페이지에 절반씩 배치, 리치 텍스트 한 줄("<b>이름</b> 재료체인")로 통합 — HorizontalWrapMode.Overflow로 줄바꿈 금지
+  - 글씨 확대: 제목 36 / 본문 24 / 안내 20~22, 잉크 색(진갈색) 텍스트로 종이 느낌 통일
+
+### 🕒 [2026-07-20 16:55] - 레시피 북 좌/우 페이지 역할 분리 (해금/잠김)
+- **변경 목적**: 해금 메뉴는 전부 왼쪽 페이지, 오른쪽은 잠긴 메뉴를 회색 잠금 표시로 보여달라는 요청
+- **수정/추가된 파일**:
+  - [MenuUnlocks.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MenuUnlocks.cs) (수정 — GetUnlockDay 조회 추가)
+  - [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정)
+- **세부 변경점**:
+  - 왼쪽 페이지: 해금 메뉴 전부(일차 순 정렬) — 2·3일차 메뉴도 해금되면 왼쪽에 합류
+  - 오른쪽 페이지: "해금 예정" 제목 + 잠긴 메뉴를 회색으로 "이름 ??? · n일차 해금" 표기 (레시피 숨김), 전부 해금되면 안내 문구
+  - 부제 "재료는 아래 → 위 순서"를 왼쪽 페이지로 이동

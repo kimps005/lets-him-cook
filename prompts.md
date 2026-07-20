@@ -2329,3 +2329,45 @@
 - **변경 목적**: 세이브가 없어도 이어하기를 누를 수 있게 하고, 슬롯 창에서 빈 슬롯(전부 비활성)을 보여주는 UX 로 변경
 - **수정/추가된 파일**: [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — AnySave 게이트 제거, 리스너 상시 배선)
 - **세부 변경점**: 검증(플레이 모드) — 세이브 0개 상태에서 이어하기 클릭 → 슬롯 창 표시(4칸 전부 "빈 슬롯"·비활성), X로 닫기 정상
+
+---
+
+## 📌 82단계: 커스텀 폰트(SB 어그로 B) 적용
+
+**사용자의 지시 프롬프트 원문**
+> 이 폰트를 우리 게임에 적용시키고 싶은데 일단 MainMenu 씬이랑 인게임에서 esc 누르면 뜨는 창의 설정 ui에만 좀 적용해봐줄 수 있어?
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- 데스크톱의 `SB 어그로 B.ttf`를 `Assets/SBAggroB.ttf`로 복사(팀 규칙상 파일명 공백 금지).
+- TMP_FontAsset.CreateFontAsset 으로 **Dynamic 아틀라스 모드** SDF 폰트 에셋(`SBAggroBSDF.asset`) 생성 — 정적 아틀라스와 달리 한글 글리프를 런타임에 필요할 때 생성하므로 글자 누락 위험 없음. 기존 MalgunSDF 는 보존.
+- 인게임 ESC 설정창은 Maps 씬의 Popup_Setting **프리팹 인스턴스**(폰트 오버라이드 0건)이므로, 프리팹 원본만 교체하면 인게임에 자동 전파됨을 사전 확인 후 프리팹 단위로 교체.
+
+### 🕒 [2026-07-20 12:55] - MainMenu·설정창 폰트 교체
+- **변경 목적**: 게임 UI 서체를 SB 어그로 B로 교체(1차 적용 범위: MainMenu 씬 + ESC 설정창)
+- **수정/추가된 파일**:
+  - [SBAggroB.ttf](file:///C:/mainproject/Assets/SBAggroB.ttf) (신규 — 원본 폰트)
+  - [SBAggroBSDF.asset](file:///C:/mainproject/Assets/SBAggroBSDF.asset) (신규 — TMP Dynamic SDF 폰트 에셋)
+  - [Popup_Setting.prefab](file:///C:/mainproject/Assets/Prefabs/Popup_Setting.prefab) (수정 — TMP 텍스트 64개 전부 폰트 교체)
+  - [MainMenu.unity](file:///C:/mainproject/Assets/Scene/MainMenu.unity) (수정 — 씬 직접 텍스트 및 프리팹 인스턴스 오버라이드 포함 83개 교체)
+- **세부 변경점**:
+  - 두 파일 모두 기존 MalgunSDF 참조 잔여 0건 확인(GUID 검증)
+  - 게임 뷰 스크린샷으로 메인메뉴·설정창 한글 렌더링 확인, 콘솔 에러 0건
+  - 그래픽 탭 글자가 흰 배경에 흰 글자로 안 보이는 현상은 폰트와 무관한 기존 탭 선택 색상 로직임을 확인
+
+---
+
+## 📌 83단계: 인게임 ESC 설정창 미동작 수정
+
+**사용자의 지시 프롬프트 원문**
+> 인게임에서 esc 누르면 설정창 뜨는 게 기능이 안되는데??
+
+**에이전트의 기술적 해결책 및 ADR 요약**
+- **원인(Root Cause)**: Maps 씬의 `Canvas_Settings`(ESC 감지 `InGameSettingsController` 보유)가 비활성 상태로 커밋되어 있어(`a949c516`, 260716 전세연 — 직전 머지에서는 활성) `Update()`가 실행되지 않아 ESC 입력이 무시됨. 폰트 교체(82단계)와는 무관함을 git 이력 대조로 확인.
+- **해결**: Canvas_Settings 활성화 후 씬 저장. 설정 팝업 자체는 `InGameSettingsController.Start()`가 시작 시 숨기므로 캔버스 상시 활성이 올바른 상태.
+- 부수 변경: 캔버스 활성화 시 Unity Slider가 에디터에서 비주얼을 갱신하며 슬라이더 핸들/Fill 앵커 오버라이드 값이 함께 저장됨(런타임에는 SettingsManager가 값을 재설정하므로 영향 없음, 플레이 모드로 실측 확인).
+
+### 🕒 [2026-07-20 13:05] - Canvas_Settings 활성화
+- **변경 목적**: 인게임 ESC → 설정창 열기 기능 복구
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Canvas_Settings m_IsActive 0→1)
+- **세부 변경점**:
+  - 검증(플레이 모드): 컨트롤러 활성 확인, ESC 경로(OpenSettings) 호출 → 팝업 정상 표출·새 폰트 렌더링·커서 잠금 해제, 콘솔 에러/경고 0건

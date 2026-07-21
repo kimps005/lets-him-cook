@@ -82,6 +82,12 @@ namespace Scripts
             {
                 CurrentTray.TakenFromServingMat = true;
                 CurrentTray = null;
+
+                // 트레이가 배선대를 떠나면 모니터 번호 표시를 지운다 (AI가 이미 확인한 것으로 간주)
+                if (MonitorOrderDisplay.Instance != null)
+                {
+                    MonitorOrderDisplay.Instance.Clear();
+                }
             }
         }
 
@@ -117,6 +123,18 @@ namespace Scripts
 
             heldTray.TakenFromServingMat = false; // 아직 깔개 위 — 집어가는 순간 표시된다
             CurrentTray = heldTray;
+
+            // 배선대에 오르는 순간: 번호를 잠그고(수정 불가) 트레이 라벨 대신 모니터 스크린에 번호를 띄운다
+            TrayOrderTag tag = heldTray.GetComponent<TrayOrderTag>();
+            if (tag != null)
+            {
+                tag.LockOnServingMat();
+                if (MonitorOrderDisplay.Instance != null)
+                {
+                    MonitorOrderDisplay.Instance.Show(tag.Number);
+                }
+            }
+
             Debug.Log($"[ServingMat] 트레이 적재: {held.name}");
             return ActionResult.Ok("서빙 깔개에 트레이 적재", transform);
         }

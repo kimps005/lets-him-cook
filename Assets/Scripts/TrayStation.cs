@@ -55,6 +55,11 @@ namespace Scripts
             var trays = new List<PickupableItem>();
             foreach (ServingTray servingTray in GetComponentsInChildren<ServingTray>())
             {
+                // 번호표 태그가 없으면 런타임에 부착한다 — 씬의 트레이 11개를 개별 수정하지 않기 위함
+                if (servingTray.GetComponent<TrayOrderTag>() == null)
+                {
+                    servingTray.gameObject.AddComponent<TrayOrderTag>();
+                }
                 trays.Add(servingTray.GetComponent<PickupableItem>());
             }
             trays.Sort((a, b) => a.transform.position.y.CompareTo(b.transform.position.y));
@@ -136,6 +141,12 @@ namespace Scripts
             {
                 if (_placedTrays[i] != null && _placedTrays[i].transform.parent != transform)
                 {
+                    // 자리를 떠난 트레이는 번호 편집을 닫는다 (번호 자체는 유지 — 들고 다녀도 배정 상태)
+                    TrayOrderTag tag = _placedTrays[i].GetComponent<TrayOrderTag>();
+                    if (tag != null)
+                    {
+                        tag.OnRemovedFromSpot();
+                    }
                     _placedTrays[i] = null;
                 }
             }
@@ -210,6 +221,14 @@ namespace Scripts
             actor.TakeHeldItem();
             heldTray.transform.SetParent(transform, true);
             heldTray.GetComponent<ServingTray>().TakenFromServingMat = false; // 반납된 트레이는 서빙 대상에서 해제
+
+            // 스택 반납 = 번호표 초기화 — 잠금을 풀고 번호를 비워 다음 주문에 재사용할 수 있게 한다
+            TrayOrderTag returnedTag = heldTray.GetComponent<TrayOrderTag>();
+            if (returnedTag != null)
+            {
+                returnedTag.ResetTag();
+            }
+
             _stackedTrays.Add(heldTray);
             SetTrayColliders(heldTray, false); // 스택 안에서는 개별 조준 차단 (스테이션 박스가 조준을 받는다)
             RestackTray(_stackedTrays.Count - 1);
@@ -245,6 +264,14 @@ namespace Scripts
             heldTray.GetComponent<ServingTray>().TakenFromServingMat = false; // 일반 자리에 놓인 트레이는 서빙 대상 아님
             SetTrayColliders(heldTray, true); // 배치된 트레이는 다시 조준(적재/줍기) 대상이 된다
             _placedTrays[spotIndex] = heldTray;
+
+            // 배치 자리에 놓이는 순간 번호표 활성화 — 번호가 비어 있으면 진행 중 주문에서 자동 배정되고,
+            // 플레이어가 놓은 경우 곧바로 숫자 입력칸이 열린다 (AI 배치는 입력 대기 없이 자동 배정만)
+            TrayOrderTag placedTag = heldTray.GetComponent<TrayOrderTag>();
+            if (placedTag != null)
+            {
+                placedTag.OnPlacedOnSpot(actor == _playerActor);
+            }
             Debug.Log($"[TrayStation] 트레이 배치 (자리 {spotIndex + 1}/{_placedTrays.Length})");
             return ActionResult.Ok("트레이 배치 (자리 " + (spotIndex + 1) + "/" + _placedTrays.Length + ")", transform);
         }

@@ -14,6 +14,8 @@ namespace Scripts
     public class ShelfSlot : MonoBehaviour
     {
         private const float MAX_LABEL_DISTANCE = 0.45f; // 같은 층 판정 최대 거리 (라벨 y 기준 — 실측 최대 이격 0.281에 여유를 둠)
+        private const int BUNDLE_SIZE = 5;            // 묶음 진열 재료의 묶음 단위 (썰린 치즈 묶음과 동일)
+        private const float BUNDLE_STACK_GAP = 0.002f; // 묶음 조각 사이 세로 간격
         private const float RESCAN_INTERVAL = 0.5f;   // 들려나간/돌아온 아이템 동기화 주기
         private const float ANCHOR_MATCH_RADIUS = 0.2f; // 돌아온 아이템을 자리에 다시 연결하는 허용 거리
         private const float COLUMN_MATCH_RADIUS = 0.25f; // 같은 세로줄(스택) 판정 수평 거리 (줄 간격 0.6의 절반 이하)
@@ -27,6 +29,9 @@ namespace Scripts
             { "감자", 0.5f }, { "음료", 0.5f },
         };
 
+        // 가공 없이 재료통으로 직행하는 재료 — 선반에 5개 묶음 단위로 진열되고 묶음째 운반된다
+        private static readonly HashSet<string> BUNDLE_INGREDIENT_NAMES = new HashSet<string> { "양상추", "피클" };
+
         private static readonly List<ShelfSlot> _allSlots = new List<ShelfSlot>();
 
         /// <summary>씬의 모든 선반 칸. 키오스크(신청 집계)와 택배(입고)가 사용한다.</summary>
@@ -35,7 +40,7 @@ namespace Scripts
         /// <summary>이 칸의 재료 이름 (예: "ShelfLabel_2_감자" → 감자).</summary>
         public string IngredientName { get; private set; }
 
-        /// <summary>현재 자리에 남아 있는 재고 수.</summary>
+        /// <summary>현재 자리에 남아 있는 재고 낱개 수 (묶음이면 조각 수만큼 센다).</summary>
         public int Count
         {
             get
@@ -45,15 +50,18 @@ namespace Scripts
                 {
                     if (IsOnShelf(_occupants[i]))
                     {
-                        count++;
+                        count += _occupants[i].UnitCount;
                     }
                 }
                 return count;
             }
         }
 
-        /// <summary>칸의 최대 보관 수 = 씬에 원래 배치돼 있던 자리 수.</summary>
-        public int MaxCount => _anchorPositions.Count;
+        /// <summary>칸의 최대 보관 낱개 수 — 묶음 칸은 묶음 자리 수 × 5, 일반 칸은 원래 자리 수.</summary>
+        public int MaxCount => IsBundleSlot ? _anchorPositions.Count * BUNDLE_SIZE : _anchorPositions.Count;
+
+        /// <summary>이 칸이 5개 묶음 단위로 진열되는 재료(양상추·피클)인지 여부.</summary>
+        private bool IsBundleSlot => BUNDLE_INGREDIENT_NAMES.Contains(IngredientName);
 
         /// <summary>이 칸 재료의 낱개 원가($).</summary>
         public float UnitCost => GetUnitCost(IngredientName);
@@ -228,16 +236,24 @@ namespace Scripts
 
             // 낮은 자리부터 채우고 높은 자리부터 꺼내도록 y 오름차순으로 정렬해 기억한다
             zoneItems.Sort((a, b) => a.transform.position.y.CompareTo(b.transform.position.y));
+
+            _template = Instantiate(zoneItems[0].gameObject, _shelf);
+            _template.name = zoneItems[0].name;
+            _template.SetActive(false);
+
+            // 묶음 재료(양상추·피클)는 씬의 낱개 배치를 5개 묶음 스택으로 재편성해 진열한다
+            if (IsBundleSlot)
+            {
+                BuildInitialBundles(zoneItems);
+                return;
+            }
+
             foreach (PickupableItem item in zoneItems)
             {
                 _anchorPositions.Add(item.transform.position);
                 _anchorRotations.Add(item.transform.rotation);
                 _occupants.Add(item);
             }
-
-            _template = Instantiate(zoneItems[0].gameObject, _shelf);
-            _template.name = zoneItems[0].name;
-            _template.SetActive(false);
         }
 
         private void Update()
@@ -284,12 +300,17 @@ namespace Scripts
             }
         }
 
-        /// <summary>택배 입고: 비어 있는 자리(낮은 곳부터)에 원본을 복제해 채운다. 실제 입고된 수를 반환.</summary>
+        /// <summary>택배 입고: 비어 있는 자리(낮은 곳부터)에 원본을 복제해 채운다. 실제 입고된 낱개 수를 반환.</summary>
         public int AddStock(int count)
         {
             if (_template == null)
             {
                 return 0;
+            }
+
+            if (IsBundleSlot)
+            {
+                return AddBundleStock(count);
             }
 
             int added = 0;
@@ -311,6 +332,177 @@ namespace Scripts
                 added++;
             }
             return added;
+        }
+
+        /// <summary>
+        /// 씬에 낱개로 배치된 시작 재고를 "실물 5조각이 쌓인 묶음"으로 재편성한다.
+        /// 5조각이 한 자리에 실제로 쌓여 보이고, 통째로 하나의 줍기 대상이라 조준 시 묶음
+        /// 전체가 하이라이트된다. 보이는 조각 수 = 실제 낱개 수 (부분 소진 시 조각도 줄어든다).
+        /// </summary>
+        private void BuildInitialBundles(List<PickupableItem> zoneItems)
+        {
+            // 세로줄(XZ) 바닥 자리 수집 — y 오름차순 입력이므로 줄의 첫 등장 위치가 곧 바닥 자리다
+            var columnBases = new List<Vector3>();
+            var columnTops = new List<float>();
+            foreach (PickupableItem item in zoneItems)
+            {
+                bool known = false;
+                for (int c = 0; c < columnBases.Count; c++)
+                {
+                    if (IsSameColumn(columnBases[c], item.transform.position))
+                    {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known)
+                {
+                    columnBases.Add(item.transform.position);
+                    columnTops.Add(item.transform.position.y);
+                }
+            }
+
+            // 5개씩 잘라 실물 조각 그대로 묶음을 만들고, 줄을 순환하며 바닥부터 쌓는다 (마지막은 나머지 수)
+            int unitIndex = 0;
+            for (int bundleIndex = 0; unitIndex < zoneItems.Count; bundleIndex++)
+            {
+                int size = Mathf.Min(BUNDLE_SIZE, zoneItems.Count - unitIndex);
+                var pieces = new List<GameObject>();
+                for (int i = 0; i < size; i++)
+                {
+                    pieces.Add(zoneItems[unitIndex + i].gameObject);
+                }
+                unitIndex += size;
+
+                int column = bundleIndex % columnBases.Count;
+                Vector3 anchor = new Vector3(columnBases[column].x, columnTops[column], columnBases[column].z);
+
+                float topY;
+                PickupableItem bundle = CreateBundle(anchor, pieces, out topY);
+                columnTops[column] = topY;
+                _anchorPositions.Add(anchor);
+                _anchorRotations.Add(Quaternion.identity);
+                _occupants.Add(bundle);
+            }
+        }
+
+        /// <summary>
+        /// 조각들을 지정 자리에 세로로 쌓아 하나의 묶음 아이템으로 만든다 — 썰린 치즈 묶음과 동일
+        /// 규약(UnitCount = 조각 수, 묶음 루트가 유일한 조준/줍기 대상). F 되돌려놓기로 복귀 가능.
+        /// </summary>
+        private PickupableItem CreateBundle(Vector3 anchor, List<GameObject> pieces, out float topY)
+        {
+            GameObject root = new GameObject(pieces[0].name); // 이름 유지 — 재료통 접두사 매칭 규약의 기준
+            root.transform.position = anchor;
+            root.transform.SetParent(_shelf);
+
+            var unitVisuals = new List<GameObject>();
+            topY = anchor.y;
+            foreach (GameObject piece in pieces)
+            {
+                PickupableItem pieceItem = piece.GetComponent<PickupableItem>();
+                if (pieceItem != null)
+                {
+                    Destroy(pieceItem); // 낱개 컴포넌트 제거 — 조준 레이가 항상 묶음 루트로 해석되게 한다
+                }
+                piece.transform.SetParent(root.transform);
+                topY = AlignOnStack(piece, anchor, topY);
+                unitVisuals.Add(piece);
+            }
+
+            PickupableItem bundle = root.AddComponent<PickupableItem>();
+            bundle.IsStackable = true; // 가공 산출 묶음과 동일 규약
+            bundle.SetAsBundle(unitVisuals);
+            bundle.SetOrigin(anchor, Quaternion.identity, _shelf);
+            return bundle;
+        }
+
+        /// <summary>아이템의 수평 중심을 자리에, 밑면을 baseY에 맞춘다 (바운드 기준). 꼭대기 y를 반환.</summary>
+        private static float AlignOnStack(GameObject item, Vector3 anchor, float baseY)
+        {
+            item.transform.rotation = Quaternion.identity;
+            Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
+            if (itemRenderer == null)
+            {
+                item.transform.position = new Vector3(anchor.x, baseY, anchor.z);
+                return baseY + 0.05f; // 렌더러가 없으면 높이를 알 수 없다 — 고정 간격 폴백
+            }
+
+            // 피벗-바운드중심 편차를 반영해, 바운드 중심이 자리(anchor) 위에 오도록 수평 이동한다
+            Vector3 boundsOffset = itemRenderer.bounds.center - item.transform.position;
+            item.transform.position = new Vector3(
+                anchor.x - boundsOffset.x, item.transform.position.y, anchor.z - boundsOffset.z);
+            item.transform.position += Vector3.up * (baseY + BUNDLE_STACK_GAP - itemRenderer.bounds.min.y);
+            return itemRenderer.bounds.max.y + BUNDLE_STACK_GAP;
+        }
+
+        /// <summary>
+        /// 묶음 칸 입고: 선반 위 부분 묶음(5개 미만) 위에 조각부터 채우고, 남으면 빈 자리(낮은 곳부터)에
+        /// 새 묶음을 만든다. 실제 입고된 낱개 수를 반환.
+        /// </summary>
+        private int AddBundleStock(int count)
+        {
+            int remaining = count;
+
+            // ① 부분 묶음 채우기 — 초기 나머지 묶음(예: 18개 → 3개짜리)이나 부분 수납 후 반납분
+            for (int i = 0; i < _occupants.Count && remaining > 0; i++)
+            {
+                if (!IsOnShelf(_occupants[i]))
+                {
+                    continue;
+                }
+                while (_occupants[i].UnitCount < BUNDLE_SIZE && remaining > 0)
+                {
+                    AddPieceToBundle(_occupants[i]);
+                    remaining--;
+                }
+            }
+
+            // ② 빈 자리에 새 묶음 생성 (원본 복제 조각으로)
+            for (int i = 0; i < _occupants.Count && remaining > 0; i++)
+            {
+                if (_occupants[i] != null && IsOnShelf(_occupants[i]))
+                {
+                    continue;
+                }
+
+                int size = Mathf.Min(BUNDLE_SIZE, remaining);
+                var pieces = new List<GameObject>();
+                for (int p = 0; p < size; p++)
+                {
+                    GameObject piece = Instantiate(_template, _anchorPositions[i], Quaternion.identity, _shelf);
+                    piece.name = _template.name;
+                    piece.SetActive(true);
+                    pieces.Add(piece);
+                }
+
+                float topY;
+                _occupants[i] = CreateBundle(_anchorPositions[i], pieces, out topY);
+                remaining -= size;
+            }
+            return count - remaining;
+        }
+
+        /// <summary>부분 묶음 맨 위에 원본 복제 조각 하나를 더 쌓는다.</summary>
+        private void AddPieceToBundle(PickupableItem bundle)
+        {
+            // 새 조각을 만들기 전에 현재 묶음 꼭대기 높이를 먼저 잰다
+            float topY = bundle.transform.position.y;
+            foreach (Renderer pieceRenderer in bundle.GetComponentsInChildren<Renderer>())
+            {
+                topY = Mathf.Max(topY, pieceRenderer.bounds.max.y + BUNDLE_STACK_GAP);
+            }
+
+            GameObject piece = Instantiate(_template, bundle.transform.position, Quaternion.identity, bundle.transform);
+            piece.name = _template.name;
+            piece.SetActive(true);
+            PickupableItem pieceItem = piece.GetComponent<PickupableItem>();
+            if (pieceItem != null)
+            {
+                Destroy(pieceItem);
+            }
+            AlignOnStack(piece, bundle.transform.position, topY);
+            bundle.AddUnit(piece);
         }
 
         /// <summary>아이템이 아직 선반 위 자기 자리에 있는 상태인지 판정한다.</summary>

@@ -21,10 +21,16 @@ namespace Gameplay
         // 접수됐지만 아직 완료/취소되지 않은 주문 수 — 마감 후 퇴근 가능 판정(TimeManager.CanSleep)에 사용
         private int _activeOrderCount;
 
+        // 진행 중 주문 목록 (접수 순) — 트레이 번호 자동 배정(TrayOrderTag)이 조회한다
+        private readonly List<Order> _activeOrders = new List<Order>();
+
         public int PendingCount => _pendingOrders.Count;
 
         /// <summary>완료도 취소도 되지 않은 진행 중 주문 수.</summary>
         public int ActiveOrderCount => _activeOrderCount;
+
+        /// <summary>완료도 취소도 되지 않은 진행 중 주문 목록 (접수 순).</summary>
+        public IReadOnlyList<Order> ActiveOrders => _activeOrders;
 
         /// <summary>새 주문이 접수될 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
         public event System.Action<Order> OrderCreated;
@@ -60,8 +66,9 @@ namespace Gameplay
             Order order = new Order(items, customer, _nextOrderNumber++);
             _pendingOrders.Enqueue(order);
 
-            // 진행 중 주문 수 추적: 완료/취소로 상태가 확정되는 순간 차감한다
+            // 진행 중 주문 수/목록 추적: 완료/취소로 상태가 확정되는 순간 차감한다
             _activeOrderCount++;
+            _activeOrders.Add(order);
             order.StateChanged += HandleOrderStateChanged;
 
             Debug.Log($"[OrderManager] 주문 접수: No.{order.Number:D2} {order.GetSummary()} (대기 {_pendingOrders.Count}건)");
@@ -75,6 +82,7 @@ namespace Gameplay
             {
                 order.StateChanged -= HandleOrderStateChanged;
                 _activeOrderCount = Mathf.Max(0, _activeOrderCount - 1);
+                _activeOrders.Remove(order);
             }
         }
 

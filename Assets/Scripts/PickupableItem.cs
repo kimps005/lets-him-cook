@@ -81,6 +81,19 @@ namespace Scripts
         }
 
         /// <summary>
+        /// 묶음 맨 위에 낱개 조각 하나를 추가한다 (선반 입고 전용). 조각의 배치는 호출자가 맡는다.
+        /// </summary>
+        public void AddUnit(GameObject unitVisual)
+        {
+            if (_unitVisuals == null)
+            {
+                _unitVisuals = new System.Collections.Generic.List<GameObject>();
+            }
+            _unitVisuals.Add(unitVisual);
+            UnitCount += 1;
+        }
+
+        /// <summary>
         /// 묶음에서 맨 위 낱개 하나를 파괴하지 않고 분리해 반환한다 (버거 조립이 한 장만 올릴 때 사용).
         /// 남은 낱개가 1개뿐이거나 묶음이 아니면 null — 호출자가 아이템 자체를 통째로 쓰면 된다.
         /// </summary>

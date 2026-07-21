@@ -87,3 +87,163 @@
 - **세부 변경점**:
   - Table_01~06 옆에 각각 화분(6, 2.55) / 껌볼 머신(15, 2.6) / 자판기(24, 2.55) / 쓰레기통(6, 10.95) / 주의 입간판(15, 10.75) / 인형뽑기(24, 11.15) 배치
   - 검증: 소품-가구 콜라이더 겹침 0건, 전 소품 실내 바닥(RestaurantFloor_White) 위 확인, 플레이 테스트에서 손님 4명 정상 입장·주문·착석(동선 막힘 없음), 콘솔 에러 0건
+
+## 📌 5단계: 트레이 주문 번호표 시스템 (자동 배정·E키 수정·배선대 모니터 연동)
+
+### 사용자 지시 프롬프트 원문
+> 배선대 왼쪽에 트레이를 깔면 번호 자동으로 입력할 수 있게 하고, 번호를 잘못 입력해서 수정하고 싶으면 트레이에 에임을 놓고 e키를 누르면 번호를 수정할 수 있게 하자
+> 배선대 왼쪽의 트레이 세개에서는 번호를 수정할 수 있게 해주고 트레이 위의 번호는 주방에서만 번호가 보이게 해주고, 이 트레이를 배선대에 올리면 트레이 위의 번호는 사라지고 maps 신에 있는 SI_Prop_Monitor_02 스크린에 번호가 떠서 ai 직원이 볼 수 있게 하자 배선대에 올리는 순간 더 이상 번호는 수정하지 못해
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- 번호 상태를 트레이별 컴포넌트 `TrayOrderTag`로 캡슐화(SRP) — TrayStation.Awake가 런타임에 일괄 부착해 씬의 트레이 11개를 개별 수정하지 않음.
+- 상태 전이는 스테이션이 명시적 API로 구동: 배치 자리 놓기(TrayStation.PlaceTrayFrom)→자동 배정, 자리 이탈→편집 종료, 배선대 적재(ServingMat.PlaceTrayFrom)→잠금+모니터 표시, 스택 반납(ReturnTrayFrom)→초기화. 폴링이 아닌 이벤트 훅 방식이라 프레임 비용 없음.
+- 자동 배정 규칙: OrderManager에 진행 중 주문 목록(ActiveOrders)을 신설하고, 다른 트레이에 배정되지 않은 가장 오래된 주문 번호를 선택(중복 배정 방지).
+- 번호 수정 UX(사용자 선택): E로 편집 모드 진입 → 숫자키 타이핑(Input.inputString, 키패드 겸용) → Enter/E 확정, Backspace 지우기, ESC 취소. 전역 단일 편집자(static) 가드로 두 트레이 동시 입력 방지.
+- "주방에서만 보이기"는 KitchenZone(BoxCollider 존, 정적 Contains) 기준 카메라 위치 판정 — 존 부재 시 항상 표시로 폴백(방어적 프로그래밍).
+- 모니터 표시는 MonitorOrderDisplay 싱글턴이 SI_Prop_Monitor_02 스크린 표면에 TextMesh를 생성(기존 IngredientBin 라벨·WorldTextOcclusion 규약 준수), 트레이가 배선대를 떠나면 Clear.
+
+### 🕒 [2026-07-21 11:45] - 트레이 주문 번호표 시스템 구현
+- **변경 목적**: 주방에서 준비 중인 트레이가 몇 번 주문의 것인지 표시·수정하고, 배선대 핸드오프 시 모니터로 번호를 넘겨 AI 직원이 확인할 수 있게 함
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (신규 — 번호 상태·라벨·E키 편집)
+  - [KitchenZone.cs](file:///C:/mainproject/Assets/Scripts/KitchenZone.cs) (신규 — 주방 영역 판정 존)
+  - [MonitorOrderDisplay.cs](file:///C:/mainproject/Assets/Scripts/MonitorOrderDisplay.cs) (신규 — 모니터 스크린 번호 표시)
+  - [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정 — 태그 부착·배치 시 자동 배정·반납 시 초기화)
+  - [ServingMat.cs](file:///C:/mainproject/Assets/Scripts/ServingMat.cs) (수정 — 배선대 적재 시 잠금·모니터 표시/해제)
+  - [OrderManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (수정 — ActiveOrders 목록 노출)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — KitchenZone 오브젝트 추가, SI_Prop_Monitor_02에 MonitorOrderDisplay 부착)
+- **세부 변경점**:
+  - 배치 자리(TraySpot 3곳)에 트레이를 놓으면 미배정 최오래 주문 번호 자동 입력, 조준+E로 숫자 직접 수정(배선대에 오르면 잠금)
+  - 트레이 라벨은 카메라가 KitchenZone 안일 때만 표시(빌보드), 배선대 적재 시 라벨 숨김+모니터 "No.XX" 표시, 회수 시 모니터 클리어, 스택 반납 시 번호 초기화
+  - 플레이 모드 검증: 태그 11개 부착, 모니터 스크린 중앙 표시 확인(스크린샷), 홀 이동 시 라벨 숨김/주방 복귀 시 재표시 확인, 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 11:59] - 번호표 UX 개선(즉시 입력칸·검은 패널) 및 입력 유실 버그 수정
+- **변경 목적**: 트레이를 자리에 놓자마자 숫자 입력칸이 열리도록 하고, 라벨 가시성을 검은 패널로 확보하며, 편집 미확정 상태에서 트레이를 옮기면 입력값이 사라지던 문제 해결
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+  - [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정)
+- **세부 변경점**:
+  - 원인 진단: Enter 확정 전에 트레이를 집어들면 OnRemovedFromSpot이 편집을 취소(CancelEditing)해 타이핑한 번호가 폐기됨 — 라벨에는 입력값이 보이므로 "번호 초기화"로 관측됨
+  - 수정: 자리 이탈/배선대 적재/플레이어 이탈(3m) 시 편집 버퍼를 자동 확정(ConfirmEditing)으로 전환 — ESC만 명시적 취소로 유지
+  - 배치 즉시 편집 모드 자동 오픈(OnPlacedOnSpot에 openEditor 인자 추가, AI 배치는 자동 배정만 수행하고 입력칸은 열지 않음)
+  - 라벨 뒤 검은 배경 패널(Quad, Unlit/Color) 추가 — 글자 렌더 크기 + 여백으로 매 프레임 크기 동기화, 콜라이더 제거로 조준 방해 없음
+  - 플레이 모드 검증: 배치 즉시 입력칸 오픈 확인, 미확정 버퍼 "12" → 집어들기 → 자동 확정(Number=12) → 배선대 적재 → 모니터 'No.12' 표시·잠금 확인(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 12:05] - 번호 표기 간소화("No." 제거) 및 모니터 텍스트 스크린 밀착 정렬
+- **변경 목적**: 트레이 라벨·모니터 표시에서 "No." 접두사를 제거하고, 공중에 떠 보이던 모니터 번호를 스크린 면에 딱 맞게 정렬
+- **수정/추가된 파일**:
+  - [MonitorOrderDisplay.cs](file:///C:/mainproject/Assets/Scripts/MonitorOrderDisplay.cs) (수정)
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 씬 컴포넌트 직렬화 값 갱신)
+- **세부 변경점**:
+  - 표기: 트레이 라벨 "No.05" → "05", 모니터 "No.12" → "12" (편집 커서 "_" 유지)
+  - 원인 진단: 모니터 메시의 남향 면이 3개 평면(수직 상단부·모서리·기울어진 스크린)으로 구성 — 기존 텍스트는 면적 가중 평균 법선 기준이라 실제 스크린 면(법선 (0,-0.38,-0.92), 아래로 약 22.4° 기울어짐) 뒤에 파묻혀 가려짐
+  - 스크린 면 중심에서 법선 방향 3cm 앞으로 텍스트 재배치(로컬 위치 (0, 0.553, -0.017), 로컬 회전 (337.56, 180, 0)), 글자 크기 0.09로 스크린 내부에 맞춤
+  - 플레이 모드 검증: 스크린 면에 밀착된 "12" 표시 확인(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 12:15] - 모니터 번호 정중앙 배치 및 한 자리 숫자 표기
+- **변경 목적**: 모니터 번호가 스크린 중앙보다 아래에 표시되던 것을 가로·세로 정중앙으로 조정하고, 한 자리 번호는 "01"이 아닌 "1"로 표시
+- **수정/추가된 파일**:
+  - [MonitorOrderDisplay.cs](file:///C:/mainproject/Assets/Scripts/MonitorOrderDisplay.cs) (수정)
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 씬 컴포넌트 직렬화 값 갱신)
+- **세부 변경점**:
+  - 표기: D2 포맷 제거 — 모니터·트레이 라벨 모두 한 자리 번호는 "1"처럼 그대로 표시
+  - 텍스트를 스크린 면과 평행하게 0.25(월드) 위로 이동해 정중앙 정렬 (로컬 위치 (0, 0.63, 0.0148))
+  - 플레이 모드 검증: "1" 정중앙 표시 확인(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 12:30] - 트레이 번호 배지 디자인 개선 (손님 번호표 규약 통일)
+- **변경 목적**: TextMesh + 검은 Quad 패널로 만든 트레이 번호 라벨이 조잡해 보여, 손님 머리 위 번호표(CustomerStatusUI)와 같은 디자인 언어로 통일
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+- **세부 변경점**:
+  - 라벨 렌더링을 월드 스페이스 캔버스로 교체: 절차 생성 라운드 사각 스프라이트(SDF + 9-슬라이스) 반투명 배지 + 흰색 볼드 숫자(LegacyRuntime.ttf) — CustomerStatusUI와 동일 톤/규약
+  - 편집 중에는 배지가 푸른 톤으로 바뀌고 입력 커서(_) 표시, 배지 폭은 글자 수에 맞춰 캡슐형으로 확장
+  - 빌보드는 카메라 회전 동기 방식(손님 번호표와 동일)으로 변경
+  - 디버깅: AddComponent&lt;Canvas&gt;가 기존 Transform을 파괴하는 함정으로 MissingReferenceException 발생 — 루트 캐싱을 캔버스 추가 이후로 이동해 해결 (CustomerStatusUI 주석과 동일 규약)
+  - 플레이 모드 검증: 편집 중 "3_" 푸른 배지, 확정 후 "3" 어두운 배지 표시 확인(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 12:40] - 트레이 번호 배지 높이 상향 (음식 가림 해결)
+- **변경 목적**: 트레이에 음식(콜라 등)을 올리면 번호 배지가 가려지는 문제 해결
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+- **세부 변경점**:
+  - 배지 높이(_labelHeight) 0.35 → 0.7 — 가장 높은 음식(컵+빨대, 높이 약 0.47) 위로 여유를 두고 표시
+  - 플레이 모드 검증: 트레이 위 컵을 올린 상태에서 배지가 가려지지 않음 확인(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 12:50] - 번호 입력 커서(_) 표시 제거
+- **변경 목적**: 숫자 입력 중 뒤에 붙는 언더스코어 커서가 거슬린다는 피드백 반영
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+- **세부 변경점**:
+  - 편집 중 표시를 "버퍼+_" → 입력값만 표시로 변경, 미입력 상태면 기존 번호 유지 표시 (편집 중 구분은 배지 푸른 톤이 담당)
+  - 플레이 모드 검증: 편집 중 "13"이 커서 없이 표시됨 확인(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 12:55] - 번호 입력 자릿수 2자리 제한
+- **변경 목적**: 트레이 번호 입력을 최대 2자리까지만 허용
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+- **세부 변경점**:
+  - 편집 버퍼 자릿수 제한 3 → 2 (HandleEditInput의 숫자키 입력 조건)
+
+---
+
+## 📌 8단계: 양상추·피클 선반 묶음(5개) 운반
+
+**사용자 지시 프롬프트 원문:**
+> 양상추랑 피클들을 썰린 치즈처럼 옮길때는 5개씩 옮겨지고 가운데에 있는 재료보관함에서 꺼낼때만 1개씩 꺼내지게 해줘
+
+**기술적 해결책 및 ADR 요약:**
+- 썰린 치즈의 5개 운반 원리 분석: 가공대(IngredientProcessor)가 조각 5개를 부모 오브젝트 하나에 묶어 PickupableItem(UnitCount=5)으로 만들고, 재료통(IngredientBin)은 넣을 때 UnitCount만큼 채우되 꺼낼 때는 항상 1개씩 지급 — 이미 존재하는 "묶음 규약"을 재사용하기로 결정.
+- 양상추·피클은 가공 없이 창고 선반 → 재료통으로 직행하므로, 선반에서 집는 순간 그 칸에서 최대 5개를 같은 규약의 묶음으로 합쳐주는 ShelfSlot.BundleOnTake를 신설 (묶음 대상 재료는 HashSet {양상추, 피클}으로 화이트리스트 관리).
+- 꺼내는 순서는 "조준한 세로줄 먼저, 이어서 나머지 줄, 항상 높은 자리부터" — 아래 재고가 먼저 빠져 위 재고가 공중에 뜨는 배치를 구조적으로 방지. 묶음의 낱개 PickupableItem 컴포넌트는 제거해 묶음 루트만 유일한 조준/줍기 대상으로 유지.
+- 플레이어 F 줍기(Player_ItemPickup)와 AI 직원 줍기(InteractionSystem.PickUp) 두 진입점 모두 같은 함수를 경유시켜 행위자 간 동작 일관성 확보. 재료통에서 꺼내기(TakeFrom)는 원래 1개씩이므로 변경 없음.
+
+### 🕒 [2026-07-21 13:45] - 양상추·피클 선반 묶음(5개) 운반 구현
+- **변경 목적**: 양상추·피클을 창고 선반에서 재료보관함으로 옮길 때 썰린 치즈처럼 5개씩 운반되게 하고, 재료보관함에서 꺼낼 때는 기존대로 1개씩 유지
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — BundleOnTake/TakeAsBundle 신설)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — F 줍기 시 묶음 경유)
+  - [InteractionSystem.cs](file:///C:/mainproject/Assets/Scripts/InteractionSystem.cs) (수정 — AI 줍기 경로 동일 적용)
+- **세부 변경점**:
+  - ShelfSlot: 묶음 대상 재료(양상추·피클)를 선반에서 집으면 조준한 줄부터 높은 자리 순으로 최대 5개를 하나의 묶음 아이템(UnitCount≤5, IsStackable, OriginReturn 차단)으로 합침 — 가공 묶음과 동일한 세로 쌓기/바운드 정렬 방식
+  - 재고가 1개뿐이면 묶지 않고 낱개 유지, 다른 재료(치즈 원물·생베이컨 등)는 기존 낱개 줍기 그대로 (회귀 확인)
+  - 플레이 모드 검증: 양상추 선반 20→15·통 0→5·꺼내기 1개(재고 4), 피클 선반 18→13·통 0→5·꺼내기 1개(재고 4), 선반 잔여 재고 공중 부양 없음(스크린샷), 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 13:56] - 양상추·피클 선반 진열을 5개 묶음 단위로 재구성 (집는 순간 묶기 → 시작부터 묶음 배치)
+- **변경 목적**: "집는 순간 묶기" 방식은 조준 시 맨 위 낱개 하나만 하이라이트되는 문제가 있어, 선반 배치 자체를 5개 묶음 스택으로 바꾸고 조준 시 묶음 전체가 발광하도록 개선 (사용자 피드백 반영)
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — BundleOnTake 제거, 시작 시 묶음 재편성 BuildInitialBundles/CreateBundle/AddBundleStock 신설)
+  - [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정 — 묶음 조각 추가 AddUnit 신설)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — BundleOnTake 호출 제거)
+  - [InteractionSystem.cs](file:///C:/mainproject/Assets/Scripts/InteractionSystem.cs) (수정 — BundleOnTake 호출 제거)
+- **세부 변경점**:
+  - 게임 시작 시 양상추·피클 칸의 씬 낱개 배치를 세로줄 자리 기준 5개 묶음 스택(하나의 PickupableItem, UnitCount=5)으로 재편성 — 나머지는 마지막 묶음(예: 피클 18개 → 5·5·5·3)으로, 줄이 부족하면 위로 쌓음
+  - 낱개 조각의 PickupableItem 컴포넌트를 제거해 조준 레이가 항상 묶음 루트로 해석 → 기존 하이라이터(자식 렌더러 전체 발광)가 자동으로 묶음 전체를 강조
+  - 재고 집계(Count)·수용량(MaxCount)·택배 입고(AddStock)를 낱개 단위로 유지: 입고는 부분 묶음(5개 미만)부터 채우고 남으면 빈 자리에 새 묶음 생성
+  - 묶음도 F 되돌려놓기 지원 (앵커 = 묶음 자리, 같은 줄 가장 낮은 빈 자리로 복귀) — 이전 방식의 "묶음은 반납 불가" 제약 해소
+  - 플레이 모드 검증: 진열 8묶음(양상추 5×4, 피클 5·5·5·3), 조준→줄 맨 위 묶음 집기, 통 넣기 3개·꺼내기 1개, 되돌려놓기 10→15, 입고 7개 요청 시 수용량 한도 내 5개 입고 후 [5][5][5][5] 확인, 콘솔 에러·경고 0건
+  - 디버깅 노트: 컴파일 직후 곧바로 플레이 진입하면 플레이 중 핫 리로드로 readonly 리스트 필드(자리표/점유물)가 초기화되는 에디터 전용 현상 확인 — 재현 시 플레이 재시작으로 해결
+
+### 🕒 [2026-07-21 14:10] - 양상추·피클 묶음을 양파식 진열(낱개 하나 = 5개어치)로 재변경
+- **변경 목적**: 5조각을 쌓아 올리는 진열 대신, 양파처럼 한 자리에 낱개 오브젝트 하나만 보이고 그 하나가 5개어치로 동작하도록 변경 (사용자 피드백: "사진의 양파처럼")
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — 5개마다 대표 낱개 하나만 남기는 재편성, 수량 기반 입고)
+  - [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정 — AddUnit 제거, SetUnitCount 신설, DetachTopUnit에 수량형 묶음 폴백)
+- **세부 변경점**:
+  - 시작 시 양상추·피클 칸: 5개 단위로 대표 낱개 하나만 남기고(UnitCount=5) 나머지는 정리, 대표를 세로줄 바닥 자리에 순환 배치 — 한 자리 한 덩어리라 조준 시 그 덩어리 전체가 발광
+  - PickupableItem.SetUnitCount: 시각 조각 리스트 없이 수량만 가진 묶음 지원 — 재료통 수납(조각 수만큼 채움)·꺼내기(1개씩)는 기존 규약 그대로
+  - DetachTopUnit: 수량형 묶음이면 자기 복제로 1개어치를 분리 (조립대에 직접 올릴 때 5개가 통째로 소모되는 회귀 방지)
+  - 버그 수정: AlignOnStack이 바운드 중심을 목표 자리(anchor) XZ로 이동시키지 않아 피클 두 묶음이 같은 좌표에 겹치던 문제 — 가공대 원본 코드는 "앵커에 이미 생성된 조각" 전용이었음을 진단하고 수평 이동 보정 추가
+  - 플레이 모드 검증: 양상추 4자리×5(20/20)·피클 3자리 5개들이+위층 3개들이(18/20) 겹침 없음(스크린샷), 같은 줄 맨 위 묶음 우선 집기(5개들이 조준 시 위의 3개들이 잡힘), 통 넣기 +3·꺼내기 1개, 되돌려놓기 10→15, 입고 10 요청 시 한도 내 5개 입고, 콘솔 에러·경고 0건
+
+### 🕒 [2026-07-21 14:15] - 선반 묶음을 "실물 5조각 스택"으로 최종 확정 (보이는 수 = 실제 수)
+- **변경 목적**: 양파식(낱개 하나 = 5개어치)은 하나만 보이는데 재료통에 넣으면 5개가 되는 표리 불일치가 있어, 처음부터 5조각이 실물로 쌓여 보이고 그 스택이 통째로 한 묶음이 되도록 재변경 (사용자 피드백)
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — 실물 조각 묶음 재편성 CreateBundle/AddPieceToBundle 복원, 조각 수 기반 입고)
+  - [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정 — SetUnitCount·DetachTopUnit 복제 폴백 제거, AddUnit 복원)
+- **세부 변경점**:
+  - 시작 시 5개씩 잘라 실물 조각을 세로줄 자리에 쌓은 묶음(UnitCount=조각 수)으로 재편성 — 조준 시 스택 전체 발광, 부분 수납 후 남은 조각 수가 그대로 보임(WYSIWYG)
+  - 앞서 수정한 AlignOnStack 수평 이동 보정 유지 (조각들이 배정된 줄 자리로 정확히 모임)
+  - 검증 중 확인: ConsumeUnits의 조각 파괴는 Destroy 지연으로 같은 프레임엔 렌더러 수에 반영되지 않음 — 다음 프레임 정합 확인
+  - 플레이 모드 검증: 양상추 4스택×5·피클 3스택 5+위층 3(스크린샷 — 조각이 눈에 보이게 쌓임), 통 부분 수납(공간 2 → 2개만 들어가고 3개 손에 남음), 반납 후 선반 13→15, 입고 2개가 부분 묶음 위에 조각으로 채워짐(3개들이 → 5개들이/조각5), 콘솔 에러·경고 0건

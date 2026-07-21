@@ -202,6 +202,9 @@ namespace Gameplay
             Phase = DayPhase.Preparation;
             _lastOrderNotified = false;
 
+            // 하루 통계 리셋 — 취침 정산서(Home_Entrance)는 이 호출 "전"에 오늘 값을 읽어 표시한다
+            DailyStats.ResetDay();
+
             // 하루 단위 자동 저장: 하루를 마치고 다음날 아침으로 넘어온 시점이 저장 지점이다.
             // (스타듀 밸리 방식 — 수시 저장을 없애고 취침 = 저장으로 통일)
             SaveManager.SaveCurrentGame();

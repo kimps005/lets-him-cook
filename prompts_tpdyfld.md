@@ -241,3 +241,48 @@
 - **변경 목적**: Cook 복원 후에도 플레이어에 회사원 몸이 겹쳐 보이는 문제 — 씬에서 Player 인스턴스에 CH_BusinessMan 메시가 자식으로 직접 추가(m_AddedGameObjects)되어 있었고, 과거엔 Cook을 꺼서 이것만 보이게 해둔 구조였음
 - **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
 - **세부 변경점**: Player 인스턴스에 추가돼 있던 CH_BusinessMan(GameObject/Transform/SkinnedMeshRenderer 3블록) 삭제 + m_AddedGameObjects 목록 비움. 잔여 참조 0건 검증. 주부 캐릭터 내부의 비활성 CH_BusinessMan 변형은 무해하여 유지
+
+### 🕒 [2026-07-21 16:55] - 피클 초기 재고 18 → 15 조정
+- **변경 목적**: 창고 피클 재고가 15개여야 하는데 씬에 18개가 배치되어 있었음 — 실제 재고와 발주 UI 숫자를 15로 통일
+- **수정/추가된 파일**:
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Shelf_Bacon의 피클 3줄에서 맨 위 1개씩 총 3개 삭제, 3줄×5개=15개)
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — "초기 18개" 전제 주석 문구를 현행화)
+- **세부 변경점**:
+  - 재고 수와 발주 UI의 `창고 재고/최대` 수치는 씬 배치 오브젝트 수에서 자동 집계되므로(ShelfSlot → SupplyKiosk 집계), 씬 삭제만으로 둘 다 15로 반영됨 — 코드 로직 변경 없음
+  - 묶음(5개) 진열이 3묶음 정확히 떨어져 초기 나머지 묶음(3개짜리)이 사라짐
+
+## 📌 8단계: 취침 정산서 (하루 마감 통계 + 자동 저장 표시)
+
+**사용자 지시 프롬프트 원문:**
+> 글고 장사 끝나고 집에 들어가서 F 누르면 오늘 온 손님 수, 성공한 주문 수 , 실패한 주문 수, 매출이 fadeout된 화면에 뜨게 해줘. 아래에 이어하려면 F를 누르라는 멘트도 써주고, 다시 페이드인 되면서 아침이 되게 해줘. 주문서 느낌으로 해주면 좋고. 글고 그 상태에서 오른쪽 위에 저장중.. 이라는 글자가 뜨면서 내가 고른 슬롯에 저장도 되게 해줘.
+
+**기술적 해결책 및 ADR 요약:**
+- 통계 집계는 `DailyStats` 정적 클래스 신설 (MoneyManager와 동일한 순수 상태 저장소 패턴). 발생 지점에 훅 1줄씩: 손님 스폰(CustomerSpawner), 주문 확정(OrderManager — Completed=성공/Cancelled=실패), 결제(Customer.PayForMeal). 리셋은 하루 경계의 소유자인 TimeManager.SleepToNextDay가 수행.
+- 정산서 UI는 Home_Entrance가 코드로 조립(프로젝트 UI 공통 규약, 레거시 uGUI Text). 암전 오버레이(FadeCanvas, sortingOrder 999) 위에 뜨도록 sortingOrder 1000. 정산서는 통계 리셋 "전"에 조립 → SleepToNextDay 호출 순서로 정합성 보장.
+- 저장은 기존 취침 자동 저장(SleepToNextDay → SaveManager.SaveCurrentGame, 메인메뉴에서 고른 CurrentSlot 대상)을 그대로 사용 — 우상단 "저장 중..." → 1.2초 후 "슬롯 N 저장 완료" 표기만 추가. 별도 저장 로직 신설 없음.
+
+### 🕒 [2026-07-21 17:10] - 취침 정산서 + 저장 표시 구현
+- **변경 목적**: 하루 마감 후 취침 시 오늘의 영업 결과(손님·주문 성공/실패·매출)를 주문서 느낌으로 보여주고, 저장 진행을 시각적으로 안내
+- **수정/추가된 파일**:
+  - [DailyStats.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/DailyStats.cs) (신규, .meta 포함 — 하루 통계 정적 집계소)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 암전 위 정산서 UI 조립·F/좌클릭 대기·저장 표시, 고정 2초 암전 대기 제거)
+  - [OrderManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (수정 — 주문 성공/실패 집계 훅)
+  - [CustomerSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerSpawner.cs) (수정 — 손님 수 집계 훅)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 매출 집계 훅)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — 취침 시 DailyStats.ResetDay)
+- **세부 변경점**:
+  - 취침 시퀀스: 페이드아웃 → 텔레포트 → 정산서 표시(리셋 전 통계) → SleepToNextDay(다음날 전환+자동 저장) → "저장 중..."(1.2초)→"슬롯 N 저장 완료" → F/좌클릭 대기 → 정산서 제거 → 페이드인(아침)
+  - 정산서 구성: 미색 영수증 패널, "N일차 영업 정산서" 제목, 점선 구분, 손님/성공/실패/매출 4항목(매출 강조), 하단 "이어서 하려면 [F] 를 누르세요"
+  - 슬롯 미배정(-1, 메인메뉴 미경유 등)이며 빈 슬롯도 없으면 "저장 실패 — 빈 슬롯 없음" 폴백 표기
+  - 플레이 모드 검증 완료: 시드 통계로 정산서 렌더링·날짜 전환(1→2일차)·통계 리셋·저장 폴백 문구 확인
+
+### 🕒 [2026-07-21 17:21] - 정산서 확대 + 인쇄 연출(한 줄씩) + 매출 카운트업
+- **변경 목적**: 정산서 크기 확대, 헤더 "ZomBBistro" → "LET's HIM COOK!" 교체, 위에서부터 한 줄씩 나타나는 연출과 매출 숫자가 0부터 올라가는 연출 요청
+- **수정/추가된 파일**: [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+- **세부 변경점**:
+  - 패널 420×470 → 560×620, 폰트 전반 확대 (제목 30→38, 항목 22→28, 매출 26→34, 안내 18→22)
+  - 정산서 요소를 전부 숨긴 채 조립하고 RevealSummaryRoutine이 0.22초 간격으로 위에서부터 한 줄씩 활성화 (영수증 인쇄 느낌)
+  - 매출 줄이 나타나면 CountUpRevenueRoutine이 1초에 걸쳐 $0 → 오늘 매출로 보간 표시 후 정확한 값으로 마무리
+  - 정산 행을 라벨+값을 담는 행 컨테이너(RectTransform)로 재구성 — 행 단위 표시/카운트업 대상 조회("Value")의 기준
+  - 우상단 "저장 중..." → 인쇄 연출이 끝난 뒤 "슬롯 N 저장 완료"로 전환 (기존 고정 1.2초 대기 대체)
+  - 플레이 모드 검증: 10개 요소 순차 활성화 완주, 최종 레이아웃·매출 값($62.5) 정상 확인

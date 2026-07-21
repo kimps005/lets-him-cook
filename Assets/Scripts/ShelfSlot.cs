@@ -444,7 +444,7 @@ namespace Scripts
         {
             int remaining = count;
 
-            // ① 부분 묶음 채우기 — 초기 나머지 묶음(예: 18개 → 3개짜리)이나 부분 수납 후 반납분
+            // ① 부분 묶음 채우기 — 5개 미만으로 남은 묶음(부분 소진 후 반납분 등)부터 채운다
             for (int i = 0; i < _occupants.Count && remaining > 0; i++)
             {
                 if (!IsOnShelf(_occupants[i]))

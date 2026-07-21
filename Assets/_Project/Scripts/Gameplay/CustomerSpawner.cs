@@ -192,6 +192,7 @@ namespace Gameplay
             instance.AddComponent<CustomerStatusUI>(); // 주문번호 배지 + 인내심 게이지
             _activeCustomers.Add(customer);
             _spawnedToday++;
+            DailyStats.AddCustomer(); // 취침 정산서의 "오늘 온 손님" 집계
 
             if (freeSeat == null)
             {

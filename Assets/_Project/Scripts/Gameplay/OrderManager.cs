@@ -83,6 +83,16 @@ namespace Gameplay
                 order.StateChanged -= HandleOrderStateChanged;
                 _activeOrderCount = Mathf.Max(0, _activeOrderCount - 1);
                 _activeOrders.Remove(order);
+
+                // 하루 정산 집계: 완료 = 성공한 주문, 취소 = 실패한 주문 (취침 정산서 표시용)
+                if (order.State == OrderState.Completed)
+                {
+                    DailyStats.AddCompletedOrder();
+                }
+                else
+                {
+                    DailyStats.AddFailedOrder();
+                }
             }
         }
 

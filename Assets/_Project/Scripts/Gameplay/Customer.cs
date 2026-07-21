@@ -538,6 +538,7 @@ namespace Gameplay
             }
 
             MoneyManager.Add(total);
+            DailyStats.AddRevenue(total); // 취침 정산서의 "오늘 매출" 집계
             MoneyPopup.Show(popupPosition, total);
         }
 

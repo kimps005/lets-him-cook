@@ -5,11 +5,11 @@ namespace Scripts.ServeMode
     /// <summary>
     /// 한 건의 주문에 대해 배선대에 실제로 나갈 "배식 케이스".
     /// AI 학습 데이터에 정상 케이스뿐 아니라 오류 케이스(잘못된 번호표/잘못된 음식)도
-    /// 섞여야 하므로(요구사항 4), 생성 시점에 케이스 종류를 함께 결정한다.
+    /// 섞여야 하므로(요구사항 4), 배식 시점에 케이스 종류를 함께 결정한다.
     /// </summary>
     public struct ServeCase
     {
-        /// <summary>손님이 실제로 받은 주문 번호 (정답).</summary>
+        /// <summary>손님이 실제로 받은 주문 번호 (정답 — OrderManager가 발급).</summary>
         public int correctNumber;
 
         /// <summary>트레이 번호표에 실제로 표시될 번호 — 오입력 케이스면 정답과 다르다.</summary>
@@ -23,9 +23,9 @@ namespace Scripts.ServeMode
     }
 
     /// <summary>
-    /// 서빙 모드 주문번호 관리 — 손님이 주문하면 번호를 자동 발급하고,
-    /// 설정된 확률에 따라 오입력(번호 틀림)/오배식(음식 틀림) 케이스를 섞어 생성한다.
-    /// 케이스 정보는 DatasetCapture의 상태 로그에 정답 라벨로 기록된다.
+    /// 서빙 모드 오류 케이스 생성기 — 주문 번호 자체는 본편 OrderManager가 발급하므로,
+    /// 여기서는 "요리사의 실수"를 확률로 시뮬레이션한다: 번호표 오입력 / 음식 오배식.
+    /// 케이스 정보는 DatasetCapture의 상태 로그에 정답 라벨로 기록될 수 있다.
     /// 씬에 1개만 존재한다고 가정한다 (싱글턴 규약).
     /// </summary>
     public class OrderNumberManager : MonoBehaviour
@@ -42,9 +42,6 @@ namespace Scripts.ServeMode
         [Range(0f, 1f)]
         [SerializeField] private float _wrongFoodChance = 0.1f;
 
-        // 다음에 발급할 주문 번호 (하루 단위로 1부터 다시 시작)
-        private int _nextNumber = 1;
-
         private void Awake()
         {
             // 싱글턴 중복 생성 방어
@@ -56,15 +53,6 @@ namespace Scripts.ServeMode
             Instance = this;
         }
 
-        private void Start()
-        {
-            // 다음날로 넘어가면 주문 번호를 1부터 다시 발급한다
-            if (BusinessHoursManager.Instance != null)
-            {
-                BusinessHoursManager.Instance.OnClosingTime += () => _nextNumber = 1;
-            }
-        }
-
         private void OnDestroy()
         {
             if (Instance == this)
@@ -74,24 +62,22 @@ namespace Scripts.ServeMode
         }
 
         /// <summary>
-        /// 새 주문에 대한 배식 케이스를 생성한다 — 손님 주문 접수 시 호출.
-        /// 정답 번호는 순차 발급하고, 확률에 따라 오입력/오배식을 섞는다.
+        /// 주문 1건에 대한 배식 케이스를 생성한다 — 배선대 배식 시점에 호출.
         /// </summary>
-        public ServeCase CreateServeCase()
+        /// <param name="correctNumber">본편 OrderManager가 발급한 실제 주문 번호</param>
+        public ServeCase CreateServeCase(int correctNumber)
         {
-            int correct = _nextNumber++;
-
             var serveCase = new ServeCase
             {
-                correctNumber = correct,
-                displayedNumber = correct,
+                correctNumber = correctNumber,
+                displayedNumber = correctNumber,
                 isWrongFood = Random.value < _wrongFoodChance,
             };
 
             // 오입력 케이스: 정답과 겹치지 않는 번호를 골라 표시 번호를 바꾼다
             if (Random.value < _wrongNumberChance)
             {
-                serveCase.displayedNumber = PickWrongNumber(correct);
+                serveCase.displayedNumber = PickWrongNumber(correctNumber);
             }
 
             return serveCase;
@@ -101,7 +87,9 @@ namespace Scripts.ServeMode
         private int PickWrongNumber(int correct)
         {
             int offset = Random.Range(1, 4) * (Random.value < 0.5f ? -1 : 1);
-            return Mathf.Max(1, correct + offset);
+            int wrong = Mathf.Max(1, correct + offset);
+            // 경계 보정 결과가 정답과 같아졌으면 반대 방향으로 밀어낸다
+            return wrong == correct ? correct + Mathf.Abs(offset) : wrong;
         }
     }
 }

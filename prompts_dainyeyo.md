@@ -165,3 +165,99 @@
   - Camera 타입 참조 4곳을 UnityEngine.Camera 풀네임으로 변경 (CustomerStatusUI와 동일한 기존 프로젝트 규약).
   - ServeModeBootstrap의 EventSystem.current 확인을 FindFirstObjectByType 방식으로 교체 (Awake 시점 미등록 대비).
   - 검증 완료: Play 테스트에서 시계 동작, 수집 시작/종료로 6초간 PNG 30장 + JSON 30개 저장 확인. 캡처에 오버레이 UI 미포함(설계 의도) 실증.
+
+### 🕒 [2026-07-22 11:41] - Maps 복제 씬 전환 + 본편 TimeManager 통합 + 운영자 단축키
+- **변경 목적**: (1) 실제 게임과 동일한 환경 확보를 위해 ServeMode 씬을 Maps 복사본으로 교체, (2) 기존 게임에 완전한 시간 시스템(TimeManager, 08~18시)이 이미 존재함을 발견 → 중복 시계 제거 및 통합, (3) 운영자 버튼이 기존 HUD와 겹치는 문제 + 키보드 단축키 요청 반영.
+- **수정/추가된 파일**:
+  - [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (교체) — 그레이박스를 Maps 전체 복사본으로 교체, ServeModeBootstrap 오브젝트를 씬에 내장 (수동 부착 불필요)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정) — 서빙 모드 전용 JumpToOpen() 추가: 준비 단계 스킵/다음날 10:00 직행, 본편 취침 절차(정산·자동 저장) 미수행으로 세이브 오염 격리
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — 시계 UI 제거(본편 HUD 재사용), 단축키 F2(손님 생성)/F3(다음날)/F4(수집 토글) + 버튼 라벨에 키 표기, 버튼 왼쪽 중앙 재배치, 본편 자동 CustomerSpawner 비활성화, 시작 시 10:00 점프
+  - BusinessHoursManager.cs (삭제) — TimeManager와 중복이라 제거
+  - [ManualCustomerSpawner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ManualCustomerSpawner.cs) / [OrderNumberManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/OrderNumberManager.cs) / [DatasetCapture.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/DatasetCapture.cs) (수정) — 영업 판정·번호 리셋·로그 시각을 TimeManager 기준으로 전환
+- **세부 변경점**:
+  - 단축키 선정 근거: 본편 사용 키(WASD/E/F/ESC/숫자 0~9/F8/F9) 회피 → F2/F3/F4.
+  - 손님 생성 가드는 IsOpenForOrders(주문 마감 17:30 이전) 기준으로 본편과 동일 규칙 적용.
+
+### 🕒 [2026-07-22 11:46] - 기존 코드 무수정 원칙 적용: 리플렉션 브리지로 재구현
+- **변경 목적**: 사용자 절대 규칙 '기존 코드는 절대 수정 금지' 반영 + F2 손님 생성이 프리팹 미연결로 동작하지 않던 문제의 근본 해결.
+- **수정/추가된 파일**:
+  - TimeManager.cs (원상복구) — 이전에 추가했던 JumpToOpen() 제거, 커밋 상태로 복원
+  - [ServeModeTimeBridge.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeTimeBridge.cs) (신규) — TimeManager의 private 상태를 리플렉션으로 제어하는 정적 브리지 (10:00 점프/다음날 전환, 저장 절차 미수행)
+  - [ManualCustomerSpawner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ManualCustomerSpawner.cs) (재작성) — 프리팹 직접 연결 대신 본편 CustomerSpawner를 리플렉션으로 재사용: 스폰 타이머·일차 상한을 무한대로 바꿔 자동 스폰만 차단하고(컴포넌트는 켜둠 — 대기줄 착석 로직 유지), TrySpawnCustomer() 직접 호출로 본편과 동일한 손님 생성 흐름 확보
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — 시간 점프를 브리지 경유로 변경, 스포너 비활성화 코드 제거
+- **세부 변경점**:
+  - 변경 범위 검증: git diff 기준 기존 코드(Assets/_Project, Scripts/Camera, Scripts/UI) 변경 0건 확인.
+  - 리플렉션 대상 이름이 바뀌면 명확한 한글 에러 로그로 원인을 알리도록 방어 처리.
+
+### 🕒 [2026-07-22 12:22] - 음식 자동 배식 구현 (요구사항 3·4) + 리플렉션 유틸 통합
+- **변경 목적**: 손님 주문 시 배선대에 완제품 트레이(음식+번호표)가 자동 생성되는 핵심 기능 구현. 실전 구조는 '사람 요리 + AI 서빙' 협동으로 확정 (주방 요리사 NPC는 수집 시작 전 추가 예정).
+- **수정/추가된 파일**:
+  - [ServeModeReflection.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeReflection.cs) (신규) — 공용 리플렉션 유틸 (DRY: 3개 파일의 중복 헬퍼 통합)
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (재작성) — OrderCreated 구독 → 조리 시간(기본 4초) 후 본편 트레이 스택에서 트레이 인출 → 배치 자리(왼쪽부터) 배치 → 번호표 표시(오입력 반영) → resultPrefab 음식 적재(오배식 반영). 이름 접두사 규약(Burger_/기계메뉴 매핑)을 따라 본편 서빙 판정(TryServeFrom)과 100% 호환
+  - [OrderNumberManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/OrderNumberManager.cs) (재작성) — 자체 번호 발급 제거(OrderManager가 발급), 오류 케이스 생성기로 축소: CreateServeCase(정답번호) → 오입력/오배식 확률 적용
+  - [ServeModeTimeBridge.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeTimeBridge.cs) / [ManualCustomerSpawner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ManualCustomerSpawner.cs) (수정) — 자체 리플렉션 헬퍼 제거, 공용 유틸 사용
+- **세부 변경점**:
+  - 배치 트레이 부모 규약 준수: 본편 PlaceTrayFrom과 동일하게 부모=스테이션/위치=자리 (ReleaseTakenTrays 오인 방지).
+  - 트레이 스택 공유: 배식이 실제 스택을 소모하므로 빈 트레이 회수(요구사항 5)가 자연스럽게 순환 구조가 됨.
+  - 기존 코드 변경 0건 유지.
+
+### 🕒 [2026-07-22 12:43] - 배선대 선입선출 큐 + 번호표 본편 규약 적용
+- **변경 목적**: (1) 빨간 깔개(ServingMat)에도 트레이가 올라가고 총 4자리(깔개1+배치3)가 주문 순서대로 앞으로 밀리는 큐 요청, (2) 트레이 번호 배지가 안 보이는 문제 — 원인: 본편 공개 API(OnPlacedOnSpot) 대신 번호 값만 리플렉션 주입해 배지 상태 전이가 누락됨.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - 선입선출 큐: 매 프레임 AdvanceQueue — 깔개 비면 맨 앞 트레이를 깔개로 이동(본편 PlaceTrayFrom 절차를 행위자 없이 재현: 앵커 부착/위치 정렬/콜라이더 복원/LockOnServingMat/모니터 Show), 배치 자리는 압축(빈 자리를 앞으로 당김)으로 순서 유지.
+  - 번호표: tag.OnPlacedOnSpot(false) 공개 API 호출(본편 자동 배정 + 배지 상태) 후 표시 번호가 케이스와 다르면 오버라이드 — 오입력 케이스 유지.
+  - 자리 만석 시 코루틴이 빈자리 날 때까지 대기 (코루틴 시작 순서 = 주문 순서 = 배식 순서 보장).
+  - 본편 내부 배열(스택/자리) 참조를 Start에서 1회 캐싱 — 매 프레임 리플렉션 탐색 방지.
+
+### 🕒 [2026-07-22 12:49] - 빈 트레이 인벤토리 아이콘 버그 수정
+- **변경 목적**: 손님 식사 후 빈 트레이를 집으면 인벤토리에 음식 실린 트레이로 표시되는 문제. 원인: ItemIconGenerator가 오브젝트별 최초 1회 촬영·영구 캐싱하는 구조인데, 서빙 모드는 트레이 최초 픽업 시점이 '음식 실린 상태'라 그 사진이 캐시에 굳음 (본편은 최초 픽업이 항상 빈 스택 트레이라 문제없음).
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - Start에서 스택의 빈 트레이 11개 아이콘을 선촬영(캐시 예열) — 본편과 동일하게 '빈 트레이' 아이콘이 캐시에 고정됨. 기존 코드 무수정 유지.
+
+### 🕒 [2026-07-22 12:55] - 트레이 부족 해결(복제 충당) + 번호 배지 상시 표시
+- **변경 목적**: (1) 씬의 트레이가 3개뿐(TrayStation 주석의 11개는 과거 값)이라 큐 4자리+순환분이 부족, (2) 번호 배지가 KitchenZone(주방 구역) 안에서만 보이는 본편 규약 때문에 홀에 있는 서버 시점에선 항상 숨겨지던 문제.
+- **수정/추가된 파일**:
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정) — TopUpTrays: 시작 시 스택 트레이를 복제해 목표 수(기본 8, 인스펙터 조절)까지 충당, ResetTag로 번호 초기화
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — KitchenZone 오브젝트 런타임 제거: 본편 자체 폴백('존 없으면 어디서나 표시') 활용, 사용처가 트레이 배지뿐임을 확인
+- **세부 변경점**: 기존 코드 변경 0건 유지. 깔개 위 트레이는 본편 규약대로 배지 대신 모니터에 번호 표시.
+
+### 🕒 [2026-07-22 13:01] - KitchenZone 원복 (배지 주방 내 전용 표시 유지)
+- **변경 목적**: 사용자 확인 결과 '밖에서 번호 안 보임'이 본편 의도된 규약 — 데이터 수집도 실제 게임과 동일 규칙이어야 하므로 존 제거를 되돌림.
+- **수정/추가된 파일**: [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — KitchenZone 런타임 제거 코드 삭제. 트레이 8개 충당(TopUpTrays)은 유지.
+
+### 🕒 [2026-07-22 13:14] - 좌석 가드 + 트레이 아이콘 상태 동기화
+- **변경 목적**: (1) 빈 트레이가 안 치워진 좌석에 새 손님이 앉는 문제, (2) 트레이 아이콘이 최초 촬영본으로 고정되어 실제 적재 상태(빈/음식)와 불일치하는 문제.
+- **수정/추가된 파일**:
+  - [ServeModeSeatGuard.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeSeatGuard.cs) (신규) — 서빙된 트레이-좌석 짝을 추적, 손님이 떠나 좌석이 풀리는 순간 Seat.Reserve()(공개 API)로 재잠금, 트레이가 치워지면(부모 변경/파괴) Release로 해제. 0.25초 주기 감시.
+  - [ServeModeTrayIconSync.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeTrayIconSync.cs) (신규) — 트레이 적재 상태(_loadedItems 생존 항목) 변화 감지 시 ItemIconGenerator의 정적 캐시에서 해당 항목 제거 → 인벤토리 UI가 매 프레임 GetIcon을 호출하므로 다음 프레임에 현재 모습으로 재촬영됨.
+  - [ServeModeReflection.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeReflection.cs) (수정) — GetStaticField 헬퍼 추가.
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — 두 컴포넌트 자동 부착.
+- **세부 변경점**: 기존 코드 변경 0건 유지. 아이콘은 이제 빈 트레이=빈 모습, 음식 트레이=해당 메뉴 담긴 모습으로 동적 표시.
+
+### 🕒 [2026-07-22 13:33] - 다음날 잔여물 자동 회수 + 캐릭터 교체 + 주방 요리사 NPC
+- **변경 목적**: (1) 다음날 전환 시 배선대·테이블 잔여 트레이 자동 정리, (2) 실전('사람 요리 + AI 서빙')과 동일한 화면을 위해 플레이어를 AI 직원 캐릭터로 교체하고, 기존 플레이어 캐릭터(요리사 스킨)를 주방에서 움직이는 요리사 NPC로 연출.
+- **수정/추가된 파일**:
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정) — CollectAllTraysToStack: 조리 대기 코루틴 취소, 플레이어 인벤토리 제외 전 트레이의 음식 제거·태그 리셋·스택 반납, 배치자리/깔개/모니터 초기화
+  - [ServeModeCharacterSwap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeCharacterSwap.cs) (신규) — 플레이어 rig와 AI rig의 활성 스킨(SC_Character_*)을 맞교환 (두 rig가 동일 스킨 세트 공유, Player_BodyVisibility는 비활성 스킨까지 캐싱하는 설계라 1인칭 숨김 유지)
+  - [ServeModeCookNpc.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeCookNpc.cs) (신규) — AI rig를 AI_Movement 공개 API(SetMoveInput/RotateBy)로 구동해 주방 스테이션(조립대/조리기/배선대) 순회, 도착 시 2~5초 '조리 중' 정지, 막힘 감지 시 다음 지점, DebugControlSuppressed로 본편 디버그 키 차단
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — 두 컴포넌트 부착, F3 다음날 전환 직후 잔여 트레이 회수 호출
+- **세부 변경점**: 기존 코드 변경 0건 유지. 요리사 걷기는 AI_Movement의 절차적 애니메이션(다리 스윙·호흡)을 그대로 사용.
+
+### 🕒 [2026-07-22 13:39] - 캐릭터 교체 실패 수정 (CH_Waitress 이식 + 뼈 재바인딩)
+- **변경 목적**: 스킨 교체가 동작하지 않던 문제. 원인: AI 직원의 겉모습은 SC_Character_* 세트가 아니라 별도 팩의 CH_Waitress(노란 옷)이고, 플레이어 rig에는 이 스킨이 존재하지 않아 이름 매칭 교체가 불가했음.
+- **수정/추가된 파일**: [ServeModeCharacterSwap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeCharacterSwap.cs) (재작성)
+- **세부 변경점**:
+  - 조사로 확인: 두 rig는 동일 공유 스켈레톤(Hips_jnt 경로)의 복제 관계, CH_Waitress 메시도 그 스켈레톤에 바인딩됨 (AI_Movement 절차 애니메이션이 고정 경로 뼈를 구동).
+  - 플레이어 쪽: CH_Waitress 오브젝트를 플레이어 rig로 이식 후 SkinnedMeshRenderer의 bones/rootBone을 이름 매칭으로 재바인딩 (동일 스켈레톤 복제라 안전).
+  - 요리사 쪽: AI rig에 내장된 비활성 SC_Character_Cook 활성화.
+  - Player_BodyVisibility를 파괴 후 재부착해 렌더러 캐시 갱신 (1인칭 몸 숨김이 이식된 스킨에도 적용).
+
+### 🕒 [2026-07-22 14:33] - 버거 겉모습을 본편 조립 방식과 동일하게 수정
+- **변경 목적**: 자동 배식 버거가 실제 게임에서 조립한 버거와 다르게 보이는 문제. 원인: MenuItemData.resultPrefab(범용 완성품 모델)을 사용했으나, 본편 버거는 조립대가 재료 모델을 층층이 쌓아 런타임 생성하는 구조.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - BuildAssembledBurger: 본편 RECIPES/INGREDIENT_TABLE(리플렉션)을 읽어 '번아래→속재료→번위' 스택을 본편 AlignToStackTop과 동일한 바운드 정렬로 적층, 층 PickupableItem 제거 후 루트에만 부착 (FinishAssembly 규약).
+  - BuildIngredientCatalogOnce: 씬의 재료통(_itemPrefab)·가공대(_recipes[].resultPrefab + _resultNamePrefix)에서 재료 키→프리팹 카탈로그 1회 수집.
+  - 조립 실패 시 기존 resultPrefab 폴백. 기계 메뉴(감튀/콜라)는 기존 방식 유지. 기존 코드 변경 0건.

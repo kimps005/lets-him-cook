@@ -1,5 +1,6 @@
 using System.Collections;
 using System.IO;
+using Gameplay;
 using UnityEngine;
 
 namespace Scripts.ServeMode
@@ -134,8 +135,8 @@ namespace Scripts.ServeMode
         /// </summary>
         private string BuildStateLogJson()
         {
-            string timeText = BusinessHoursManager.Instance != null
-                ? BusinessHoursManager.Instance.CurrentTimeText
+            string timeText = TimeManager.Instance != null
+                ? $"{TimeManager.Instance.Day}일차 {TimeManager.Instance.GetClockText()}"
                 : "";
             return "{\"frame\":" + _frameIndex + ",\"gameTime\":\"" + timeText + "\"}";
         }

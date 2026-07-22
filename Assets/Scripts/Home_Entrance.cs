@@ -286,10 +286,15 @@ namespace Scripts
         /// <summary>매출 숫자를 0에서 오늘 매출까지 일정 시간에 걸쳐 올린다.</summary>
         private IEnumerator CountUpRevenueRoutine()
         {
+            // 매출 줄이 켜진 직후 프레임은 UI 재조립/폰트 아틀라스 생성으로 길어질 수 있어
+            // 한 프레임 쉬고 시작한다 — 시작하자마자 값이 중간까지 점프해 보이는 문제 방지
+            yield return null;
+
             float elapsed = 0f;
             while (elapsed < REVENUE_COUNT_SECONDS)
             {
-                elapsed += Time.deltaTime;
+                // 프레임 스파이크가 있어도 표시 값이 크게 건너뛰지 않도록 프레임당 진행량을 제한한다
+                elapsed += Mathf.Min(Time.deltaTime, 1f / 30f);
                 if (_revenueValueText == null)
                 {
                     yield break; // 정산서가 이미 닫혔다

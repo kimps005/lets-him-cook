@@ -95,6 +95,12 @@ namespace Gameplay
                 RestoreFromSave();
                 SaveManager.PendingLoad = false; // 복원은 1회만 수행
             }
+
+            // 게임 씬을 시작할 때(새 게임/이어하기 모두) 오늘 통계를 항상 0에서 시작한다 —
+            // 메인 메뉴로 나갔다가 다시 들어와도 이전 세션의 집계(정적 상태)가 이월되어
+            // 정산서 손님 수가 실제보다 많게 표시되는 문제를 막는다.
+            // (손님·주문 실물은 저장/복원 대상이 아니므로 통계도 씬 시작 기준이 맞다)
+            DailyStats.ResetDay();
         }
 
         /// <summary>

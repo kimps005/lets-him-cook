@@ -286,3 +286,114 @@
   - 정산 행을 라벨+값을 담는 행 컨테이너(RectTransform)로 재구성 — 행 단위 표시/카운트업 대상 조회("Value")의 기준
   - 우상단 "저장 중..." → 인쇄 연출이 끝난 뒤 "슬롯 N 저장 완료"로 전환 (기존 고정 1.2초 대기 대체)
   - 플레이 모드 검증: 10개 요소 순차 활성화 완주, 최종 레이아웃·매출 값($62.5) 정상 확인
+
+### 📌 버그 수정 4종: 튀김기 재투입 / 보관함 수납 한도 / 컵 사라짐 / 인벤 영어 이름
+- **사용자 지시 프롬프트 원문**: "튀김기에 이미 튀겨진 감자는 F를 눌러도 다시 안 들어가게 하기(굽는중인 감자랑 겹쳐지는 버그가있음) / 재료 보관함에서(재료 창고 말하는거 아님) 윗 번이 두줄까지만 수납됨 / 콜라 담는중에 빈 컵 들고 음료칸에 F누르면 컵이 사라짐 / 인벤에 감튀나 콜라가 영어로 이름이 뜸 (그밖에도 영어로 뜨는 거 있으면 수정. 감자는 튀겼을 때 감자튀김으로 바뀌게 수정.) 이거 수정해줘"
+- **기술적 해결책 및 ADR 요약**:
+  - 튀김기/컵 버그의 공통 원인은 F키 "원위치 되돌려놓기(ReturnToOrigin)"의 오발동으로 진단. ① 가공 산출 묶음은 생성 지점(바스켓/컵 앵커)이 원위치로 기록되므로 산출물의 OriginReturnEnabled를 차단(재료통 배출물과 동일 규약), ② 설비(InteractableId) 조준 중에는 되돌려놓기를 설비 상호작용에 양보하도록 우선순위 조정
+  - 보관함(IngredientBin)은 진열대 높이 제약으로 키 큰 재료(번 위, 개당 0.137m)가 두 줄 합계 약 12개에서 수납 거부되던 것을, 최대 수량(_maxCount)까지 "시각화 없는 초과 수납(_overflowCount)"으로 허용하고 꺼낼 때 초과분부터 소진하는 방식 채택 (시각 스택은 물리적 한계 유지)
+  - 인벤토리 표시명은 매핑 테이블의 누락/불일치 보완 (실제 런타임 이름 전수조사 후 반영)
+
+### 🕒 [2026-07-22 09:47] - 버그 수정 4종 (튀김기 재투입 / 보관함 수납 / 컵 사라짐 / 인벤 한글화)
+- **변경 목적**: 튀겨진 감자가 F로 튀김기 바스켓에 되돌아가 가공 중 감자와 겹치는 버그, 번(위) 보관함이 두 줄(약 12개)까지만 수납되는 문제, 콜라 채우는 중 디스펜서에 빈 컵 F 시 컵이 창고 선반으로 순간이동해 사라지는 버그, 인벤토리에 영어 이름이 노출되는 문제 수정
+- **수정/추가된 파일**:
+  - [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — 산출 묶음 OriginReturnEnabled=false)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 설비 조준 시 되돌려놓기 억제 IsAimingAtStation 추가)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — _overflowCount 초과 수납)
+  - [Inventory_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정 — 표시명 매핑 보완)
+- **세부 변경점**:
+  - IngredientProcessor.FinishProcessing: 산출 묶음(튀긴 감자·콜라·구운 패티·포장 감튀)의 F 원위치 복귀를 차단해 가공 슬롯 위 겹침 방지
+  - Player_ItemPickup: F키 우선순위에 "설비(InteractableId) 조준 중이면 되돌려놓기 생략" 조건 추가 — 디스펜서가 가득할 때 컵이 근처 창고 선반 원위치로 되돌아가던 오동작 제거
+  - IngredientBin: 두 줄이 진열대 높이까지 차면 이후 수납분은 _overflowCount로 수량만 기록(최대 25까지), 꺼낼 때 초과분부터 소진 — 외부 공급(AddStock)·초기 재고도 동일 규칙, "진열대 높이까지 가득 참" 거절 사유 제거
+  - Inventory_UI 표시명 테이블: Sliced_PotatoCut→"썰린 감자", CupEmpty→"빈 컵"(사어가 된 "Cola" 항목 교체), cheese→"치즈", onion→"양파" 추가, Fried_/PotatoFried→"감자튀김"으로 변경(기존 "튀긴 감자")
+  - 컴파일 오류/경고 없음 확인 (Unity 콘솔 검사)
+
+### 📌 버그 수정 4종(2차): 트레이 아이콘 배지 / 정산서 손님 수 / 주문전표 등장 연출 / 입구 바닥 z-fighting
+- **사용자 지시 프롬프트 원문**: "트레이 인벤토리에 들어갔을 때 트레이 번호 치는 부분도 같이 뜸 / 첫째날 손님 5명 오는데 6명 왔다고 뜨고, 성공 주문 5개, 실패 주문 0개라고 뜸. 손님이 왜 6명이라뜨지.. / 주문전표 띵띵띵. 나올때 좀만 천천히 나오게. / 입구 바닥에 에셋들 겹쳐서 부들부들 떨려보임. 이거도 수정해줘"
+- **기술적 해결책 및 ADR 요약**:
+  - 트레이 아이콘: ItemIconGenerator가 복제본을 촬영할 때 월드 스페이스 캔버스(주문 번호 배지)까지 같이 찍히던 것 — 복제본에서 Canvas 하위 오브젝트를 즉시 파괴 후 촬영하는 일반 규칙으로 해결(향후 다른 월드 UI도 자동 제외)
+  - 손님 수 과다 집계: DailyStats가 정적 클래스라 메인 메뉴로 나갔다 다시 시작해도 집계가 이월(ResetOnPlay는 프로세스 시작 시 1회만) — TimeManager.Awake에서 씬 시작 시 ResetDay 호출로 세션 경계를 명확화
+  - 주문전표 등장: 즉시 배치 대신 화면 오른쪽 밖 → 제자리 SmoothStep 슬라이드(0.45초). 연출 중 재정렬과의 경합은 TargetPosition/SlideOffset 분리로 해결
+  - 입구 바닥 떨림: 완전히 같은 위치·메시·머티리얼로 중복 배치된 바닥 타일 4쌍(z-fighting)을 진단 스크립트로 전수 탐지 후 각 쌍의 사본 제거
+
+### 🕒 [2026-07-22 09:57] - 버그 수정 4종 2차 (트레이 아이콘 / 정산서 집계 / 주문전표 연출 / 바닥 z-fighting)
+- **변경 목적**: 인벤토리 트레이 아이콘에 주문 번호 배지가 같이 찍히는 문제, 정산서 손님 수가 실제(5명)보다 많게(6명) 표시되는 문제, 주문전표가 갑자기 나타나는 인상, 입구 바닥 타일 떨림(z-fighting) 수정
+- **수정/추가된 파일**:
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정 — 아이콘 촬영 시 월드 캔버스 제외)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — Awake에서 DailyStats.ResetDay)
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정 — 주문서 슬라이드 인 연출)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 중복 바닥 타일 4개 삭제)
+- **세부 변경점**:
+  - ItemIconGenerator.RenderIcon: 촬영용 복제본에서 Canvas 하위(트레이 번호 배지 등)를 DestroyImmediate로 제거 — 아이콘에는 3D 모습만 담김
+  - TimeManager.Awake: 씬 시작 시 DailyStats.ResetDay() 호출 — 메인 메뉴 재진입 후에도 이전 세션 손님/주문/매출 집계가 이월되지 않음
+  - OrderTicketUI: _appearSeconds(0.45초) 필드 추가, 새 주문서가 화면 오른쪽 밖에서 SmoothStep으로 제자리에 안착. TicketView에 TargetPosition/SlideOffset을 두어 연출 중 재정렬(다른 주문서 제거)과 충돌하지 않음
+  - Maps 씬: Floor 하위에서 동일 위치·메시·머티리얼로 겹친 SI_Env_Floor_03 사본 4개((4)·(5)·(6)·(7)) 삭제 후 씬 저장 — 입구 앞 바닥 z-fighting 제거, 전수 재검사로 잔여 동일 위치 쌍 0 확인
+  - 컴파일 오류/경고 없음 확인 (Unity 콘솔 검사)
+
+### 🕒 [2026-07-22 10:20] - 후속 수정 4종 (입구 바닥 잔여 z-fighting / 보관함 4줄 진열 / 주문전표 속도 / 매출 카운트업 멈칫)
+- **변경 목적**: 입구 바닥 떨림이 중복 타일 삭제 후에도 남아 있던 문제(동일 평면 겹침 3종 잔존), 보관함 초과 수납분이 3번째 줄로 밀리지 않고 안 보이던 문제, 주문전표 등장이 여전히 빠른 문제, 정산서 매출 카운트업이 중간값(~$24)으로 점프 후 이어지던 문제 수정
+- **수정/추가된 파일**:
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — 진열 줄 2줄 → 최대 4줄 일반화)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 카운트업 첫 프레임 스킵 + 프레임당 진행량 상한)
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정 — 등장 시간 0.45→0.9초)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 바닥 높이 미세 조정 + OrderTicketUI 직렬화 값 갱신)
+- **세부 변경점**:
+  - IngredientBin: 앞줄/뒷줄 하드코딩을 ROW_LOCAL_OFFSETS 4줄(z=-1.1/-0.72/-0.34/+0.04, 칸 콜라이더 범위 내)로 일반화 — 진열대 높이에 닿으면 손님 쪽 다음 줄로 밀려 쌓이고, 꺼낼 땐 앞줄부터 소진하며 빈 앞줄로 뒤 줄들을 당겨온다(CompactRows/MoveRowForward). 번(위) 기준 시각 진열 12개 → 약 24개
+  - Home_Entrance.CountUpRevenueRoutine: 매출 줄 활성화 직후 UI 재조립/폰트 아틀라스 생성으로 첫 프레임이 길어져 값이 중간까지 점프하던 것을, 한 프레임 대기 후 시작 + 프레임당 deltaTime 상한(1/30초)으로 항상 매끄럽게 상승하도록 수정
+  - OrderTicketUI._appearSeconds 기본값과 씬 직렬화 값을 0.9초로 상향
+  - Maps 씬 바닥: 매장 흰 바닥(RestaurantFloor_White) +3mm, 입구 회색 타일 줄 홀수 번째 3장 -3mm(옆면 2~4cm 겹침 해소), 입구 앞 도로(Street 3) 5장을 topY 0.103으로 조정(인도 0.106/아래 도로 0.100과 각각 3mm 간격) — 입구 반경 15m 내 동일 평면(2.5mm 이내) 겹침 쌍 0 확인
+  - 컴파일 오류/경고 없음 확인 (Unity 콘솔 검사)
+
+### 🕒 [2026-07-22 10:35] - 보관함 줄 채움 방식 개선 (탑 쌓기 → 고른 분산)
+- **변경 목적**: 얇은 재료(썰린 치즈 등)가 첫 줄을 유리 천장(0.85m)까지 탑처럼 다 채운 뒤에야 다음 줄로 넘어가, 사실상 "한 줄 탑"으로만 보이고 가득 찬 것처럼 수납이 거부되던 문제 수정 (플레이 모드 재현으로 치즈 25개가 전부 1줄 탑임을 확인)
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정)
+- **세부 변경점**:
+  - TryAddStockVisual: "앞줄부터 천장까지 채우고 다음 줄" 방식을 "높이 여유가 있는 줄 중 현재 가장 낮은 줄에 쌓기"로 변경 — 재료가 4줄에 고르게 순환 분산되어 진열장처럼 보인다
+  - 플레이 모드 검증: 썰린 치즈 25개 입고 → 줄별 [7,6,6,6], 번(위) 25개 입고 → [6,6,6,6]+초과 1
+  - 참고: 재료통 하이라키 경로는 IngredientBins/Bin_* (줄 위치는 씬 오브젝트가 아닌 IngredientBin.cs의 ROW_LOCAL_OFFSETS 상수)
+
+### 🕒 [2026-07-22 10:42] - 보관함 채움 방식 순차형으로 확정 (앞줄 다 차면 뒷줄)
+- **변경 목적**: 고른 분산(모든 줄이 한 층씩 같이 올라감) 대신 "앞줄이 진열대 높이까지 다 차면 그때 뒷줄이 쌓이기 시작"하는 순차 채움을 원하는 사용자 피드백 반영
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정)
+- **세부 변경점**:
+  - TryAddStockVisual을 "높이 여유가 있는 첫 번째 줄(앞줄 우선)에 쌓기"로 변경 — 앞줄 → 둘째 줄 → … 순서로 채워지고, 꺼낼 때는 기존대로 앞줄부터 소진 후 뒤 줄을 당겨온다
+  - 컴파일 오류/경고 없음 확인
+
+### 🕒 [2026-07-22 10:50] - 보관함 줄당 개수 한도 추가 (얇은 재료 탑 문제 해결)
+- **변경 목적**: 얇은 재료(썰린 치즈 등)는 진열대 높이 한도(0.85m)에 닿지 않아 25개가 전부 앞줄 탑 하나로 쌓이고 뒷줄로 안 넘어가던 문제 — 줄당 최대 개수(_maxStackPerRow, 기본 7)를 추가해 앞줄이 7개 차면 뒷줄로 넘어가게 수정
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정)
+- **세부 변경점**:
+  - _maxStackPerRow 직렬화 필드 추가(기본 7, 인스펙터 조절 가능) — RowHasHeightRoom이 개수 한도와 높이 한도를 함께 판정
+  - 플레이 모드 검증: 치즈 25개 순차 입고 → [6,0,0,0]→[7,5,0,0]→[7,7,4,0]→[7,7,7,4] (전량 시각화, 초과 없음), 번(위) → [6,6,6,6]+초과 1 (높이 한도가 먼저 적용)
+
+### 🕒 [2026-07-22 11:05] - 보관함 채움/꺼냄을 행위자 기준 "앞줄 우선"으로 변경
+- **변경 목적**: 순차 채움이 코드상 "조립대 쪽 줄"부터 고정이라, 반대편/측면에 선 플레이어에게는 뒤에서부터 차거나 다같이 쌓이는 것처럼 보이던 문제 — 실측(치즈통 줄 z=17.89~19.03, 플레이어 z=18.5)으로 시점 불일치를 확인
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정)
+- **세부 변경점**:
+  - GetRowOrder(기준 위치) 추가: 줄 순번을 행위자에게 수평으로 가까운 순으로 정렬 — 넣기(InsertFrom)와 꺼내기(TakeFrom) 모두 이 순번을 사용해, 어느 쪽에 서 있어도 "내 앞줄이 차면 뒷줄이 쌓이는" 모습이 된다
+  - 택배/초기 재고 등 행위자 없는 입고는 기존처럼 조립대 쪽 줄부터
+  - 줄 당겨오기(CompactRows/MoveRowForward) 제거 — 행위자 기준 앞줄 우선 규칙과 상충하고, 가까운 줄부터 넣고 빼는 구조에서는 빈 줄이 자연스럽게 다시 채워진다
+  - 플레이 모드 검증: 손님 쪽에서 넣기 [0,0,0,6]→[0,0,5,7]→[0,4,7,7] (가까운 줄부터), 조립대 쪽에서 꺼내기 시 그쪽 줄부터 소진
+
+### 🕒 [2026-07-22 11:20] - 보관함 채움 순서 고정형으로 확정 (오른쪽 줄부터, 역순 꺼냄)
+- **변경 목적**: 행위자 위치 기준 "가까운 줄 우선"이 통 옆에 서면 가운데 줄부터 채워지는 등 순서를 뒤섞던 문제 — 사용자가 원하는 것은 화면(조립대 쪽) 기준 고정 순서였음
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정)
+- **세부 변경점**:
+  - 위치 기반 GetRowOrder 제거 — 넣기는 항상 첫째 줄(조립대 쪽, ROW_LOCAL_OFFSETS[0])부터 줄당 7개(또는 유리 높이) 찰 때까지, 그다음 줄로 순서대로
+  - 꺼내기는 채움의 역순(나중 줄부터) — 항상 "가득 찬 줄들 + 마지막 부분 줄" 모양 유지
+  - 플레이 모드 검증: 치즈 +6씩 → [6,0,0,0]→[7,5,0,0]→[7,7,4,0]→[7,7,7,3], -8 → [7,7,2,0]
+
+### 🕒 [2026-07-22 11:35] - 보관함 줄당 개수 상향(15) + 꺼내기 앞줄 우선/당겨오기 복원
+- **변경 목적**: 줄당 7개 제한이 진열대 위 공간을 많이 남겨 어색하다는 피드백으로 기본값 15로 상향, 그리고 꺼내기를 "앞줄부터 소진 + 앞줄이 비면 뒷줄을 앞으로 당겨오기"로 복원 (직전의 역순 꺼내기 제거)
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정)
+- **세부 변경점**:
+  - _maxStackPerRow 기본값 7 → 15 (인스펙터에서 통별 조절 가능, 씬에 직렬화된 값 없음 — 스크립트 기본값 적용 위해 씬 리로드로 반영 확인)
+  - RemoveTopStockVisual: 앞줄(첫째 줄) 위에서부터 꺼내고 CompactRows/MoveRowForward로 빈 앞줄에 뒷줄을 당겨오는 방식 복원
+  - 플레이 모드 검증: 치즈 +25 → [15,10,0,0], -16 → [9,0,0,0] (앞줄 소진 → 뒷줄 전진 → 계속 앞줄에서 소진)
+
+### 🕒 [2026-07-22 11:45] - 보관함 줄당 개수 25개로 변경
+- **변경 목적**: "한 줄에 25개씩(최대 수량 전부) 쌓이게" 요청 반영 — 줄당 개수 제한을 사실상 해제 (높이 한도만 유지)
+- **수정/추가된 파일**: [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (플레이 종료 시 자동 저장 예정 — _maxStackPerRow=25 직렬화)
+- **세부 변경점**:
+  - _maxStackPerRow 기본값 15 → 25 — 치즈 등 얇은 재료는 25개 전부 앞줄 한 줄에 쌓이고, 번처럼 두꺼운 재료만 유리 높이 한도(6개)에서 다음 줄로 넘어간다
+  - 사용자가 플레이 중이어서 실행 중 세션의 통 9개에 값을 즉시 패치했고, 플레이 종료 시 에디터 씬에도 값을 직렬화해 저장하는 1회성 콜백을 등록 (에디터 메모리의 이전 기본값 잔존 문제 방지)

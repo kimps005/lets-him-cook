@@ -38,6 +38,7 @@ namespace Scripts.ServeMode
             GetOrAdd<ServeModeTrayIconSync>();   // 트레이 아이콘을 적재 상태에 맞게 갱신
             GetOrAdd<ServeModeCharacterSwap>();  // 플레이어 ↔ AI 직원 스킨 교체
             GetOrAdd<ServeModeCookNpc>();        // 주방 요리사 NPC (스킨 교체 후 AI rig 구동)
+            GetOrAdd<ServeModeBinStocker>();     // 재료통 재고 채움 (매일 아침 무작위 60~100%)
 
             // 자동 스폰 차단은 ManualCustomerSpawner가 담당한다 (스포너 컴포넌트 자체는 켜둠 —
             // 대기줄 착석/퇴장 정리 로직이 Update에서 계속 돌아야 하기 때문)

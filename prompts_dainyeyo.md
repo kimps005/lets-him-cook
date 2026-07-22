@@ -286,3 +286,42 @@
   - 주문별 개별 코루틴 → 주문 접수 순서를 보존하는 Queue + 단일 디스패처 코루틴으로 교체: 앞 주문이 나가기 전엔 뒤 주문이 먼저 앉아도 대기.
   - 착석 전 이탈 시 해당 주문만 건너뜀, 조리 대기(3초) 중 이탈 시 배식 취소(최종 상태 재확인).
   - 다음날 정리(CollectAllTraysToStack)에서 대기열·디스패처 초기화 추가.
+
+### 🕒 [2026-07-22 15:04] - 최종 Maps로 ServeMode 씬 재복제
+- **변경 목적**: 팀원이 완성한 최신 Maps(병합 커밋 5920ad92로 수령)를 기준으로 데이터 수집용 씬 갱신.
+- **수정/추가된 파일**: [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (교체) — 최신 Maps 전체 복사 + ServeModeBootstrap 오브젝트 삽입 (기존 자동화 절차 재사용, 씬 GUID 유지)
+- **세부 변경점**: fileID 충돌 0건 확인 후 삽입. 검증: SceneRoots 등록·Bootstrap 참조 정상.
+
+### 🕒 [2026-07-22 15:10] - 오배식 교체를 같은 계열로 제한
+- **변경 목적**: 오배식 케이스가 감자튀김을 버거로 교체해 트레이에 버거 2개가 겹쳐 보이는 문제(사용자 리포트: 햄버거 세트 주문에 버거+버거+콜라 배식). 비현실적 실수 유형 + 시각 데이터 오염.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**: BuildServeMenus의 교체 후보를 같은 계열로 필터 — 버거(재료 있음)↔버거, 기계 메뉴(감튀/콜라)↔기계 메뉴. 예: 햄버거 세트의 오배식 → 치즈버거 세트 또는 감튀→콜라.
+
+### 🕒 [2026-07-22 15:14] - 트레이 담김새를 본편 슬롯 배정 규칙과 일치시킴
+- **변경 목적**: 자동 배식 세트(버거+감튀+콜라)의 배치가 어수선한 문제. 팀원(전세연, 커밋 6d6a265a)이 본편에 추가한 슬롯 배정 규칙(FindSlotIndexFor: 버거는 오른쪽 끝 지정석, 사이드는 버거 옆부터 + 주방 기준 좌우 보정)을 자동 배식이 우회하고 0번 슬롯부터 채우고 있었음.
+- **수정/추가된 파일**:
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정) — LoadFoods의 슬롯 배정을 본편 FindSlotIndexFor(리플렉션 호출)에 위임, 적재 배열도 배정된 슬롯 인덱스 사용
+  - [ServeModeReflection.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeReflection.cs) (수정) — Invoke를 매개변수·반환값 지원으로 확장 (기존 호출부 호환)
+- **세부 변경점**: 기존 코드 변경 0건 유지 — 팀원의 규칙 코드를 그대로 재사용하므로 규칙이 바뀌어도 자동 추종.
+
+### 🕒 [2026-07-22 15:21] - 감튀·콜라를 본편 기계 산출물 프리팹으로 교체
+- **변경 목적**: 세트 담김새가 팀원이 실측 조정한 것보다 어수선한 문제. 원인: 실제 서빙물은 히터/콜라기계의 산출 프리팹(Packed_/Filled_)인데 자동 배식은 메뉴의 범용 resultPrefab(다른 모델·폭)을 사용 — 팀원의 슬롯 간격 실측(콜라 폭 0.19 등)과 어긋남.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**: 가공대 순회 시 기계 산출물 카탈로그(_machineOutputs: 산출 이름→프리팹)를 함께 수집, 기계 메뉴 배식 시 트레이 매핑 접두사(Packed_Fries 등)와 일치하는 실제 산출 프리팹을 우선 사용 (없으면 resultPrefab 폴백). 슬롯 배정(FindSlotIndexFor 위임)과 합쳐져 본편과 동일한 담김새 확보.
+
+### 🕒 [2026-07-22 15:27] - 재료통 재고 채움 + 주방 연출 수준 결정
+- **변경 목적**: 실전 플레이에서는 재료통이 채워져 있으므로 수집 화면도 동일해야 함(항상 빈 재료통 = 모델이 학습할 일관된 가짜 단서). 요리사의 썰기/굽기 모션은 순간적 배경 노이즈라 미구현으로 결정 — 세세함 기준은 'AI 시야에서 실전과 체계적으로 달라지는 것만 제거'.
+- **수정/추가된 파일**:
+  - [ServeModeBinStocker.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBinStocker.cs) (신규) — 시작 시 + 매일 아침(DayStarted) 각 재료통을 무작위 60~100% 수준으로 입고. 본편 공개 API(AddStock — 택배 입고 통로)만 사용, 리플렉션 불필요
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — 컴포넌트 부착
+- **세부 변경점**: 무작위 수준 입고로 '영업 중 자연스러운 재고 상태'의 다양성을 데이터에 포함. 기존 코드 변경 0건 유지.
+
+### 🕒 [2026-07-22 15:30] - 재료통 입고가 비어 보이던 문제 수정 (실행 순서)
+- **변경 목적**: 입고했는데 재료통이 빈 상태 — IngredientBin.Start()가 초기화 시 자식(재고 모형)을 전부 정리하는데, 스토커의 입고가 그보다 먼저 실행되면 채운 모형이 삭제됨.
+- **수정/추가된 파일**: [ServeModeBinStocker.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBinStocker.cs) (수정)
+- **세부 변경점**: Start를 코루틴으로 바꿔 1프레임 대기 후 입고 — 모든 초기화가 끝난 뒤 실행 보장.
+
+### 🕒 [2026-07-22 15:44] - 간헐적 겹침 조사 (진행 중) + 진단 로그 추가
+- **변경 목적**: 같은 세트 메뉴가 트레이에 따라 겹치기도 안 겹치기도 하는 간헐 문제. 씬 트레이 9개 슬롯 앵커 전수 조사 결과 전부 팀원 최종값(-0.34/-0.06/0.28)으로 정상 — 씬 데이터 문제 아님. 남은 용의자: 버거 조립 층 정렬 or 슬롯 오배정.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**: 적재 시 트레이 이름·배정 슬롯·앵커 로컬 x를 콘솔에 남기는 진단 로그 추가 — 겹침 재현 시 슬롯 오배정 여부를 즉시 판별 가능.

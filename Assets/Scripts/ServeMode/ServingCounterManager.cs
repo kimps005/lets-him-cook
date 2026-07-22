@@ -43,6 +43,10 @@ namespace Scripts.ServeMode
         private readonly Dictionary<string, string> _ingredientNames = new Dictionary<string, string>();
         private bool _ingredientCatalogBuilt;
 
+        // 기계 조리 산출물 카탈로그: 산출 이름("Packed_...", "Filled_...") → 실물 프리팹 —
+        // 메뉴의 범용 resultPrefab이 아니라 본편 기계가 실제로 내놓는 모델을 써야 담김새가 본편과 같다
+        private readonly List<(string name, GameObject prefab)> _machineOutputs = new List<(string, GameObject)>();
+
         // 주방 배식 대기열 — 주문 접수 순서를 그대로 보존한다 (단일 디스패처가 순서대로 처리)
         private readonly Queue<Order> _pendingServeOrders = new Queue<Order>();
         private Coroutine _dispatcher;
@@ -444,13 +448,21 @@ namespace Scripts.ServeMode
                 return menus;
             }
 
-            // 스포너의 메뉴 목록에서 교체 대상과 다른 메뉴 후보를 고른다
+            // 스포너의 메뉴 목록에서 교체 대상과 "같은 계열의 다른 메뉴"를 고른다 —
+            // 버거는 다른 버거로, 기계 메뉴(감튀/콜라)는 다른 기계 메뉴로.
+            // (요리사가 버거 종류를 잘못 만드는 실수가 현실적이고, 버거 2개가 트레이에서 겹치는 것도 방지)
             var allMenus = ServeModeReflection.GetField<MenuItemData[]>(_menuSource, "_menuChoices");
             int replaceIndex = Random.Range(0, menus.Count);
+            bool targetIsBurger = menus[replaceIndex].ingredients != null && menus[replaceIndex].ingredients.Count > 0;
             var candidates = new List<MenuItemData>();
             foreach (MenuItemData candidate in allMenus)
             {
-                if (candidate != null && candidate.menuId != menus[replaceIndex].menuId)
+                if (candidate == null || candidate.menuId == menus[replaceIndex].menuId)
+                {
+                    continue;
+                }
+                bool candidateIsBurger = candidate.ingredients != null && candidate.ingredients.Count > 0;
+                if (candidateIsBurger == targetIsBurger)
                 {
                     candidates.Add(candidate);
                 }
@@ -484,7 +496,20 @@ namespace Scripts.ServeMode
                     continue;
                 }
 
-                Transform anchor = servingTray.GetSlotAnchor(i);
+                // 슬롯 배정은 본편 규칙(FindSlotIndexFor)에 위임 — 버거는 오른쪽 끝 지정석,
+                // 사이드(감튀/콜라)는 버거 옆부터 채워져 사람이 담은 것과 같은 배치가 된다
+                int slotIndex = (int)ServeModeReflection.Invoke(servingTray, "FindSlotIndexFor", namePrefix);
+                if (slotIndex < 0 || loadedItems[slotIndex] != null)
+                {
+                    Debug.LogWarning($"[ServingCounterManager] '{menu.displayName}'을(를) 실을 빈 슬롯이 없습니다.");
+                    continue;
+                }
+
+                // 겹침 원인 추적용 진단 로그 — 배정 슬롯과 앵커 로컬 x를 남긴다 (겹침 재현 시 이 로그로 판별)
+                Debug.Log($"[ServingCounterManager] 적재: {menu.displayName} → {servingTray.name} 슬롯 {slotIndex} " +
+                          $"(앵커 x={servingTray.GetSlotAnchor(slotIndex).localPosition.x:F2})");
+
+                Transform anchor = servingTray.GetSlotAnchor(slotIndex);
                 if (anchor == null)
                 {
                     continue;
@@ -497,21 +522,38 @@ namespace Scripts.ServeMode
                     if (burger != null)
                     {
                         burger.transform.SetParent(anchor, true); // 적층 정렬(월드 기준)을 유지한 채 부착
-                        loadedItems[i] = burger.GetComponent<PickupableItem>();
+                        loadedItems[slotIndex] = burger.GetComponent<PickupableItem>();
                         continue;
                     }
                     Debug.LogWarning($"[ServingCounterManager] '{menu.displayName}' 조립 실패 — 완성품 프리팹으로 대체합니다.");
                 }
 
-                if (menu.resultPrefab == null)
+                // 기계 조리 메뉴(감자튀김/콜라): 본편 기계가 실제 내놓는 산출물 프리팹을 우선 사용한다 —
+                // 메뉴의 범용 resultPrefab과 모델·크기가 달라 담김새가 어긋나는 문제 방지
+                BuildIngredientCatalogOnce();
+                GameObject sourcePrefab = null;
+                string foodName = namePrefix + "_Auto";
+                foreach ((string outputName, GameObject outputPrefab) in _machineOutputs)
                 {
-                    Debug.LogWarning($"[ServingCounterManager] 메뉴 '{menu.displayName}'의 완성품 프리팹이 비어 있어 건너뜁니다.");
+                    if (outputName.StartsWith(namePrefix))
+                    {
+                        sourcePrefab = outputPrefab;
+                        foodName = outputName + "_Auto";
+                        break;
+                    }
+                }
+                if (sourcePrefab == null)
+                {
+                    sourcePrefab = menu.resultPrefab; // 기계 산출물을 못 찾으면 메뉴 프리팹 폴백
+                }
+                if (sourcePrefab == null)
+                {
+                    Debug.LogWarning($"[ServingCounterManager] 메뉴 '{menu.displayName}'의 완성품 프리팹을 찾지 못해 건너뜁니다.");
                     continue;
                 }
 
-                // 기계 조리 메뉴(감자튀김/콜라)는 완성품 프리팹 그대로 — 기계 산출물과 동일 모델
-                GameObject food = Instantiate(menu.resultPrefab, anchor, false);
-                food.name = namePrefix + "_Auto";
+                GameObject food = Instantiate(sourcePrefab, anchor, false);
+                food.name = foodName;
                 food.transform.localPosition = Vector3.zero;
                 food.transform.localRotation = Quaternion.identity;
 
@@ -520,7 +562,7 @@ namespace Scripts.ServeMode
                 {
                     foodPickup = food.AddComponent<PickupableItem>();
                 }
-                loadedItems[i] = foodPickup;
+                loadedItems[slotIndex] = foodPickup;
             }
         }
 
@@ -647,7 +689,7 @@ namespace Scripts.ServeMode
                 Register(itemName, ServeModeReflection.GetField<GameObject>(bin, "_itemPrefab"));
             }
 
-            // 가공대: 구운/썬 재료 (패티, 베이컨, 치즈, 토마토, 양파)
+            // 가공대: 구운/썬 재료(버거용) + 기계 산출물(포장 감튀·콜라 등)을 함께 수집한다
             foreach (IngredientProcessor processor in Object.FindObjectsByType<IngredientProcessor>(FindObjectsSortMode.None))
             {
                 string resultPrefix = ServeModeReflection.GetField<string>(processor, "_resultNamePrefix");
@@ -660,7 +702,9 @@ namespace Scripts.ServeMode
                 {
                     if (recipe.resultPrefab != null)
                     {
-                        Register(resultPrefix + recipe.resultPrefab.name, recipe.resultPrefab);
+                        string outputName = resultPrefix + recipe.resultPrefab.name;
+                        Register(outputName, recipe.resultPrefab);
+                        _machineOutputs.Add((outputName, recipe.resultPrefab));
                     }
                 }
             }

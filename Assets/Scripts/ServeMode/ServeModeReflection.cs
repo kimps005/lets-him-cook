@@ -41,15 +41,15 @@ namespace Scripts.ServeMode
             RequireField(target, $"<{propertyName}>k__BackingField").SetValue(target, value);
         }
 
-        /// <summary>private 메서드를 호출한다 (매개변수 없는 메서드 전용).</summary>
-        public static void Invoke(object target, string methodName)
+        /// <summary>private 메서드를 호출하고 반환값을 돌려준다 (반환 없는 메서드는 null).</summary>
+        public static object Invoke(object target, string methodName, params object[] args)
         {
             MethodInfo method = target.GetType().GetMethod(methodName, PRIVATE_INSTANCE);
             if (method == null)
             {
                 throw new MissingMethodException($"메서드를 찾지 못함: {target.GetType().Name}.{methodName}");
             }
-            method.Invoke(target, null);
+            return method.Invoke(target, args != null && args.Length > 0 ? args : null);
         }
 
         /// <summary>필드형 이벤트(event Action)를 발행한다 — 구독자가 없으면 조용히 넘어간다.</summary>

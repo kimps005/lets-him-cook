@@ -7,8 +7,10 @@ namespace Scripts
     /// 진열대의 재료통 한 칸 (김밥천국식 재료 보관 방식).
     /// 통마다 담을 수 있는 재료 1종이 지정되어 있으며, 재료를 손에 들고 통을 조준해 F를 누르면
     /// 통에 채워지고(수량 +1), 빈손으로 조준해 F를 누르면 하나 꺼내 손에 들려준다(수량 -1).
-    /// 수량은 통 위에 실제 재료 모형이 쌓이는 것으로 시각화된다 — 앞줄부터 쌓고 진열대 높이를
-    /// 넘길 것 같으면 뒷줄로 보내며, 꺼낼 땐 앞줄 위에서부터 꺼내고 앞줄이 비면 뒷줄을 당겨온다.
+    /// 수량은 통 위에 실제 재료 모형이 쌓이는 것으로 시각화된다 — 항상 첫째 줄(조립대 쪽)부터
+    /// 개수/높이 한도까지 채우고 다음 줄(최대 4줄)로 넘어가며, 꺼낼 땐 앞줄 위에서부터 꺼내고
+    /// 앞줄이 다 비면 뒤 줄들을 앞으로 당겨온다. 모든 줄이 차도 최대 수량(_maxCount)까지는
+    /// 시각화 없이 수량으로만 수납된다 (키 큰 재료 대응).
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
     /// "꺼내자마자 같은 프레임에 다시 처리되는" 이중 처리를 방지한다.
     /// </summary>
@@ -29,18 +31,27 @@ namespace Scripts
         [SerializeField] private int _maxCount = 10;
         [SerializeField] private int _initialCount = 0;
 
-        [Tooltip("진열대(유리) 높이 — 이 높이를 넘길 것 같으면 뒷줄로, 뒷줄도 차면 수납 거절 (실측: 판 1.51 → 유리 최고점 2.49)")]
+        [Tooltip("진열대(유리) 높이 — 이 높이를 넘길 것 같으면 다음 줄로, 모든 줄이 차면 시각화 없이 수량으로만 수납 (실측: 판 1.51 → 유리 최고점 2.49)")]
         [SerializeField] private float _maxStackHeight = 0.85f;
+
+        [Tooltip("한 줄에 쌓을 최대 개수 — 이 개수가 차면 다음 줄로 넘어간다 (높이 한도와 함께 적용)")]
+        [SerializeField] private int _maxStackPerRow = 25;
 
         [Header("라벨 설정")]
         [Tooltip("칸 앞뒤에 표시할 재료 이름 (예: 썰린 치즈)")]
         [SerializeField] private string _displayName;
         [SerializeField] private float _labelCharacterSize = 0.014f;
 
-        // 재고 모형을 쌓는 줄의 로컬 오프셋 — 조립 동선이 진열대 뒤편(-z)에 있으므로
-        // 꺼내기 쉬운 -z 끝이 "앞줄"이고, 그보다 손님 쪽(+z)이 "뒷줄"이다.
-        private static readonly Vector3 FRONT_ROW_LOCAL_OFFSET = new Vector3(0f, 0f, -1.1f);
-        private static readonly Vector3 BACK_ROW_LOCAL_OFFSET = new Vector3(0f, 0f, -0.72f);
+        // 재고 모형을 쌓는 줄들의 로컬 오프셋 — 조립 동선이 진열대 뒤편(-z)에 있으므로
+        // 꺼내기 쉬운 -z 끝이 첫째 줄(앞줄)이고, 손님 쪽(+z)으로 차례로 밀려 쌓인다.
+        // (칸 콜라이더 로컬 z 범위 -1.3~+0.3 안에서 0.38 간격 — 키 큰 재료도 넷째 줄까지 진열)
+        private static readonly Vector3[] ROW_LOCAL_OFFSETS =
+        {
+            new Vector3(0f, 0f, -1.1f),
+            new Vector3(0f, 0f, -0.72f),
+            new Vector3(0f, 0f, -0.34f),
+            new Vector3(0f, 0f, 0.04f),
+        };
 
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
@@ -52,12 +63,32 @@ namespace Scripts
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
 
-        // 재고 시각화 모형 — 앞줄/뒷줄 두 스택. 길이 합이 곧 수량이며, 각 리스트의 순서가 쌓인 순서다
-        private readonly List<GameObject> _frontRow = new List<GameObject>();
-        private readonly List<GameObject> _backRow = new List<GameObject>();
+        // 재고 시각화 모형 — 줄(ROW_LOCAL_OFFSETS와 1:1)마다 하나의 스택. 각 리스트의 순서가 쌓인 순서다
+        private readonly List<GameObject>[] _rows =
+        {
+            new List<GameObject>(),
+            new List<GameObject>(),
+            new List<GameObject>(),
+            new List<GameObject>(),
+        };
 
-        /// <summary>현재 통에 담긴 재료 수량.</summary>
-        public int Count => _frontRow.Count + _backRow.Count;
+        // 모든 줄이 진열대 높이까지 찬 뒤 시각화 없이 수량으로만 수납된 초과 재고 —
+        // 키가 큰 재료(번 등)도 최대 수량(_maxCount)까지 수납되게 한다. 꺼낼 때 이 수부터 소진된다.
+        private int _overflowCount;
+
+        /// <summary>현재 통에 담긴 재료 수량 (시각화된 줄들 + 초과 수납분).</summary>
+        public int Count
+        {
+            get
+            {
+                int count = _overflowCount;
+                foreach (List<GameObject> row in _rows)
+                {
+                    count += row.Count;
+                }
+                return count;
+            }
+        }
 
         /// <summary>통의 최대 수용량. 신청 UI가 수량 상한으로 사용한다.</summary>
         public int MaxCount => _maxCount;
@@ -67,21 +98,20 @@ namespace Scripts
 
         /// <summary>
         /// 재고를 지정 수만큼 입고한다 (외부 공급 전용).
-        /// 최대치나 진열대 높이를 넘는 초과분은 버려지며, 실제 입고된 수를 반환한다.
+        /// 최대치(_maxCount)를 넘는 초과분은 버려지며, 실제 입고된 수를 반환한다.
+        /// 진열대 높이를 넘는 분량은 시각화 없이 수량으로만 수납된다.
         /// </summary>
         public int AddStock(int count)
         {
             int space = Mathf.Clamp(count, 0, _maxCount - Count);
-            int added = 0;
             for (int i = 0; i < space; i++)
             {
                 if (!TryAddStockVisual())
                 {
-                    break; // 두 줄 모두 진열대 높이까지 찼다
+                    _overflowCount++; // 모든 줄이 진열대 높이까지 찼다 — 수량으로만 수납
                 }
-                added++;
             }
-            return added;
+            return space;
         }
 
         private void Start()
@@ -111,7 +141,7 @@ namespace Scripts
             {
                 if (!TryAddStockVisual())
                 {
-                    break; // 초기 재고가 진열대 높이를 넘는 만큼은 생략한다
+                    _overflowCount++; // 초기 재고도 진열대 높이를 넘는 만큼은 수량으로만 수납
                 }
             }
         }
@@ -234,21 +264,15 @@ namespace Scripts
                     "이 통의 재료(" + _displayName + ")가 아님: " + held.name);
             }
 
-            // 수량 상한과 진열대 높이(앞줄→뒷줄) 안에서 들어가는 만큼만 수납한다
-            int insertCount = 0;
-            int insertLimit = Mathf.Min(space, held.UnitCount);
-            for (int i = 0; i < insertLimit; i++)
+            // 수량 상한 안에서 수납한다 — 첫째 줄부터 순서대로 채우고,
+            // 모든 줄이 한도를 넘는 분량은 시각화 없이 수량으로만 쌓인다
+            int insertCount = Mathf.Min(space, held.UnitCount);
+            for (int i = 0; i < insertCount; i++)
             {
                 if (!TryAddStockVisual())
                 {
-                    break;
+                    _overflowCount++;
                 }
-                insertCount++;
-            }
-
-            if (insertCount == 0)
-            {
-                return ActionResult.Fail(ActionResult.REASON_BIN_FULL, "진열대 높이까지 가득 참");
             }
 
             // 낱개 소모 — 전부 소모됐으면 실물 자체를 정리한다 (통은 "종류+수량"만 저장)
@@ -303,34 +327,33 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 재고 모형 하나를 추가한다 — 다음 개가 진열대 높이를 넘길 것 같으면 뒷줄로 보내고,
-        /// 뒷줄마저 높이까지 찼으면 실패(false)를 반환한다.
+        /// 재고 모형 하나를 추가한다 — 항상 첫째 줄(조립대 쪽, ROW_LOCAL_OFFSETS[0])부터 채우고,
+        /// 그 줄이 개수/높이 한도에 닿으면 그때 다음 줄로 넘어간다. 한 줄이 다 차야 다음 줄이 쌓인다.
+        /// 모든 줄이 한도까지 찼으면 실패(false)를 반환한다.
         /// </summary>
         private bool TryAddStockVisual()
         {
-            List<GameObject> row;
-            if (RowHasHeightRoom(_frontRow))
+            for (int i = 0; i < _rows.Length; i++)
             {
-                row = _frontRow;
-            }
-            else if (RowHasHeightRoom(_backRow))
-            {
-                row = _backRow; // 앞줄이 진열대 높이에 닿았다 — 뒷줄로 보낸다
-            }
-            else
-            {
-                return false; // 두 줄 모두 진열대 높이까지 찼다
-            }
+                if (!RowHasHeightRoom(_rows[i]))
+                {
+                    continue; // 이 줄은 한도에 닿았다 — 다음 줄로
+                }
 
-            Vector3 offset = row == _frontRow ? FRONT_ROW_LOCAL_OFFSET : BACK_ROW_LOCAL_OFFSET;
-            float baseY = row.Count > 0 ? GetRowTopY(row) : transform.position.y;
-            row.Add(CreateStockVisual(transform.TransformPoint(offset), baseY));
-            return true;
+                float baseY = _rows[i].Count > 0 ? GetRowTopY(_rows[i]) : transform.position.y;
+                _rows[i].Add(CreateStockVisual(transform.TransformPoint(ROW_LOCAL_OFFSETS[i]), baseY));
+                return true;
+            }
+            return false; // 모든 줄이 한도까지 찼다
         }
 
-        /// <summary>이 줄에 하나를 더 쌓아도 진열대 높이를 넘지 않는지 판정한다.</summary>
+        /// <summary>이 줄에 하나를 더 쌓을 수 있는지 판정한다 — 줄당 개수 한도와 진열대 높이 한도를 함께 본다.</summary>
         private bool RowHasHeightRoom(List<GameObject> row)
         {
+            if (row.Count >= Mathf.Max(1, _maxStackPerRow))
+            {
+                return false; // 줄당 개수 한도 — 얇은 재료도 여기서 다음 줄로 넘어간다
+            }
             return row.Count == 0 ||
                    GetRowTopY(row) + GetTopItemHeight(row) <= transform.position.y + _maxStackHeight;
         }
@@ -377,26 +400,63 @@ namespace Scripts
             return topRenderer != null ? topRenderer.bounds.size.y : 0.1f;
         }
 
-        /// <summary>앞줄 맨 위의 재고 모형 하나를 제거한다. 앞줄이 다 비면 뒷줄을 앞으로 당겨온다.</summary>
+        /// <summary>
+        /// 재고 모형 하나를 제거한다 — 앞줄(첫째 줄)의 맨 위부터 꺼내고,
+        /// 앞줄이 다 비면 뒤 줄들을 한 줄씩 앞으로 당겨온다.
+        /// </summary>
         private void RemoveTopStockVisual()
         {
-            List<GameObject> row = _frontRow.Count > 0 ? _frontRow : _backRow;
-            GameObject top = row[row.Count - 1];
-            row.RemoveAt(row.Count - 1);
-            Destroy(top);
-
-            if (_frontRow.Count == 0 && _backRow.Count > 0)
+            // 시각화 없이 수납된 초과 재고부터 소진한다 — 보이는 줄 스택은 그대로 유지된다
+            if (_overflowCount > 0)
             {
-                PromoteBackRow();
+                _overflowCount--;
+                return;
+            }
+
+            for (int i = 0; i < _rows.Length; i++)
+            {
+                if (_rows[i].Count == 0)
+                {
+                    continue;
+                }
+
+                GameObject top = _rows[i][_rows[i].Count - 1];
+                _rows[i].RemoveAt(_rows[i].Count - 1);
+                Destroy(top);
+                break;
+            }
+
+            CompactRows();
+        }
+
+        /// <summary>앞쪽에 빈 줄이 생기면 뒤 줄들을 순서를 유지한 채 한 줄씩 앞으로 당겨온다.</summary>
+        private void CompactRows()
+        {
+            for (int front = 0; front < _rows.Length - 1; front++)
+            {
+                if (_rows[front].Count > 0)
+                {
+                    continue;
+                }
+
+                // 뒤에서 첫 번째로 재고가 남아 있는 줄을 이 자리로 옮긴다
+                for (int back = front + 1; back < _rows.Length; back++)
+                {
+                    if (_rows[back].Count > 0)
+                    {
+                        MoveRowForward(back, front);
+                        break;
+                    }
+                }
             }
         }
 
-        /// <summary>뒷줄 재고 전체를 앞줄 자리로 옮겨 아래에서부터 다시 쌓는다.</summary>
-        private void PromoteBackRow()
+        /// <summary>한 줄의 재고 전체를 앞쪽 줄 자리로 옮겨 아래에서부터 다시 쌓는다.</summary>
+        private void MoveRowForward(int fromIndex, int toIndex)
         {
-            Vector3 anchor = transform.TransformPoint(FRONT_ROW_LOCAL_OFFSET);
+            Vector3 anchor = transform.TransformPoint(ROW_LOCAL_OFFSETS[toIndex]);
             float baseY = transform.position.y;
-            foreach (GameObject visual in _backRow)
+            foreach (GameObject visual in _rows[fromIndex])
             {
                 Renderer visualRenderer = visual.GetComponentInChildren<Renderer>();
                 if (visualRenderer != null)
@@ -411,9 +471,9 @@ namespace Scripts
                 {
                     visual.transform.position = new Vector3(anchor.x, baseY, anchor.z);
                 }
-                _frontRow.Add(visual);
+                _rows[toIndex].Add(visual);
             }
-            _backRow.Clear();
+            _rows[fromIndex].Clear();
         }
     }
 }

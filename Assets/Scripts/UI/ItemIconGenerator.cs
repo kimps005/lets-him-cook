@@ -61,6 +61,13 @@ namespace Scripts.UI
             // 부모(손 뼈대 등)의 스케일 영향을 배제하고 원본의 월드 크기를 유지한다.
             copy.transform.localScale = source.transform.lossyScale;
 
+            // 월드 스페이스 UI(트레이 주문 번호 배지 등)는 아이템의 3D 모습이 아니므로 촬영에서 제외한다.
+            // 같은 프레임에 바로 렌더링하므로 지연 파괴(Destroy)가 아닌 즉시 파괴를 쓴다.
+            foreach (Canvas canvas in copy.GetComponentsInChildren<Canvas>(true))
+            {
+                Object.DestroyImmediate(canvas.gameObject);
+            }
+
             Renderer[] renderers = copy.GetComponentsInChildren<Renderer>();
             if (renderers.Length == 0)
             {

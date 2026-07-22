@@ -414,6 +414,10 @@ namespace Scripts
             PickupableItem pickupable = bundle.AddComponent<PickupableItem>();
             pickupable.IsStackable = true;
             pickupable.SetAsBundle(unitVisuals);
+            // 산출 지점(튀김 바스켓, 컵 앵커 등)은 가공 슬롯이지 보관 자리가 아니므로
+            // F "원위치 되돌려놓기"를 차단한다 — 든 채로 가공대 근처에서 F를 누르면 완성품이
+            // 가공 중인 재료 위로 되돌아가 겹치는 문제 방지 (재료통 배출물과 동일 규약)
+            pickupable.OriginReturnEnabled = false;
 
             if (resultSlotIndex >= 0)
             {

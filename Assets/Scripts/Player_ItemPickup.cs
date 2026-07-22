@@ -149,7 +149,10 @@ namespace Scripts
             {
                 // 우선순위: ① 원래 자리에 되돌려놓기 → ② 줍기
                 // (같은 종류 위에 쌓기는 재료가 겹쳐 보이는 문제로 제거 — 재료는 보관함에만 모은다)
-                if (!TryReturnHeldItem())
+                // 단, 가공대/재료통 등 설비(InteractableId)를 조준한 F는 해당 설비 스크립트에 양보한다
+                // — 음료 디스펜서가 가득할 때 F가 되돌려놓기로 새어, 컵이 근처 창고 선반의
+                //   원위치로 순간이동해 사라져 보이는 문제 방지
+                if (IsAimingAtStation() || !TryReturnHeldItem())
                 {
                     TryPickup();
                 }
@@ -302,6 +305,22 @@ namespace Scripts
             }
 
             Equip(slotIndex);
+        }
+
+        /// <summary>
+        /// 화면 중앙 레이가 상호작용 설비(InteractableId — 가공대/재료통/조립대 등)를 조준 중인지 판정한다.
+        /// 설비를 조준한 F는 해당 설비 스크립트가 처리하므로, 되돌려놓기가 끼어들면 안 된다.
+        /// </summary>
+        private bool IsAimingAtStation()
+        {
+            if (_camera == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore) &&
+                   hit.collider.GetComponentInParent<InteractableId>() != null;
         }
 
         /// <summary>

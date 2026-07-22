@@ -33,6 +33,10 @@ namespace Gameplay
         [Tooltip("붉게 보여준 뒤 서서히 사라지는 시간(초)")]
         [SerializeField] private float _cancelFadeSeconds = 0.6f;
 
+        [Header("등장 연출 타이밍")]
+        [Tooltip("새 주문서가 화면 오른쪽 밖에서 제자리로 밀려 들어오는 시간(초)")]
+        [SerializeField] private float _appearSeconds = 0.9f;
+
         /// <summary>주문서 한 장의 UI 요소 묶음.</summary>
         private class TicketView
         {
@@ -41,6 +45,8 @@ namespace Gameplay
             public Image Header;
             public Text StateLabel;
             public Image PatienceFill; // 하단 인내심 게이지 (남은 비율만큼 왼쪽부터 채워진다)
+            public Vector2 TargetPosition; // 정렬 목표 자리 — 등장 연출 중에도 재정렬에 안전한 기준점
+            public float SlideOffset;      // 등장 연출의 남은 오른쪽 오프셋 (0이면 제자리)
         }
 
         private RectTransform _canvasRect;
@@ -98,8 +104,37 @@ namespace Gameplay
         private void HandleOrderCreated(Order order)
         {
             order.StateChanged += HandleOrderStateChanged;
-            _tickets.Add(CreateTicketView(order));
+            TicketView ticket = CreateTicketView(order);
+            // 화면 오른쪽 밖에서 시작해 제자리로 밀려 들어온다 (툭 나타나는 인상 완화)
+            ticket.SlideOffset = TICKET_WIDTH + SCREEN_MARGIN;
+            _tickets.Add(ticket);
             RelayoutTickets();
+            StartCoroutine(SlideInRoutine(ticket));
+        }
+
+        /// <summary>
+        /// 등장 연출: 남은 오프셋을 부드럽게 0으로 줄여 제자리에 안착시킨다.
+        /// 목표 자리는 TargetPosition을 매 프레임 참조하므로, 연출 도중 다른 주문서가
+        /// 제거되어 재정렬이 일어나도 최신 자리로 자연스럽게 들어온다.
+        /// </summary>
+        private IEnumerator SlideInRoutine(TicketView ticket)
+        {
+            float elapsed = 0f;
+            while (elapsed < _appearSeconds && ticket.Root != null)
+            {
+                elapsed += Time.deltaTime;
+                float progress = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / _appearSeconds));
+                ticket.SlideOffset = (1f - progress) * (TICKET_WIDTH + SCREEN_MARGIN);
+                ticket.Root.anchoredPosition = ticket.TargetPosition + Vector2.right * ticket.SlideOffset;
+                yield return null;
+            }
+
+            // 연출 종료: 오프셋을 0으로 확정해 이후 재정렬이 정확한 자리에 놓이게 한다
+            ticket.SlideOffset = 0f;
+            if (ticket.Root != null)
+            {
+                ticket.Root.anchoredPosition = ticket.TargetPosition;
+            }
         }
 
         private void HandleOrderStateChanged(Order order)
@@ -176,9 +211,12 @@ namespace Gameplay
         {
             for (int i = 0; i < _tickets.Count; i++)
             {
-                _tickets[i].Root.anchoredPosition = new Vector2(
+                _tickets[i].TargetPosition = new Vector2(
                     -SCREEN_MARGIN - i * (TICKET_WIDTH + TICKET_GAP),
                     -SCREEN_MARGIN);
+                // 등장 연출 중인 주문서는 남은 오프셋을 유지한 채 새 자리 기준으로 옮긴다
+                _tickets[i].Root.anchoredPosition =
+                    _tickets[i].TargetPosition + Vector2.right * _tickets[i].SlideOffset;
             }
         }
 

@@ -73,6 +73,11 @@ namespace Scripts
         // 예약된 슬롯은 완성 음식 적재(FindFreeSlotIndex) 대상에서 제외된다.
         private int _assemblyReservedSlot = -1;
 
+        // 슬롯 앵커의 기준 로컬 x(Awake 캐싱)와 현재 반전 상태 — 트레이가 돌아간 채 놓여도
+        // "주방(홀을 보는 방향) 기준 오른쪽 = 버거"가 유지되도록 앵커 x를 월드 기준으로 맞춘다
+        private float[] _anchorBaseX;
+        private bool _anchorsFlipped;
+
         private void Awake()
         {
             _trayPickupable = GetComponent<PickupableItem>();
@@ -82,6 +87,12 @@ namespace Scripts
             _trayPickupable.AimPickupRequiresEmptyHand = true;
 
             _loadedItems = new PickupableItem[_slotAnchors != null ? _slotAnchors.Length : 0];
+
+            _anchorBaseX = new float[_loadedItems.Length];
+            for (int i = 0; i < _anchorBaseX.Length; i++)
+            {
+                _anchorBaseX[i] = _slotAnchors[i].localPosition.x;
+            }
         }
 
         private void Start()
@@ -181,7 +192,7 @@ namespace Scripts
                     held.name + "은(는) 완성 음식이 아님 — 버거/포장 감자튀김/콜라만 적재 가능");
             }
 
-            int slotIndex = FindFreeSlotIndex();
+            int slotIndex = FindSlotIndexFor(held.name);
             if (slotIndex < 0)
             {
                 return ActionResult.Fail(ActionResult.REASON_TRAY_FULL, "슬롯 " + _loadedItems.Length + "칸 모두 사용 중");
@@ -435,6 +446,64 @@ namespace Scripts
             return -1;
         }
 
+        /// <summary>
+        /// 트레이가 어느 방향으로 놓여 있든(Q 내려놓기는 플레이어 방향을 따라 회전됨)
+        /// "주방에서 바라본 기준"의 좌우가 유지되도록 슬롯 앵커의 x를 맞춘다.
+        /// 주방(홀을 바라보는 방향)에서의 오른쪽은 월드 −x — 버거 슬롯(로컬 +x)이 월드 −x를
+        /// 향하도록, 반대면 앵커 x를 반전한다. 실린 음식은 앵커의 자식이라 함께 움직인다.
+        /// </summary>
+        private void EnsureKitchenOrientation()
+        {
+            if (_anchorBaseX == null)
+            {
+                return;
+            }
+
+            bool flipped = Vector3.Dot(transform.right, Vector3.right) > 0f;
+            if (flipped == _anchorsFlipped)
+            {
+                return;
+            }
+
+            _anchorsFlipped = flipped;
+            for (int i = 0; i < _slotAnchors.Length; i++)
+            {
+                Vector3 anchorLocal = _slotAnchors[i].localPosition;
+                anchorLocal.x = flipped ? -_anchorBaseX[i] : _anchorBaseX[i];
+                _slotAnchors[i].localPosition = anchorLocal;
+            }
+        }
+
+        /// <summary>
+        /// 음식이 실릴 슬롯을 정한다 — 폭이 넓은 버거는 항상 마지막 슬롯(주방 기준 오른쪽 끝) 지정석,
+        /// 나머지(콜라/감튀)는 버거 옆(가운데)부터 바깥쪽(왼쪽 끝)으로 먼저 실은 순서대로 채운다.
+        /// 지정석·순서 자리가 모두 차 있으면 기존 방식(빈 슬롯 순서대로)으로 폴백해 용량을 유지한다.
+        /// </summary>
+        private int FindSlotIndexFor(string itemName)
+        {
+            EnsureKitchenOrientation();
+
+            if (itemName.StartsWith(BurgerAssembler.BURGER_NAME_PREFIX))
+            {
+                int last = _loadedItems.Length - 1;
+                if (_loadedItems[last] == null && last != _assemblyReservedSlot)
+                {
+                    return last;
+                }
+                return FindFreeSlotIndex();
+            }
+
+            // 버거 자리를 제외한 뒤쪽(가운데)부터 앞쪽(왼쪽 끝) 순서로 — 먼저 둔 것이 버거 옆에 붙는다
+            for (int i = _loadedItems.Length - 2; i >= 0; i--)
+            {
+                if (_loadedItems[i] == null && i != _assemblyReservedSlot)
+                {
+                    return i;
+                }
+            }
+            return FindFreeSlotIndex();
+        }
+
         // ─────────────────────── 버거 조립 지원 (BurgerAssembler 전용) ───────────────────────
 
         /// <summary>조립을 시작할 빈 슬롯이 있는지 (이미 이 트레이에서 조립 중이면 false).</summary>
@@ -452,7 +521,8 @@ namespace Scripts
                 return false;
             }
 
-            slotIndex = FindFreeSlotIndex();
+            // 조립 산출물은 버거이므로 버거 지정 슬롯(오른쪽)을 우선 예약한다
+            slotIndex = FindSlotIndexFor(BurgerAssembler.BURGER_NAME_PREFIX);
             if (slotIndex < 0)
             {
                 return false;

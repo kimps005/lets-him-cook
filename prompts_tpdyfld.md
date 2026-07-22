@@ -397,3 +397,104 @@
 - **세부 변경점**:
   - _maxStackPerRow 기본값 15 → 25 — 치즈 등 얇은 재료는 25개 전부 앞줄 한 줄에 쌓이고, 번처럼 두꺼운 재료만 유리 높이 한도(6개)에서 다음 줄로 넘어간다
   - 사용자가 플레이 중이어서 실행 중 세션의 통 9개에 값을 즉시 패치했고, 플레이 종료 시 에디터 씬에도 값을 직렬화해 저장하는 1회성 콜백을 등록 (에디터 메모리의 이전 기본값 잔존 문제 방지)
+
+### 🕒 [2026-07-22 11:55] - 정산서 인쇄 간격 0.22초 → 0.5초
+- **변경 목적**: 정산서 한 줄씩 나타나는 간격을 더 여유 있게 조정해달라는 요청
+- **수정/추가된 파일**: [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+- **세부 변경점**: REVEAL_INTERVAL 상수 0.22 → 0.5
+
+### 🕒 [2026-07-22 12:00] - 택배 상자 입고 판정 거리 4m → 6m
+- **변경 목적**: 배송 상자를 들고 F로 입고할 때 선반 칸과의 허용 거리를 넓혀달라는 요청
+- **수정/추가된 파일**: [DeliveryBox.cs](file:///C:/mainproject/Assets/Scripts/DeliveryBox.cs) (수정)
+- **세부 변경점**: UNLOAD_RANGE 상수 4 → 6
+
+### 🕒 [2026-07-22 11:46] - 보관함 4종 통 줄당 개수 개별 설정 (치즈 패턴 적용)
+- **변경 목적**: 토마토 15개·피클 20개·양상추 15개·양파 15개까지 한 줄에 쌓이고 초과분은 뒷줄로 넘어가게 해달라는 요청 — 치즈 통(줄당 10개 / 최대 50개 = 10×5줄) 설정 패턴을 참고
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Unity 에디터에서 SerializedObject로 직렬화 값 변경 후 씬 저장)
+- **세부 변경점**:
+  - 썰린 토마토: _maxStackPerRow 25 → 15, _maxCount 25 → 75 (15×5줄)
+  - 피클: _maxStackPerRow 25 → 20, _maxCount 25 → 100 (20×5줄)
+  - 양상추: _maxStackPerRow 25 → 15, _maxCount 25 → 75 (15×5줄)
+  - 썰린 양파: _maxStackPerRow 25 → 15, _maxCount 25 → 75 (15×5줄)
+  - 코드 변경 없음 — IngredientBin.cs의 기존 줄당 개수/높이 한도 로직이 그대로 적용되며, 두꺼운 재료는 유리 높이 한도(0.85m)에 먼저 닿으면 그 시점에 뒷줄로 넘어간다
+  - 에디터가 플레이 모드 중이어서 플레이를 정지한 뒤 적용 (플레이 중 수정은 종료 시 유실되기 때문), 씬 파일 디스크 반영 확인
+
+### 🕒 [2026-07-22 11:57] - 세트 트레이 콜라·감튀 슬롯 왼쪽 이동 + 보관함 진열 줄 5줄 → 4줄
+- **변경 목적**: 세트 서빙 시 감자튀김(가운데 슬롯)과 버거(오른쪽 슬롯)가 살짝 겹쳐 보이는 문제로 콜라·감튀 슬롯을 왼쪽으로 조금 이동, 그리고 재료보관함 진열 줄을 5줄에서 4줄로 축소 요청
+- **수정/추가된 파일**:
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — ROW_LOCAL_OFFSETS/_rows 5줄 → 4줄)
+  - [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정 — TraySlot_1 x −0.28→−0.34, TraySlot_2 x 0→−0.06)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 씬 배치 트레이 11개 전부 동일 이동 후 저장)
+- **세부 변경점**:
+  - 트레이 슬롯 1(콜라)·2(감튀) 앵커를 로컬 x −0.06만큼 왼쪽으로 이동 — 감튀↔버거 슬롯 간격 0.28 → 0.34, 콜라↔감튀 간격은 0.28 유지 (버거 슬롯은 그대로)
+  - IngredientBin ROW_LOCAL_OFFSETS에서 손님 쪽 마지막 줄(z=+0.1) 제거해 4줄로 — 시각 진열 용량은 줄당 개수 × 4줄이 되고, 이를 넘는 재고는 기존 초과 수납(_overflowCount) 로직으로 수량만 보존된다
+  - 검증: 에디터에서 트레이 11개 앵커 전수 확인(−0.34/−0.06/0.28), 프리팹 디스크 반영 확인, 리컴파일 후 콘솔 오류 없음
+
+### 🕒 [2026-07-22 12:05] - 트레이 콜라 슬롯 추가 이동 (2개 세트 콜라·버거 겹침 해소)
+- **변경 목적**: 슬롯 1·2를 동일하게 옮긴 직전 수정으로는 슬롯 간 간격(월드 0.224)이 그대로라, 버거가 가운데 슬롯에 실리는 2개 세트(콜라+버거)에서 여전히 겹침 — 실측(콜라 폭 0.19, 버거 폭 0.36, 트레이 폭 0.96) 기반으로 콜라 슬롯만 추가 이동
+- **수정/추가된 파일**: [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 씬 트레이 11개)
+- **세부 변경점**:
+  - TraySlot_1(콜라) 로컬 x −0.34 → −0.41 — 콜라↔가운데 슬롯 월드 간격 0.224 → 0.28로, 필요 간격(콜라 반폭 0.095 + 버거 반폭 0.18 = 0.275)을 확보
+  - 슬롯 2(감튀)·3(버거)은 유지 — 3개 세트의 감튀↔버거 간격(0.272)은 필요치(0.27) 이상임을 실측으로 확인
+  - 검증: 에디터에서 트레이 11개 앵커 전수 확인(−0.41/−0.06/0.28), 프리팹 디스크 반영 확인
+
+### 🕒 [2026-07-22 12:20] - 트레이 슬롯을 음식 종류별 지정석으로 변경 (버거 트레이 이탈 문제 근본 해결)
+- **변경 목적**: 슬롯이 "빈 자리 순서대로" 배정이라 적재/조립 순서에 따라 버거가 왼쪽 끝 콜라 자리(슬롯1, x=−0.41)에 실려 트레이 밖으로 삐져나오던 문제 — 위치 조정만으로는 모든 적재 순서를 만족시킬 수 없어(간격 필요합 0.545 > 가용폭 0.5) 슬롯을 종류별 지정석으로 전환
+- **수정/추가된 파일**: [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정), [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정 — TraySlot_1 x −0.41 → −0.34 복원), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 씬 트레이 11개 동일 복원)
+- **세부 변경점**:
+  - GetPreferredSlotIndex 추가: 콜라 → 슬롯 0(왼쪽), 감자튀김 → 슬롯 1(가운데), 버거 → 마지막 슬롯(오른쪽) — 이름 접두사(_machineMenus 매핑/BURGER_NAME_PREFIX)로 판별
+  - FindSlotIndexFor 추가: 지정 슬롯이 비어 있으면 그 자리, 차 있으면 기존 FindFreeSlotIndex 폴백(같은 메뉴 2개 주문에도 용량만큼 적재 유지) — TryLoadFrom과 TryReserveAssemblySlot(조립 예약)이 공용 사용
+  - 지정석 도입으로 버거가 콜라 자리에 실릴 일이 없어져 TraySlot_1을 −0.34(직전 요청값)로 복원
+  - 검증: 트레이 11개 앵커 전수 확인(−0.34/−0.06/0.28), 리컴파일 후 콘솔 오류 없음
+
+### 🕒 [2026-07-22 12:40] - 트레이 슬롯 배치를 적재자 시점 기준으로 좌우 반전 (버거가 왼쪽에 보이던 문제)
+- **변경 목적**: 슬롯이 트레이 로컬 좌표 기준 고정이라, 트레이를 반대 방향으로 놓거나 반대편에서 보면 "버거 오른쪽" 배치가 왼쪽으로 뒤집혀 보이던 문제 — 플레이 모드 재현으로 적재 로직 자체는 정상(버거→+0.28 슬롯)임을 확인 후, 시점 문제로 진단
+- **수정/추가된 파일**: [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정), [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — 조립 예약에 actor 전달)
+- **세부 변경점**:
+  - ApplyViewerMirror 추가: 적재자(actor)의 오른쪽 방향과 트레이 로컬 +x의 내적이 음수면(반대편에서 보면) 슬롯 앵커 x를 기준값(_anchorBaseX, Awake 캐싱)의 부호 반전으로 배치 — 어느 쪽에서 적재하든 "콜라 왼쪽/감튀 가운데/버거 오른쪽"
+  - TryLoadFrom과 TryReserveAssemblySlot(시그니처에 Actor 추가, BurgerAssembler 호출부 갱신)이 적재/조립 시작 시점에 반전을 적용 — 이미 실린 음식·조립 중 재료는 앵커의 자식이라 함께 이동
+  - 플레이 모드 검증: +z 시점 적재 → 버거 +0.28/감튀 −0.06/콜라 −0.34, −z 시점(반대편) 적재 → 버거 −0.28/감튀 +0.06/콜라 +0.34 (시점 기준 동일 배치), 가득 참 폴백 tray_full 정상
+
+### 🕒 [2026-07-22 13:00] - 시점 반전 롤백 + 트레이 콜라·감튀 순서 배정 + 가공 완성품 원위치 되돌려놓기
+- **변경 목적**: 사용자 피드백 반영 3건 — ① 직전의 시점 반전(ApplyViewerMirror)은 롤백, ② 콜라·감튀는 종류별 지정석이 아니라 "먼저 실은 것이 버거 옆(가운데), 다음이 왼쪽 끝" 순서 배정으로(버거는 오른쪽 끝 지정석 유지), ③ "감튀 안 놔짐"의 실제 의미는 튀김기의 포장 감튀 원래 자리에 F로 되돌려놓기가 안 된다는 것 → 가공대 완성품 되돌려놓기 기능 추가
+- **수정/추가된 파일**: [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정), [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — 예약 시그니처 원복), [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정)
+- **세부 변경점**:
+  - ServingTray: ApplyViewerMirror/_anchorBaseX/_mirrored 제거(롤백), FindSlotIndexFor를 "버거 → 마지막 슬롯 지정석, 그 외 → 가운데(마지막−1)부터 왼쪽 방향 순서대로, 다 차면 빈 슬롯 폴백"으로 재작성 — GetPreferredSlotIndex(콜라/감튀 지정석) 삭제
+  - IngredientProcessor: TryPlaceFrom 서두에 완성품 되돌려놓기 분기 추가 — 이 가공대의 산출물 이름(IsResultName)을 든 채 가공대를 직접 조준(IsPlayerAimingAtThis)한 F면 TryRestoreResult 호출. 산출 규약 그대로 결과 선반 배열(빈 자리+점유 표시)/단일 결과 지점/슬롯 앵커(빈 바스켓+점유 표시) 순으로 되돌리고, 바운드 정렬(PlaceResultBack)과 콜라이더 복구 수행. 조준 판정 덕에 근처 트레이 적재 F를 가로채지 않으며 AI 경로는 영향 없음
+  - 컴파일 오류 없음 확인 (플레이 중이라 런타임 검증은 사용자 재플레이 시점에 확인 필요)
+
+### 🕒 [2026-07-22 13:20] - 트레이 좌우 기준을 "주방에서 바라본 방향"으로 고정
+- **변경 목적**: "오른쪽=버거/가운데=먼저 둔 것/왼쪽 끝=다음 것"의 좌우 기준을 주방(홀을 바라보는 방향, 월드 +x=오른쪽)으로 확정 — Q 내려놓기가 플레이어 방향대로 회전시키므로(Player_ItemPickup.DropHeldItem) 뒤집혀 놓인 트레이에서도 기준이 유지되어야 함
+- **수정/추가된 파일**: [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정)
+- **세부 변경점**:
+  - EnsureKitchenOrientation 추가: 트레이 로컬 +x와 월드 +x의 내적이 음수(트레이가 뒤집혀 놓임)면 슬롯 앵커 x를 기준값(_anchorBaseX, Awake 캐싱) 부호 반전으로 재배치 — 슬롯 배정(FindSlotIndexFor) 직전에 호출되며, 실린 음식은 앵커의 자식이라 함께 이동
+  - 직전의 "적재자 시점 기준" 반전과 달리 주방 고정 기준이라 누가 어느 쪽에서 실어도 결과가 같다
+  - 플레이 모드 검증: yaw 0 트레이 → 버거 월드 +0.22/첫 아이템 −0.05/둘째 −0.27, yaw 180 트레이 → 동일 (주방 기준 배치 유지)
+
+### 🕒 [2026-07-22 13:30] - 주방 기준 좌우 부호 수정 (버거가 왼쪽에 보이던 문제)
+- **변경 목적**: 직전 수정에서 주방 기준 오른쪽을 월드 +x로 잘못 가정 — 실제 주방 시점(스크린샷)에서는 월드 −x가 오른쪽이라 버거가 왼쪽 끝에 보였음
+- **수정/추가된 파일**: [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정)
+- **세부 변경점**:
+  - EnsureKitchenOrientation의 반전 조건 부호 반전(dot > 0이면 반전) — 버거 슬롯(로컬 +x)이 항상 월드 −x(주방 기준 오른쪽)를 향하게 됨
+  - 플레이 모드 검증: 정방향/역방향 트레이 모두 버거 월드 −0.22(오른쪽)/첫 아이템 +0.05(가운데)/둘째 +0.27(왼쪽)
+
+### 🕒 [2026-07-22 13:45] - F9 배속을 시계 전용에서 월드 전체 배속(Time.timeScale)으로 변경
+- **변경 목적**: F9가 게임 시계만 빨리 돌리던 것을, 손님 이동·인내심·차량·조리(굽기/튀기기/썰기) 등 월드 전체가 함께 빨라지게 해달라는 요청
+- **수정/추가된 파일**: [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — _debugFastMultiplier 50 → 5)
+- **세부 변경점**:
+  - F9 홀드 시 hoursPerSecond 곱하기 대신 Time.timeScale = _debugFastMultiplier 적용 — deltaTime/물리 기반의 모든 시스템(시계 포함)이 같은 배율로 빨라진다. 키를 떼면 1배 복원
+  - 배속 처리를 Closed 조기 반환보다 앞으로 이동 (마감 단계에서 키를 떼도 복원되도록), OnDestroy에서 timeScale=1 복원 (배속 중 씬 전환 방어)
+  - 배율 50 → 5로 하향 (timeScale 50은 물리/이동 불안정) — 인스펙터에서 조절 가능, 씬 직렬화 값도 5로 갱신
+  - 참고: 월드 전체 배속이라 플레이어 이동도 함께 빨라진다 (분리하려면 시스템별 개별 시간 축이 필요해 디버그 용도상 전체 배속으로 결정)
+
+### 🕒 [2026-07-22 13:55] - F7 "시계 전용 배속" 키 추가 (F9 월드 배속과 분리)
+- **변경 목적**: F9는 월드 전체 배속으로 두고, 기존처럼 게임 시계만 빨리 돌리는 키를 F7로 분리해달라는 요청
+- **수정/추가된 파일**: [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정), [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정 — 테스트 키 배치 주석 갱신)
+- **세부 변경점**:
+  - _debugClockFastKey(F7)/_debugClockFastMultiplier(50) 직렬화 필드 추가 — F7 홀드 시 hoursPerSecond에만 배율 적용(기존 F9 방식), 월드는 정상 속도
+  - 테스트 키 배치: F7 시계만 배속(50×) / F8 즉시 오픈 / F9 월드 전체 배속(5×, timeScale) / F10 돈 추가
+
+### 🕒 [2026-07-22 14:05] - 월드 경계 벽 높이 12m → 40m
+- **변경 목적**: 차량 충돌로 플레이어가 위로 튕겨 경계 벽(높이 12m)을 넘어가 맵 밖으로 떨어지면 복귀 불가 — 벽을 넘지 못하게 높이 상향
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Boundaries/Wall_North·South·East·West)
+- **세부 변경점**: 경계 벽 4면의 BoxCollider를 바닥(y=0)은 유지한 채 높이 40m로 확장 (기존 y 0~12 → 0~40, 보이지 않는 콜라이더라 시각/성능 영향 없음)

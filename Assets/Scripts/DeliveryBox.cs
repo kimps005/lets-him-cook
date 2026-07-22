@@ -15,7 +15,7 @@ namespace Scripts
     public class DeliveryBox : MonoBehaviour
     {
         private const KeyCode INTERACT_KEY = KeyCode.F;
-        private const float UNLOAD_RANGE = 4f; // 입고 대상 선반 칸과 이 거리(수평) 안이면 "창고에 왔다"고 판정
+        private const float UNLOAD_RANGE = 6f; // 입고 대상 선반 칸과 이 거리(수평) 안이면 "창고에 왔다"고 판정
 
         private Dictionary<string, int> _contents; // 재료명 → 수량
         private Player_ItemPickup _itemPickup;

@@ -31,7 +31,7 @@ namespace Scripts
 
         private const float PANEL_WIDTH = 560f;            // 정산서(영수증) 패널 폭
         private const float PANEL_HEIGHT = 620f;           // 정산서(영수증) 패널 높이
-        private const float REVEAL_INTERVAL = 0.22f;       // 한 줄씩 나타나는 간격(초)
+        private const float REVEAL_INTERVAL = 0.5f;        // 한 줄씩 나타나는 간격(초)
         private const float REVENUE_COUNT_SECONDS = 1f;    // 매출 카운트업에 걸리는 시간(초)
 
         private CharacterController _controller;

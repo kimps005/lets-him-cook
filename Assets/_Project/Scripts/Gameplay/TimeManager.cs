@@ -40,10 +40,17 @@ namespace Gameplay
         [Tooltip("준비 단계에서 누르면 즉시 10:00 오픈으로 점프 (테스트용)")]
         [SerializeField] private KeyCode _debugOpenKey = KeyCode.F8;
 
-        [Tooltip("꾹 누르는 동안 시간이 배속으로 흐른다 (테스트용)")]
+        [Tooltip("꾹 누르는 동안 월드 전체(시계·손님·차량·조리 등)가 배속으로 흐른다 (테스트용)")]
         [SerializeField] private KeyCode _debugFastKey = KeyCode.F9;
 
-        [SerializeField] private float _debugFastMultiplier = 50f;
+        [Tooltip("월드 배속 배율 (Time.timeScale) — 너무 높으면 물리/이동이 불안정해진다")]
+        [SerializeField] private float _debugFastMultiplier = 5f;
+
+        [Tooltip("꾹 누르는 동안 게임 시계만 배속으로 흐른다 — 월드(손님/조리 등)는 정상 속도 (테스트용)")]
+        [SerializeField] private KeyCode _debugClockFastKey = KeyCode.F7;
+
+        [Tooltip("시계 전용 배속 배율 — 시계만 빨라지므로 높게 잡아도 안전하다")]
+        [SerializeField] private float _debugClockFastMultiplier = 50f;
 
         /// <summary>현재 게임 시각 (시 단위, 예: 17.5 = 17시 30분).</summary>
         public float CurrentHour { get; private set; } = DAY_START_HOUR;
@@ -131,11 +138,21 @@ namespace Gameplay
             if (Instance == this)
             {
                 Instance = null;
+                Time.timeScale = 1f; // F9를 누른 채 씬이 바뀌어도 배속이 남지 않게 복원
             }
         }
 
         private void Update()
         {
+            // 테스트 키: F9 — 꾹 누르는 동안 월드 전체 배속 (Time.timeScale).
+            // 시계·손님 이동·인내심·차량·조리 등 deltaTime/물리 기반의 모든 시스템이 같은 배율로 빨라진다.
+            // 마감 단계에서 키를 떼도 1배로 복원돼야 하므로 아래 Closed 조기 반환보다 먼저 처리한다.
+            float targetTimeScale = Input.GetKey(_debugFastKey) ? Mathf.Max(1f, _debugFastMultiplier) : 1f;
+            if (!Mathf.Approximately(Time.timeScale, targetTimeScale))
+            {
+                Time.timeScale = targetTimeScale;
+            }
+
             // 마감 단계에서는 시계가 멈춘다 — 취침(SleepToNextDay)으로만 다음날로 넘어간다
             if (Phase == DayPhase.Closed)
             {
@@ -154,12 +171,13 @@ namespace Gameplay
                 ? (OPEN_HOUR - DAY_START_HOUR) / (_preparationRealMinutes * 60f)
                 : (CLOSE_HOUR - OPEN_HOUR) / (_openRealMinutes * 60f);
 
-            // 테스트 키: F9 — 꾹 누르는 동안 시간 배속
-            if (Input.GetKey(_debugFastKey))
+            // 테스트 키: F7 — 꾹 누르는 동안 게임 시계만 배속 (월드는 정상 속도)
+            if (Input.GetKey(_debugClockFastKey))
             {
-                hoursPerSecond *= _debugFastMultiplier;
+                hoursPerSecond *= Mathf.Max(1f, _debugClockFastMultiplier);
             }
 
+            // F9 배속은 Time.timeScale로 적용되므로 deltaTime 기반인 시계도 자동으로 함께 빨라진다
             CurrentHour += hoursPerSecond * Time.deltaTime;
 
             // 단계 전이 판정 (경계 시각을 지나치면 정확히 경계로 스냅)

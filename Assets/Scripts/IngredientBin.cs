@@ -44,13 +44,13 @@ namespace Scripts
 
         // 재고 모형을 쌓는 줄들의 로컬 오프셋 — 조립 동선이 진열대 뒤편(-z)에 있으므로
         // 꺼내기 쉬운 -z 끝이 첫째 줄(앞줄)이고, 손님 쪽(+z)으로 차례로 밀려 쌓인다.
-        // (칸 콜라이더 로컬 z 범위 -1.3~+0.3 안에서 0.38 간격 — 키 큰 재료도 넷째 줄까지 진열)
+        // (칸 콜라이더 로컬 z 범위 -1.3~+0.3 안에서 0.3 간격 — 넷째 줄까지 진열)
         private static readonly Vector3[] ROW_LOCAL_OFFSETS =
         {
             new Vector3(0f, 0f, -1.1f),
-            new Vector3(0f, 0f, -0.72f),
-            new Vector3(0f, 0f, -0.34f),
-            new Vector3(0f, 0f, 0.04f),
+            new Vector3(0f, 0f, -0.8f),
+            new Vector3(0f, 0f, -0.5f),
+            new Vector3(0f, 0f, -0.2f),
         };
 
         [Header("상호작용 설정")]

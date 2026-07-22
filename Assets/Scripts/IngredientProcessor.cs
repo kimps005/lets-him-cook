@@ -210,6 +210,13 @@ namespace Scripts
                 return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
             }
 
+            // 이 가공대의 완성품을 든 채 가공대를 직접 조준한 F: 가공 투입이 아니라
+            // "원래 있던 산출 자리(빈 곳)에 되돌려놓기"로 동작한다 (집었다가 다시 놓기)
+            if (IsResultName(actor.HeldItem.name) && IsPlayerAimingAtThis())
+            {
+                return TryRestoreResult(actor, actor.HeldItem, aimPoint);
+            }
+
             if (_slots.Count >= Mathf.Max(1, _capacity))
             {
                 return ActionResult.Fail(ActionResult.REASON_STATION_FULL,
@@ -317,6 +324,104 @@ namespace Scripts
                 }
             }
             return freeIndex >= 0;
+        }
+
+        /// <summary>아이템 이름이 이 가공대가 만들어내는 완성품(묶음) 이름인지 판정한다.</summary>
+        private bool IsResultName(string itemName)
+        {
+            foreach (Recipe recipe in _recipes)
+            {
+                if (recipe.resultPrefab != null &&
+                    itemName.StartsWith(_resultNamePrefix + recipe.resultPrefab.name))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 화면 중앙 레이가 이 가공대(자식 콜라이더 포함)를 조준 중인지 판정한다.
+        /// 되돌려놓기는 명시적으로 가공대를 조준했을 때만 동작해, 근처 트레이 적재 등
+        /// 다른 F 상호작용을 가로채지 않는다. (AI 경로는 카메라가 없어 항상 false)
+        /// </summary>
+        private bool IsPlayerAimingAtThis()
+        {
+            if (_camera == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
+                && hit.collider.transform.IsChildOf(transform);
+        }
+
+        /// <summary>
+        /// 들고 온 완성품을 빈 산출 자리에 되돌려놓는다 — 결과 선반(배열/단일) 또는
+        /// 슬롯 앵커(튀김 바스켓 등) 순으로 이 가공대의 산출 규약을 그대로 따른다.
+        /// 실패 사유: output_full(결과 선반 가득) / occupied(빈 앵커 없음).
+        /// </summary>
+        private ActionResult TryRestoreResult(Actor actor, PickupableItem held, Vector3? aimPoint)
+        {
+            // ① 결과 지점 배열을 쓰는 가공대(히터 포장 선반 등): 빈 결과 지점에 되돌린다
+            if (_resultAnchors != null && _resultAnchors.Length > 0)
+            {
+                ReleaseTakenResults();
+                for (int i = 0; i < _resultAnchors.Length; i++)
+                {
+                    if (_resultAnchors[i] == null || _resultOccupants[i] != null)
+                    {
+                        continue;
+                    }
+
+                    PlaceResultBack(actor, _resultAnchors[i].position);
+                    _resultOccupants[i] = held;
+                    return ActionResult.Ok(held.name + " 되돌려놓음", transform);
+                }
+                return ActionResult.Fail(ActionResult.REASON_OUTPUT_FULL, "결과 선반이 가득 참");
+            }
+
+            // ② 단일 결과 지점 가공대: 그 지점 위에 되돌린다 (생성 규약과 동일하게 점유 추적 없음)
+            if (_resultAnchor != null)
+            {
+                PlaceResultBack(actor, _resultAnchor.position);
+                return ActionResult.Ok(held.name + " 되돌려놓음", transform);
+            }
+
+            // ③ 슬롯 앵커에 결과가 남는 가공대(튀김 바스켓 등): 빈 앵커에 되돌리고 점유 표시
+            if (!TryFindFreeAnchorIndex(aimPoint, out int freeIndex))
+            {
+                return ActionResult.Fail(ActionResult.REASON_OCCUPIED, "빈 자리가 없음 — 먼저 치워야 함");
+            }
+
+            PlaceResultBack(actor, GetSlotAnchorPosition(freeIndex));
+            _anchorResultOccupants[Mathf.Min(freeIndex, _anchorResultOccupants.Length - 1)] = held;
+            return ActionResult.Ok(held.name + " 되돌려놓음", transform);
+        }
+
+        /// <summary>손에 든 완성품을 지정 지점 위에 내려놓는다 — 바운드 기준 정렬 + 콜라이더 복구.</summary>
+        private void PlaceResultBack(Actor actor, Vector3 anchor)
+        {
+            PickupableItem item = actor.TakeHeldItem();
+            item.transform.SetParent(null);
+            item.transform.SetPositionAndRotation(anchor, Quaternion.identity);
+
+            Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
+            if (itemRenderer != null)
+            {
+                Bounds bounds = itemRenderer.bounds;
+                item.transform.position += new Vector3(
+                    anchor.x - bounds.center.x,
+                    anchor.y - bounds.min.y,
+                    anchor.z - bounds.center.z);
+            }
+
+            // 줍기 시점에 꺼졌던 콜라이더를 되살려 다시 조준/줍기 대상이 되게 한다
+            foreach (Collider itemCollider in item.GetComponentsInChildren<Collider>())
+            {
+                itemCollider.enabled = true;
+            }
         }
 
         /// <summary>화면 중앙 레이가 맞힌 지점 — 조준 슬롯 선택용. 아무것도 안 맞으면 null.</summary>

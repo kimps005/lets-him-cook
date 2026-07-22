@@ -8,7 +8,7 @@ namespace Scripts
     /// 통마다 담을 수 있는 재료 1종이 지정되어 있으며, 재료를 손에 들고 통을 조준해 F를 누르면
     /// 통에 채워지고(수량 +1), 빈손으로 조준해 F를 누르면 하나 꺼내 손에 들려준다(수량 -1).
     /// 수량은 통 위에 실제 재료 모형이 쌓이는 것으로 시각화된다 — 항상 첫째 줄(조립대 쪽)부터
-    /// 개수/높이 한도까지 채우고 다음 줄(최대 4줄)로 넘어가며, 꺼낼 땐 앞줄 위에서부터 꺼내고
+    /// 개수/높이 한도까지 채우고 다음 줄(최대 5줄)로 넘어가며, 꺼낼 땐 앞줄 위에서부터 꺼내고
     /// 앞줄이 다 비면 뒤 줄들을 앞으로 당겨온다. 모든 줄이 차도 최대 수량(_maxCount)까지는
     /// 시각화 없이 수량으로만 수납된다 (키 큰 재료 대응).
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
@@ -44,13 +44,14 @@ namespace Scripts
 
         // 재고 모형을 쌓는 줄들의 로컬 오프셋 — 조립 동선이 진열대 뒤편(-z)에 있으므로
         // 꺼내기 쉬운 -z 끝이 첫째 줄(앞줄)이고, 손님 쪽(+z)으로 차례로 밀려 쌓인다.
-        // (칸 콜라이더 로컬 z 범위 -1.3~+0.3 안에서 0.38 간격 — 키 큰 재료도 넷째 줄까지 진열)
+        // (칸 콜라이더 로컬 z 범위 -1.3~+0.3 안에서 0.3 간격 — 다섯째 줄까지 진열)
         private static readonly Vector3[] ROW_LOCAL_OFFSETS =
         {
             new Vector3(0f, 0f, -1.1f),
-            new Vector3(0f, 0f, -0.72f),
-            new Vector3(0f, 0f, -0.34f),
-            new Vector3(0f, 0f, 0.04f),
+            new Vector3(0f, 0f, -0.8f),
+            new Vector3(0f, 0f, -0.5f),
+            new Vector3(0f, 0f, -0.2f),
+            new Vector3(0f, 0f, 0.1f),
         };
 
         [Header("상호작용 설정")]
@@ -66,6 +67,7 @@ namespace Scripts
         // 재고 시각화 모형 — 줄(ROW_LOCAL_OFFSETS와 1:1)마다 하나의 스택. 각 리스트의 순서가 쌓인 순서다
         private readonly List<GameObject>[] _rows =
         {
+            new List<GameObject>(),
             new List<GameObject>(),
             new List<GameObject>(),
             new List<GameObject>(),

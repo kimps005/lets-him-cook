@@ -261,3 +261,28 @@
   - BuildAssembledBurger: 본편 RECIPES/INGREDIENT_TABLE(리플렉션)을 읽어 '번아래→속재료→번위' 스택을 본편 AlignToStackTop과 동일한 바운드 정렬로 적층, 층 PickupableItem 제거 후 루트에만 부착 (FinishAssembly 규약).
   - BuildIngredientCatalogOnce: 씬의 재료통(_itemPrefab)·가공대(_recipes[].resultPrefab + _resultNamePrefix)에서 재료 키→프리팹 카탈로그 1회 수집.
   - 조립 실패 시 기존 resultPrefab 폴백. 기계 메뉴(감튀/콜라)는 기존 방식 유지. 기존 코드 변경 0건.
+
+### 🕒 [2026-07-22 14:42] - 서빙 모드 상태 점검 (커밋 04aa768c 기준)
+- **변경 목적**: 개발 일단락 시점의 결정·검증 상태 기록 (코드 변경 없음).
+- **수정/추가된 파일**: 없음
+- **세부 변경점**:
+  - ✅ 검증 완료: 18시 마감 → F3 다음날 전환 → 잔여 트레이 자동 회수 풀 사이클 (사용자 직접 테스트).
+  - ✅ 확정: 오류 케이스 확률 각 10% 유지 (첫 학습 결과 후 재검토).
+  - ⏸ 보류: JSON 라벨 스키마(팀의 학습 방식 결정 대기), 캡처 간격·해상도 확정, 주인 없는 트레이 처리 방침.
+  - 📌 예정: 본 데이터 수집 직전 최종 Maps로 씬 재복제 (자동화 절차 확보됨).
+
+### 🕒 [2026-07-22 14:46] - 배식 타이밍 변경: 고정 조리시간 → 착석 후 1초
+- **변경 목적**: 손님이 자리에 앉기 전에 음식이 먼저 나오는 어색함 제거 — 배식 시점을 '주문 후 4초'에서 '착석(음식 대기 상태) 후 1초'로 변경 요청.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - CookThenServe: Customer.State가 WaitingForFood(착석·대기)가 될 때까지 대기 후 _serveDelayAfterSeated(기본 1초, 인스펙터 조절) 경과 시 배식.
+  - 손님이 착석 전 떠나면(파괴/Leaving) 배식 취소 — 주인 없는 트레이 예방.
+  - _cookSeconds 필드는 _serveDelayAfterSeated로 대체.
+
+### 🕒 [2026-07-22 14:52] - 배식 지연 3초 확정 + 주문 순서 역전 버그 수정 (단일 디스패처)
+- **변경 목적**: (1) 착석 후 배식 지연 기본값 1→3초, (2) 2번 손님이 1번보다 먼저 앉으면 2번 메뉴가 먼저 나오는 순서 역전 — 착석 기준 개별 타이머로 바꾸며 생긴 회귀(요구사항 3 '차례대로' 위반).
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - 주문별 개별 코루틴 → 주문 접수 순서를 보존하는 Queue + 단일 디스패처 코루틴으로 교체: 앞 주문이 나가기 전엔 뒤 주문이 먼저 앉아도 대기.
+  - 착석 전 이탈 시 해당 주문만 건너뜀, 조리 대기(3초) 중 이탈 시 배식 취소(최종 상태 재확인).
+  - 다음날 정리(CollectAllTraysToStack)에서 대기열·디스패처 초기화 추가.

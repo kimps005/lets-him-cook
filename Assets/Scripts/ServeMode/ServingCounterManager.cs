@@ -22,8 +22,8 @@ namespace Scripts.ServeMode
     public class ServingCounterManager : MonoBehaviour
     {
         [Header("배식 설정")]
-        [Tooltip("주문 접수 후 음식이 배선대에 나오기까지 걸리는 시간(초) — 요리사의 조리 시간 시뮬레이션")]
-        [SerializeField] private float _cookSeconds = 4f;
+        [Tooltip("주문한 손님이 자리에 앉은 뒤 음식이 배선대에 나오기까지의 시간(초)")]
+        [SerializeField] private float _serveDelayAfterSeated = 3f;
 
         [Tooltip("서빙 모드에서 필요한 총 트레이 수 — 씬 스택이 부족하면 시작 시 복제해 채운다 (큐 4 + 순환분)")]
         [SerializeField] private int _targetTrayCount = 8;
@@ -42,6 +42,10 @@ namespace Scripts.ServeMode
         private readonly Dictionary<string, GameObject> _ingredientPrefabs = new Dictionary<string, GameObject>();
         private readonly Dictionary<string, string> _ingredientNames = new Dictionary<string, string>();
         private bool _ingredientCatalogBuilt;
+
+        // 주방 배식 대기열 — 주문 접수 순서를 그대로 보존한다 (단일 디스패처가 순서대로 처리)
+        private readonly Queue<Order> _pendingServeOrders = new Queue<Order>();
+        private Coroutine _dispatcher;
 
         private void Start()
         {
@@ -141,8 +145,10 @@ namespace Scripts.ServeMode
         /// </summary>
         public void CollectAllTraysToStack()
         {
-            // 어제 주문의 조리 대기 코루틴은 전부 취소한다 (주인 없는 배식 방지)
+            // 어제 주문의 배식 대기열·디스패처를 전부 정리한다 (주인 없는 배식 방지)
             StopAllCoroutines();
+            _pendingServeOrders.Clear();
+            _dispatcher = null;
 
             // 플레이어가 들고 있는 아이템들은 회수 대상에서 제외한다
             var playerItems = new HashSet<PickupableItem>();
@@ -299,29 +305,71 @@ namespace Scripts.ServeMode
 
         private void HandleOrderCreated(Order order)
         {
-            StartCoroutine(CookThenServe(order));
+            // 주문은 접수 순서대로 대기열에 쌓이고, 단일 디스패처가 순서를 보장하며 처리한다
+            _pendingServeOrders.Enqueue(order);
+            if (_dispatcher == null)
+            {
+                _dispatcher = StartCoroutine(DispatchOrdersInSequence());
+            }
         }
 
-        /// <summary>조리 시간을 기다린 뒤 완제품 트레이를 배치 자리 큐에 내보낸다.</summary>
-        private IEnumerator CookThenServe(Order order)
+        /// <summary>
+        /// 주방 디스패처 — 주문 대기열을 "주문 순서 그대로" 하나씩 처리한다 (요구사항 3: 차례대로).
+        /// 각 주문은 해당 손님이 착석한 뒤 일정 시간 후 배식되며, 뒤 손님이 먼저 앉아도
+        /// 앞 주문이 나갈 때까지 기다린다 (착석 시점 차이로 인한 순서 역전 방지).
+        /// </summary>
+        private IEnumerator DispatchOrdersInSequence()
         {
-            yield return new WaitForSeconds(_cookSeconds);
+            while (_pendingServeOrders.Count > 0)
+            {
+                Order order = _pendingServeOrders.Peek();
 
-            // 자리가 없으면 났을 때까지 기다린다 — 주문 순서(코루틴 시작 순서)가 곧 배식 순서
-            while (System.Array.IndexOf(_placedTrays, null) < 0)
-            {
-                yield return null;
-            }
+                // 손님이 착석해 음식 대기 상태가 될 때까지 대기 — 앉기 전에 떠나면(인내심 소진 등) 이 주문만 건너뛴다
+                bool cancelled = false;
+                while (true)
+                {
+                    Customer customer = order.Customer;
+                    if (customer == null || customer.State == CustomerState.Leaving)
+                    {
+                        cancelled = true;
+                        break;
+                    }
+                    if (customer.State == CustomerState.WaitingForFood)
+                    {
+                        break;
+                    }
+                    yield return null;
+                }
 
-            try
-            {
-                SpawnCompletedTray(order);
+                if (!cancelled)
+                {
+                    yield return new WaitForSeconds(_serveDelayAfterSeated);
+
+                    // 자리가 없으면 났을 때까지 기다린다
+                    while (System.Array.IndexOf(_placedTrays, null) < 0)
+                    {
+                        yield return null;
+                    }
+
+                    // 조리 대기 중 손님이 떠났으면 배식하지 않는다 (주인 없는 트레이 예방)
+                    Customer finalCheck = order.Customer;
+                    if (finalCheck != null && finalCheck.State == CustomerState.WaitingForFood)
+                    {
+                        try
+                        {
+                            SpawnCompletedTray(order);
+                        }
+                        catch (System.Exception e)
+                        {
+                            // 본편 코드 구조가 바뀌어 리플렉션이 실패한 경우 — 원인을 그대로 알려준다
+                            Debug.LogError($"[ServingCounterManager] 배식 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+                        }
+                    }
+                }
+
+                _pendingServeOrders.Dequeue();
             }
-            catch (System.Exception e)
-            {
-                // 본편 코드 구조가 바뀌어 리플렉션이 실패한 경우 — 원인을 그대로 알려준다
-                Debug.LogError($"[ServingCounterManager] 배식 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
-            }
+            _dispatcher = null;
         }
 
         /// <summary>

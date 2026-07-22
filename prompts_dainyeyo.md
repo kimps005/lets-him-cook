@@ -116,3 +116,52 @@
   - Button_Exit 앵커를 우하단(1,0)→좌하단(0,0), pivot (1,0)→(0,0), pos (-25,20)→(30,33)로 이동. 적용/복원(우하단)과 반대편에 배치해 겹침 제거(다이얼로그 관례: 나가기 좌측 / 확정 우측).
   - 프리팹 기본 활성 상태는 비활성 유지(메인메뉴 노출 방지). 인게임 임시 활성화로 세 탭 모두 겹침 없음 실측 확인.
   - 스크립트(InGameSettingsController) 수정 없음 — 위치 변경만.
+
+## 📌 2단계: 서빙 모드 (Serve Mode) 신규 씬 개발 착수
+
+**사용자 지시 프롬프트 원문:**
+> 기존에 있던 mainproject를 복사해서 servemode 프로젝트를 새로 만들었어
+> <서빙 모드>
+> -1 영업시간 10:00~18:00, 18시가 되면 다음날 10:00로 돌아가도록 누를 수 있는 버튼 만들기
+> -2 자동으로 손님이 오게 x, 버튼을 누르면 손님이 생성되도록
+> -3 손님이 주문을 하면 자동으로 배선대 위에 차례대로 메뉴가 생성되는 방식(트레이 위에 음식 완제품)
+> -4 주문번호에 맞는 번호가 자동으로 생성되도록(잘못된 번호 입력·잘못된 음식 배출 케이스 포함)
+> -5 손님이 음식을 다 먹고 나면 빈 트레이가 나옴 → 플레이어가 치울 수 있도록
+> 원래 프로젝트에서 씬을 추가하는 게 나을까? 복사한 servemode 프로젝트에서 새로 만드는 게 나을까?
+
+**에이전트의 기술적 해결책 및 ADR 요약:**
+- 프로젝트 통째 복사(fork) 방식은 추후 재통합 시 수작업 병합·공용 코드 divergence 위험이 커서 기각.
+- mainproject 내 `feature/serve-mode` 브랜치에서 신규 씬(ServeMode.unity) + 전용 스크립트 폴더로 격리 개발하기로 결정.
+- 신규 파일 위주 작업이므로 merge 충돌 위험 최소화. 기존 공용 스크립트·ProjectSettings 수정 시에만 주의, 주기적으로 main을 브랜치로 merge하여 divergence 관리.
+- 복사해 둔 servemode 프로젝트는 실험용 샌드박스로 보존.
+
+### 🕒 [2026-07-22 10:32] - feature/serve-mode 브랜치 생성
+- **변경 목적**: 서빙 모드 신규 씬/기능 개발을 main과 격리하기 위한 작업 브랜치 확보.
+- **수정/추가된 파일**: 없음 (git 브랜치 생성만 수행: main → feature/serve-mode)
+- **세부 변경점**:
+  - main 최신화(pull) 후 `feature/serve-mode` 브랜치 생성 및 전환.
+  - 이후 씬·스크립트 뼈대 세팅은 사용자 컨펌 후 진행 예정.
+
+### 🕒 [2026-07-22 10:56] - 서빙 모드 뼈대 생성 (씬 + 스크립트 6종)
+- **변경 목적**: AI 학습 데이터셋 수집용 서빙 모드의 기반 구조 마련. Maps 씬이 아직 개발 중이므로 맵과 무관한 로직·프리팹을 먼저 개발하고, Maps 완성 후 복제 씬에 이식하는 2단계 전략 채택.
+- **수정/추가된 파일**:
+  - [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (신규) — 임시 그레이박스 씬 (카메라·조명·바닥)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (신규) — 진입점: 매니저 자동 구성 + Canvas_Operator 런타임 조립
+  - [BusinessHoursManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/BusinessHoursManager.cs) (신규) — 영업시간 10:00~18:00 시계, 마감 후 '다음날' 버튼 전환
+  - [ManualCustomerSpawner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ManualCustomerSpawner.cs) (신규) — 버튼 수동 손님 생성 (자동 스폰 없음)
+  - [OrderNumberManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/OrderNumberManager.cs) (신규) — 주문번호 순차 발급 + 오입력/오배식 케이스 확률 생성 (ServeCase)
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (신규) — 주문 시 배선대 슬롯에 완제품 트레이 자동 생성
+  - [DatasetCapture.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/DatasetCapture.cs) (신규) — 캡처 전용 복제 카메라 + RenderTexture로 주기적 PNG/JSON 저장 (오버레이 UI 자동 제외)
+- **세부 변경점**:
+  - 데이터 수집 설계: 플레이는 사람이 직접, 캡처는 백그라운드 자동. Screen Space - Overlay UI는 RenderTexture 캡처에 미포함이므로 UI를 끄지 않고 수집 가능. 월드 스페이스 번호표(TrayOrderTag/CustomerStatusUI/MonitorOrderDisplay)는 씬 사물이라 자동 포함.
+  - Canvas_Operator(운영자 전용 UI): 시계 + 손님생성/다음날/수집시작·종료 버튼을 코드로 조립 (CustomerStatusUI의 런타임 UI 조립 규약 준수).
+  - 기존 코드 수정 없음 — 전부 신규 파일, 네임스페이스 Scripts.ServeMode로 격리.
+  - 남은 통합 TODO: 손님 프리팹 연결, TrayOrderTag 번호 표시 연동, 상태 로그(JSON) 항목 확정.
+
+### 🕒 [2026-07-22 11:13] - CS0118 컴파일 에러 수정 + 뼈대 동작 검증 완료
+- **변경 목적**: 프로젝트 열기 시 Safe Mode 진입(컴파일 에러). 원인: 프로젝트에 Scripts.Camera 네임스페이스가 존재해 bare 'Camera' 타입 참조가 네임스페이스로 해석됨.
+- **수정/추가된 파일**: [DatasetCapture.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/DatasetCapture.cs) (수정)
+- **세부 변경점**:
+  - Camera 타입 참조 4곳을 UnityEngine.Camera 풀네임으로 변경 (CustomerStatusUI와 동일한 기존 프로젝트 규약).
+  - ServeModeBootstrap의 EventSystem.current 확인을 FindFirstObjectByType 방식으로 교체 (Awake 시점 미등록 대비).
+  - 검증 완료: Play 테스트에서 시계 동작, 수집 시작/종료로 6초간 PNG 30장 + JSON 30개 저장 확인. 캡처에 오버레이 UI 미포함(설계 의도) 실증.

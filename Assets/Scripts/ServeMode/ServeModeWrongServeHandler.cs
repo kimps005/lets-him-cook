@@ -44,6 +44,12 @@ namespace Scripts.ServeMode
         // 이미 오배식 처리(퇴장 예약)된 손님들 — 두 판정 경로의 중복 처리 방지
         private readonly HashSet<Customer> _handled = new HashSet<Customer>();
 
+        // 식사 중인 손님 → 받은 트레이. 손님이 떠나는 순간 트레이 잔여 음식을 전부 정리해
+        // "떠난 자리에는 무조건 빈 트레이만 남는다"를 모든 경로(정상/오배식/마감 퇴장)에 보장한다.
+        // (트레이 참조는 식사 시작 때 잡아둔다 — 퇴장 처리(FinishMeal)가 손님의 참조를 지우기 때문)
+        private readonly Dictionary<Customer, GameObject> _eatingTrays = new Dictionary<Customer, GameObject>();
+        private readonly List<Customer> _finishedEaters = new List<Customer>(); // 순회 중 제거용 임시 목록
+
         private IEnumerator Start()
         {
             var wait = new WaitForSeconds(POLL_INTERVAL);
@@ -79,6 +85,7 @@ namespace Scripts.ServeMode
                     _eatingNow.Add(customer);
                     if (!_eatingPrev.Contains(customer))
                     {
+                        RegisterEatingTray(customer);
                         CheckServedTrayNumber(customer);
                     }
                 }
@@ -88,8 +95,53 @@ namespace Scripts.ServeMode
             (_grumblingPrev, _grumblingNow) = (_grumblingNow, _grumblingPrev);
             (_eatingPrev, _eatingNow) = (_eatingNow, _eatingPrev);
 
+            CleanTraysOfFinishedEaters();
+
             // 파괴된(퇴장 완료) 손님 참조 정리 — 처리 목록이 무한히 자라지 않게 한다
             _handled.RemoveWhere(customer => customer == null);
+        }
+
+        /// <summary>식사를 시작한 손님과 받은 트레이의 짝을 기록한다 (퇴장 시 잔여물 정리용).</summary>
+        private void RegisterEatingTray(Customer customer)
+        {
+            if (_eatingTrays.ContainsKey(customer))
+            {
+                return;
+            }
+            try
+            {
+                GameObject tray = ServeModeReflection.GetField<GameObject>(customer, "_deliveredTray");
+                if (tray != null)
+                {
+                    _eatingTrays.Add(customer, tray);
+                }
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[ServeModeWrongServeHandler] 식사 트레이 추적 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+            }
+        }
+
+        /// <summary>
+        /// 식사가 끝나(상태가 Eating에서 벗어나거나 손님이 사라짐) 떠나는 손님의 트레이에서
+        /// 잔여 음식을 전부 정리한다 — 주문 외 초과 품목(예: 세트 트레이를 단품 손님에게 서빙)도
+        /// "다 먹은 것"으로 처리되어, 어떤 경로로 떠나든 테이블에는 항상 빈 트레이만 남는다.
+        /// </summary>
+        private void CleanTraysOfFinishedEaters()
+        {
+            _finishedEaters.Clear();
+            foreach (KeyValuePair<Customer, GameObject> pair in _eatingTrays)
+            {
+                if (pair.Key == null || pair.Key.State != CustomerState.Eating)
+                {
+                    CleanLeftoverFoods(pair.Value);
+                    _finishedEaters.Add(pair.Key);
+                }
+            }
+            foreach (Customer finished in _finishedEaters)
+            {
+                _eatingTrays.Remove(finished);
+            }
         }
 
         /// <summary>
@@ -212,7 +264,8 @@ namespace Scripts.ServeMode
             Debug.Log($"[ServeModeWrongServeHandler] 오배식 전달: {foods.Count}품목 → {customer.name} — {_wrongMealEatSeconds}초 식사 후 화내며 퇴장 예정");
         }
 
-        /// <summary>잠깐 먹은 뒤: 주문 취소(결제 없음) → 화남 연출 → 즉시 퇴장.</summary>
+        /// <summary>잠깐 먹은 뒤: 주문 취소(결제 없음) → 화남 연출 → 즉시 퇴장.
+        /// (트레이 잔여 음식은 식사 종료 공통 규칙 CleanTraysOfFinishedEaters가 정리한다)</summary>
         private IEnumerator FinishWrongMeal(Customer customer)
         {
             yield return new WaitForSeconds(_wrongMealEatSeconds);
@@ -227,6 +280,46 @@ namespace Scripts.ServeMode
             ServeModeReflection.Invoke(customer, "BecomeAngry");
             ServeModeReflection.Invoke(customer, "BeginLeaving");
             Debug.Log($"[ServeModeWrongServeHandler] {customer.name}: 잘못된 메뉴를 먹고 화내며 퇴장 (빈 트레이 남김)");
+        }
+
+        /// <summary>
+        /// 퇴장한 손님의 트레이에 남은 음식을 정리한다 — "빈 트레이만 남기고 퇴장" 규약 유지.
+        /// 본편 서빙 판정은 주문 품목이 트레이에 다 있으면 '초과 품목'이 있어도 통과시키므로
+        /// (예: 세트 트레이를 버거 단품 손님에게 서빙 → 버거만 먹고 감튀·콜라가 남음),
+        /// 먹어서 정리된 품목(FinishMeal) 외의 잔여 적재물을 여기서 지운다.
+        /// 잔여 음식이 실린 채 트레이가 스택에 반납되면 다음 배식의 슬롯 배정이 밀리는 2차 문제도 예방.
+        /// </summary>
+        private static void CleanLeftoverFoods(GameObject tray)
+        {
+            ServingTray servingTray = tray != null ? tray.GetComponent<ServingTray>() : null;
+            if (servingTray == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var loadedItems = ServeModeReflection.GetField<PickupableItem[]>(servingTray, "_loadedItems");
+                int cleaned = 0;
+                for (int i = 0; i < loadedItems.Length; i++)
+                {
+                    if (loadedItems[i] == null)
+                    {
+                        continue;
+                    }
+                    Destroy(loadedItems[i].gameObject);
+                    loadedItems[i] = null;
+                    cleaned++;
+                }
+                if (cleaned > 0)
+                {
+                    Debug.Log($"[ServeModeWrongServeHandler] 잔여 음식 {cleaned}개 정리 — {servingTray.name} (주문 외 초과 적재분)");
+                }
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[ServeModeWrongServeHandler] 잔여 음식 정리 실패 (본편 코드 구조 변경 가능성): {e.Message}");
+            }
         }
 
         /// <summary>트레이에 음식이 하나라도 실려 있는지 — 본편 HasAnyLoadedItem과 같은 판정.</summary>

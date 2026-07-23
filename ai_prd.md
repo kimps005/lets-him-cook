@@ -1,14 +1,28 @@
 # PRD — VLA 기반 AI 서빙 직원 (X-VLA — 대상 식별은 카메라 단일 근거, 제어는 허용 센서 기반)
 
-- **문서 버전**: v1.5 (2026-07-22)
+- **문서 버전**: v1.6 (2026-07-23)
   - v1.2: mainproject_test의 원안(v1.1)을 본 저장소 실제 구성에 맞게 개정
   - v1.3: 서빙 대상 식별을 손님 머리 위 배지 단일 근거로 확정 (테이블 번호·랜드마크 미채택)
   - v1.4: 모델 스택 전면 확정(X-VLA·Qwen3-VL-8B·Whisper), NVIDIA 무료 API 제거, 관측·행동 스키마 확정(4차원 상태·prev_action 제거), 단일 경로 + 사다리 + oracle 진단 재편, 게이트 측정 규격 신설 (4관점 교차 검수 반영)
   - **v1.5: 코드 대조 검토 반영 — interact 통합 진입점 정의, 서빙 성공 조건에 번호 일치 추가(팀 결정), 시각 힌트를 hint dropout 학습 + 기본 unavailable + §8 활성화 카드로 재설계(팀 결정), AIExecutor 레거시 격리, 행동 단위·제어 시계 명세, 평가 규격 보강(에피소드 단위 분리·95% CI·게임 판정 기준), STT/모니터 번호 우선순위 정책, 출시 비기능 요구사항(§14) 신설**
+  - **v1.6: 녹화방법 1 규격 반영 — `schema_version=2`, 5차원 상태(camera pitch 추가), 5채널 행동(a3 pitch·a4 interact), 방식 A(틱당 yaw/pitch 각도 변화량), 이동 전용 ZOH, 무손실 RGB24 원본, 명시적 홀드아웃 정책을 확정**
 - **작성자**: Claude (지시: 2-70)
-- **상태**: **조건부 승인안 — 1단계(규격 고정) 완료 후 구현 착수**
+- **상태**: **ServeMode 1단계 구현 및 핵심 런타임 검증 완료 — 운영 데이터 수집 전 holdout 조합 승인 필요**
 
 ---
+
+## 0. v1.6 Unity 구현 상태와 검증 경계
+
+- ServeMode 씬에 `CookRig`와 `TeleopWorkerRig`를 분리하고, 사람 시연·향후 추론·리플레이가 `ITeleopActionSource → TeleopFixedRateClock(10Hz) → TeleopActionApplier`의 단일 경로를 사용하도록 구현했다.
+- 신규 레코더는 RGB24 원본, schema v2 상태·행동, 원시 입력, 상호작용 결과, 온라인 oracle annotation, holdout 메타데이터, capture log와 SHA-256 manifest를 에피소드 단위로 원자 저장한다.
+- 2026-07-23 최종 보정 후 Unity EditMode 테스트 25/25와 ServeMode PlayMode 초기화가 통과했다. 3.25초 수동중단 스모크 에피소드는 행동 30개와 terminal observation 1개, RGB 프레임 31개를 저장했고 무결성 검증 결과가 유효했다.
+- 실제 정상 서빙 에피소드는 행동·terminal 포함 245 step/RGB 245장을, 동일 빈 트레이 수거·반납 에피소드는 299 step/RGB 299장을 저장했다. 두 에피소드 모두 `success=true`, `valid_for_bc=true`, `dropped_frames=0`, 무결성 검사 통과 및 모든 RGB 길이·SHA-256 일치를 확인했다. 검증용 성공 데이터는 학습 데이터 혼입을 막기 위해 `C:\tmp\ServeModeTeleopValidation_20260723`으로 격리했다.
+- 정상 서빙 에피소드를 동일한 fresh ServeMode 초기 월드 베이스라인에서 리플레이했다. 최종 위치 오차 0.000000m(허용 0.250m), yaw 0°(허용 2°), pitch 0°(허용 1°), 상호작용 tick 기대/실제 `[0,254]`, action mismatch 0, gameplay mismatch 0으로 통과했다.
+- 녹화 중 ESC 설정 UI 경로가 Player 입력을 재활성화하는 회귀를 검증했다. 이동·아이템·카메라·설정 UI 동작을 다음 프레임에 다시 비활성화했고, 종료 시 원래 활성 상태로 모두 복원했다.
+- 현재 설정 asset에는 holdout 예약 규칙이 없으므로 모든 조합은 의도적으로 `unassigned`다. 데이터 수집 전에 팀이 승인한 train/validation/test 조합을 명시해야 한다.
+- 리플레이는 `success=true && valid_for_bc=true` 에피소드만 허용하며 시작 손/트레이 상태와 계약·파일 해시를 검증한다. 전체 손님·좌석·트레이 월드 스냅샷을 복원하지 않으므로 동일한 fresh ServeMode 초기 상태에서 실행해야 한다.
+- 실제 실패 경로도 운영 데이터와 분리된 `C:\tmp\ServeModeTeleopFailureValidationFinal_20260723_104107_628`에서 검증했다. runtime clone의 서빙 timeout만 0.5초로 단축한 에피소드는 0.508174초에 `termination=timeout`, `valid_for_bc=false`, 6 step/RGB로 종료됐다. 실제 오배식 에피소드는 녹화된 `interact=1`이 10Hz 공용 경로를 통해 처리되어 `interaction_serve → wrong_serve → episode_termination` 순서로 기록됐고, `termination=wrong_serve`, `valid_for_bc=false`, 2 step/RGB로 종료됐다. 두 에피소드 모두 `dropped_frames=0`, manifest 무결성 및 모든 RGB 길이·SHA-256 검사를 통과했다.
+- 운영 설정 asset의 서빙 60초·수거/반납 90초 기본값은 변경하지 않았다. 동일한 단조 시간 기반 상태 머신을 가속 E2E로 검증했지만 60/90초 전체 벽시계 대기는 수행하지 않았다. LeRobot/X-VLA 변환기도 §27에 따라 원본 수집기와 분리된 후속 단계이며, Python 패키지는 추가하지 않았다.
 
 ## 1. 배경 및 문제 정의
 
@@ -19,7 +33,7 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 ## 2. 목표 / 비목표
 
 ### 목표
-1. X-VLA 0.9B를 텔레옵 데이터로 파인튜닝하여 AI 직원의 저수준 제어를 수행 — **대상 식별은 카메라 단일 근거, 제어는 허용 센서(카메라·언어·4차원 로컬 상태) 기반**
+1. X-VLA 0.9B를 텔레옵 데이터로 파인튜닝하여 AI 직원의 저수준 제어를 수행 — **대상 식별은 카메라 단일 근거, 제어는 허용 센서(카메라·언어·5차원 로컬 상태) 기반**
 2. RunPod 단일 Pod에 VLA+VLM+STT 동거 배치, 검증 완료 후에만 모델·정밀도·GPU를 하나씩 축소
 3. 서빙 과제(트레이 번호 ↔ 손님 배지 번호 대조 배달)를 **관측 순수성(§4.5) 유지 상태로 달성** — 미달 시 성능 미달 대응 사다리(§8)로 대응하고, 좌표 주입은 개발 진단(oracle)으로만 사용
 4. 음성 명령(마이크 → STT → VLM)을 정식 파이프라인으로 포함
@@ -69,9 +83,9 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 |---|---|
 | 카메라 | AI 1인칭 RGB 프레임 (해상도는 규격 고정 단계에서 확정, 학습·추론 동일) — `AICameraRig` 앵커 카메라 |
 | 언어 | Qwen이 생성한 정규화 서브태스크 문장 (+ 시각 힌트, §4.7) |
-| 상태 벡터 | **4차원 로컬 proprioception**: 로컬 전후 속도, 로컬 좌우 속도, 회전 속도(yaw rate), 손 점유 여부(0/1) |
+| 상태 벡터 | **5차원 로컬 proprioception**: 로컬 전후 속도, 로컬 좌우 속도, 회전 속도(yaw rate), 손 점유 여부(0/1), 현재 camera pitch(deg) |
 
-- X-VLA 공식 규격(`n_obs_steps=1`, `use_proprio=True`, `max_state_dim=32`)에 4차원 상태를 그대로 투입(내부 패딩).
+- X-VLA 공식 규격(`n_obs_steps=1`, `use_proprio=True`, `max_state_dim=32`)에 5차원 상태를 그대로 투입(내부 패딩).
 - **prev_action(직전 행동) 채널은 채택하지 않는다** — 명령값 기준이면 충돌·감속 시 현실과 괴리, 적용값 기준이면 학습-추론 소스 불일치가 남고, 언더플로 감속 정지 후 재개 시 어느 정의로도 학습 분포 밖(OOD)이 된다. 속도 채널이 직전 운동 정보를 물리적으로 대체하므로 제거가 상위 해법이다 (copycat 편향도 함께 제거).
 
 ### 4.4 행동(Action) 명세
@@ -80,20 +94,22 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 |---|---|---|
 | a0 forward | 전진/후진 속도 | MSE |
 | a1 strafe | 좌우 이동 | MSE |
-| a2 yaw | 회전 속도 | MSE |
-| a3 interact | 상호작용(F키 상당, 이진) | **BCE** (sigmoid 후처리, 임계값 발화) |
+| a2 yaw | 틱당 yaw 각도 변화량 | MSE |
+| a3 pitch | 틱당 pitch 각도 변화량 | MSE |
+| a4 interact | 상호작용(F키 상당, 이진) | **BCE** (sigmoid 후처리, 임계값 발화) |
 
-- **Unity 전용 커스텀 action mode**를 X-VLA Action Registry에 등록(공식 문서의 커스텀 액션 스페이스 패턴 그대로): 실행 차원 4, 내부는 사전학습 호환을 위해 `max_action_dim=20`으로 패딩, interact를 gripper 채널로 등록해 기존 BCE·sigmoid 경로 재사용. 희소한 interact 정답에 대비해 BCE `pos_weight` 또는 양성 샘플링 정책을 규격 고정 단계에서 정한다.
+- **Unity 전용 커스텀 action mode**를 X-VLA Action Registry `unity_serve_teleop_v2`로 등록(공식 문서의 커스텀 액션 스페이스 패턴 그대로): 실행 차원 `action_dim=5`, 내부는 사전학습 호환을 위해 `max_action_dim=20`으로 패딩, a4 interact를 gripper 채널로 등록해 기존 BCE·sigmoid 경로를 유지한다. 희소한 interact 정답에 대비해 BCE `pos_weight` 또는 양성 샘플링 정책을 규격 고정 단계에서 정한다.
+- **스키마 계약**: `schema_version=2`, `state_order=[local_forward_velocity, local_strafe_velocity, yaw_angular_velocity, hand_occupied, camera_pitch]`, `action_order=[forward_action, strafe_action, yaw_action, pitch_action, interact_action]`로 고정한다. 원본 수집기·LeRobot 변환기·학습·추론·리플레이가 같은 순서를 사용하고, v1 데이터는 암묵적으로 읽지 않고 명시적 마이그레이션 또는 거부 처리한다.
 - **청크**: 모델 출력은 공식 기본 `chunk_size=32` 유지 (10Hz 기준 3.2초치). **Unity 소비량 k와 재요청 시점은 p99 지연 실측 후 확정** — k가 클수록 뒷부분 행동이 낡은 관측 기반이 되므로 staleness 임계값(§7)과 같은 실험에서 함께 결정한다.
-- **interact 통합 진입점 (신규 구현 필요)**: 현재 코드에서 AI의 F키 경로(`AI_Movement.HandleDebugInput`)는 줍기/배치만 호출하고, 서빙은 플레이어 전용 경로(`ServingTray.TryServeFrom`)에만 연결되어 있다. a3 발화 시 호출할 통합 함수를 `AI_Movement`에 신설한다:
+- **interact 통합 진입점 (ServeMode 전용 신규 구현 필요)**: 현재 코드에서 AI의 F키 경로(`AI_Movement.HandleDebugInput`)는 줍기/배치만 호출하고, 서빙은 플레이어 전용 경로(`ServingTray.TryServeFrom`)에만 연결되어 있다. 공용 `AI_Movement`·`InteractionSystem`은 수정하지 않고, a4 발화 시 기존 public API를 조합하는 ServeMode 전용 `AI.Teleop.TeleopInteractionExecutor` 어댑터를 둔다:
   - 빈손 → `TryPickup()` / 트레이 보유 → `ServingTray.TryServeFrom(AIActor)` / 일반 아이템 보유 → `TryPlace()`
   - 연속 청크에서 다중 발화 방지: **상승 에지(latch) 판정 + 발화 후 쿨다운** 적용. 텔레옵 레코더의 F키도 동일 함수·동일 래치를 경유해 학습-추론 경로를 일치시킨다.
 - **행동 단위·제어 시계 (규격 고정 단계에서 수치 동결)**:
   - forward/strafe: `[-1,1]` 정규화 입력 (`AI_Movement.SetMoveInput` 규약과 동일)
-  - yaw: `[-1,1]` → ±최대 각속도(deg/s)로 스케일해 `RotateBy(각도 = 각속도 × 틱 간격)` 적용
-  - **10Hz 고정 제어 틱**과 렌더링 FPS 분리, 틱 사이는 zero-order hold(직전 행동값 유지)
+  - yaw/pitch: **방식 A(틱당 각도)**. 각 채널 `[-1,1]`을 ±`max_yaw_delta_degrees_per_tick` / ±`max_pitch_delta_degrees_per_tick`으로 스케일하고 10Hz 틱 경계에서 한 번만 적용한다. pitch는 manifest의 최소·최대 각도로 clamp한다
+  - **10Hz 고정 제어 틱**과 렌더링 FPS 분리. 틱 사이 zero-order hold는 forward/strafe에만 적용하고, yaw/pitch를 렌더 프레임에서 재적분하지 않으며 interact도 해당 틱의 이산 이벤트로만 소비한다
   - 상태 속도의 계산 방법(틱 간 위치 차분)과 좌표계(캐릭터 로컬) 명시
-  - 리플레이 검증(FR-1) 허용 오차: 최종 위치·yaw 오차 상한을 함께 동결
+  - 리플레이 검증(FR-1) 허용 오차: 최종 위치·yaw·pitch 오차 상한을 함께 동결
 - 점프·대쉬·인벤토리는 제외 (기존 `AI_Movement` 설계와 동일).
 
 ### 4.5 금지 정보 (관측 순수성 — 카메라·음성·로컬 상태 외 완전 차단)
@@ -165,13 +181,14 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 
 ### FR-1. 텔레옵 레코더 (본 저장소 구현 — **VLA 전용 신규 구현**)
 - 기존 `ServeMode/DatasetCapture`(5Hz 화면 PNG 캡처기)는 액션·상태를 기록하지 않으므로 **재사용 불가 — 별개의 VLA 전용 레코더를 새로 구현**한다.
-- `AI_Movement` 디버그 키보드 경로(WASD+마우스+F)를 입력원으로 사용하되, F키는 §4.4의 통합 진입점·래치를 경유해 학습-추론 경로를 일치시킨다. 10Hz로 (프레임, 4차원 상태, 4채널 액션) 기록.
+- ServeMode 전용 입력 소유자가 WASD+마우스+F 원시 입력을 수집하고, 공용 `AI_Movement`의 디버그 입력은 텔레옵 중 비활성화한다. F키는 §4.4의 통합 진입점·래치를 경유해 학습-추론 경로를 일치시키며, 10Hz로 (프레임, 5차원 상태, 5채널 액션) 기록한다.
+- 원본 RGB는 외부 인코더 의존성이 없는 **lossless RGB24**(`.rgb`, 기본 512×288, `bottom_left`, sRGB)로 저장하고, `image_row_origin`·`color_space`·카메라 FOV를 manifest에 함께 기록한다. mp4/parquet 변환은 원본 보존 후 별도 단계에서 수행한다.
 - 에피소드 단위 저장(시작/종료 핫키), 서브태스크 문장 라벨 부여.
 - **시각 힌트 자동 어노테이션**: 모든 프레임에 카메라 지오메트리로 정답 힌트(left/center/right/not_visible)를 메타데이터로 기록 (개발용 oracle 좌표 사용 — 관측에는 미주입, hint dropout 학습용 §4.7).
-- 검증 기준: 액션 시퀀스 리플레이로 원 궤적 재현 — 허용 오차(최종 위치·yaw)는 규격 고정 단계에서 동결.
+- 검증 기준: 액션 시퀀스 리플레이로 원 궤적 재현 — 허용 오차(최종 위치·yaw·pitch)는 규격 고정 단계에서 동결.
 
 ### FR-2. LeRobot 데이터셋 변환 (Python)
-- 레코더 출력 → LeRobot 포맷(mp4+parquet). 검증: `lerobot` 시각화 도구에서 프레임·액션 정합.
+- 레코더 출력 → LeRobot 포맷(mp4+parquet). schema v2의 5차원 상태와 `forward, strafe, yaw, pitch, interact` 행동 순서를 그대로 보존하며 a4 interact만 gripper/BCE 채널로 매핑한다. 검증: `lerobot` 시각화 도구에서 프레임·액션 정합.
 
 ### FR-3. 파인튜닝 (RunPod)
 - `lerobot/xvla-base`에서 시작, 공식 권고 준수: `policy.dtype=bfloat16`, VLM 인코더 프리즈 해제(학습률 1/10 자동), soft prompt·policy transformer 학습, Unity 전용 action mode.
@@ -195,7 +212,7 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 | 단계 | 내용 | 통과 기준 |
 |---|---|---|
 | 0 | 선행 작업(§13) | AI 카메라 프레임에서 배지 번호 판독 가능 확인 |
-| 1 | **규격 고정**: 4차원 상태·4채널 행동·카메라 해상도·서브태스크 화이트리스트·힌트 규약·staleness 임계값·도달/홀드아웃 판정 규격(§7) | 규격 문서 동결 |
+| 1 | **규격 고정**: schema v2의 5차원 상태·5채널 행동·카메라 해상도·서브태스크 화이트리스트·힌트 규약·staleness 임계값·도달/홀드아웃 판정 규격(§7) | 규격 문서 동결 |
 | 2 | X-VLA 기본 체크포인트로 비동기 왕복 검증 (LeRobot 비동기 → 실패 시 자체 어댑터) | 끊김 없는 청크 수급 |
 | 3 | 고정 지시문 + 힌트 포함 데이터로 X-VLA 단독 학습·검증 | 도달률 게이트(§7) |
 | 4 | ACT 진단 기준선 비교 (동일 규격·단일 고정 과제, 게이트 아님 — 제어 성능 하한 진단) | 진단 리포트 |
@@ -209,7 +226,7 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 | 게이트 | 기준 | 측정 규격 (규격 고정 단계에서 수치 동결, 아래는 제안 기본값) |
 |---|---|---|
 | VLA 도달률 | ≥ 80% | 도달 반경 1.2m(접근 게이트 — **게임 서빙 반경 `_serveRange=2.5m`와 별개 지표**임을 명시), 에피소드 타임아웃 60초, **n ≥ 100**, 시작·목표 위치 시드 고정 샘플링, **95% 신뢰구간 병기** |
-| 홀드아웃 서빙 성공률 | ≥ 70% | 홀드아웃 축 = **학습에 없는 (주문 번호 × 손님 외형 × 좌석) 조합, 녹화 전에 예약 확정**. 분리는 **에피소드·세션 단위**(동일 에피소드의 유사 프레임이 학습/평가에 나뉘는 누수 금지). 성공 = interact 발화가 아니라 **실제 게임 서빙 성공(`TryServeFrom` 성공 + 번호 일치, 반경 2.5m)**, 제한 시간 내. oracle 차단 + 전체 비동기 스택 통과 상태에서 측정, 95% 신뢰구간 병기 |
+| 홀드아웃 서빙 성공률 | ≥ 70% | 홀드아웃 축 = **학습에 없는 (주문 번호 × 안정적 손님 외형 ID × 좌석 ID) 조합, 녹화 전에 버전이 지정된 명시 규칙으로 예약 확정**. 정확히 일치하는 규칙만 train/validation/test에 배정하고 미예약 조합은 `unassigned`로 남긴다. 동일 조합의 중복 규칙과 평가 전용 조합의 train 배정을 거부한다. 분리는 **에피소드·세션 단위**(동일 에피소드의 유사 프레임이 학습/평가에 나뉘는 누수 금지). 성공 = interact 발화가 아니라 **실제 게임 서빙 성공(`TryServeFrom` 성공 + 번호 일치, 반경 2.5m)**, 제한 시간 내. oracle 차단 + 전체 비동기 스택 통과 상태에서 측정, 95% 신뢰구간 병기 |
 | 최종 오배달률 | ≤ 10% | 오답 손님 대상 서빙 시도(게임 판정 기준) = 오배달 1건. 홀드아웃과 동일 조건 |
 | STT 숫자 정확도 | ≥ 95% | 팀 녹음 평가 세트(숫자 1~9 균등, 화자 3인 이상, BGM 유/무), 숫자 정규화 규칙 적용 후 숫자 토큰 단위 채점. 최적화 단계 Whisper 축소 비교의 기준선으로 재사용 |
 | VLM 허용 서브태스크 사용률 | 100% | 화이트리스트(동사 집합·TARGET 문법·힌트 어휘)를 규격 고정 단계에서 동결, 스키마 밸리데이터로 전수 자동 검사. **생성률**(재시도 전 원출력 기준)도 병행 기록 |
@@ -279,7 +296,7 @@ VLM(API) 기반 파이프라인(스크린샷+명령 → 계획 JSON → `AIExecu
 
 1. **배지 관측 정비**: `CustomerStatusUI` 빌보드가 `Camera.main` 기준 1회 캐싱이라 AI 관측 카메라에서 배지가 비스듬히 보일 수 있음 → AI 관측 프레임 렌더 카메라 기준으로 수정 + 학습 해상도에서 홀 반대편 배지 판독성 점검.
 2. **서빙 판정에 번호 일치 추가 (게임 로직 변경 — 팀 결정 확정)**: `ServingTray.TryServeFrom`의 성공 조건에 `TrayOrderTag` 번호 == `Customer.CurrentOrder` 번호 대조를 추가한다. 플레이어 서빙에도 동일 규칙이 적용됨(게임 난이도 영향)을 팀에 공지.
-3. **interact 통합 진입점 구현**: §4.4의 통합 함수(빈손=줍기/트레이=서빙/아이템=배치 + 래치·쿨다운)를 `AI_Movement`에 신설하고, 디버그 F키·텔레옵 레코더가 이를 경유하도록 배선.
+3. **interact 통합 진입점 구현**: §4.4의 통합 함수(빈손=줍기/트레이=서빙/아이템=배치 + 래치·쿨다운)를 ServeMode 전용 `AI.Teleop.TeleopInteractionExecutor`로 구현하고, 공용 `AI_Movement`·`InteractionSystem` 수정 없이 사람 시연·추론·리플레이가 이를 경유하도록 배선.
 4. **레거시 `AIExecutor` 격리**: §4.5 격리 규칙 적용 — 데모 전용 표기, VLA 평가 씬·출시 빌드 비활성, fallback 금지.
 5. **System 2 연결부 정리**: VLM 클라이언트는 vLLM(OpenAI 호환) 자가 호스팅 대상으로 구성 (mainproject_test의 AiCommandBridge는 참고 구현).
 6. **클론 동기화**: mainproject_test는 참고용, VLA 트랙은 본 저장소 단일 기준(source of truth).

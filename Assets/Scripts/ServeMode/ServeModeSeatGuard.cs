@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Gameplay;
 using UnityEngine;
 
@@ -25,9 +25,12 @@ namespace Scripts.ServeMode
             public GameObject tray;
             public Seat seat;                  // 진짜 좌석 — 트레이가 치워질 때까지 점유 유지
             public Transform parentAtDelivery; // 배달 시점의 부모 — 바뀌면 "치워진 것"으로 판정
+            public Customer customer;          // Eating 종료 전에는 빈 트레이 후보로 노출하지 않기 위한 관찰 참조
         }
 
         private readonly List<TrackedTray> _tracked = new List<TrackedTray>();
+        private readonly Dictionary<ServingTray, string> _originalSeatNames =
+            new Dictionary<ServingTray, string>();
         private float _checkTimer;
         private Seat _dummySeat; // 손님의 Release()를 대신 받아주는 무해한 좌석
 
@@ -81,12 +84,23 @@ namespace Scripts.ServeMode
                     continue;
                 }
 
+                ServingTray servingTray = tray.GetComponent<ServingTray>();
+                if (servingTray == null)
+                {
+                    continue;
+                }
+
                 ServeModeReflection.SetField(customer, "_seat", _dummySeat);
+
+                // 좌석 이름은 ServeMode 씬의 Seat_01_West 같은 고유 authoring ID이며
+                // InstanceID나 생성 순서와 달리 실행마다 바뀌지 않는다.
+                _originalSeatNames[servingTray] = seat.name;
                 _tracked.Add(new TrackedTray
                 {
                     tray = tray,
                     seat = seat,
                     parentAtDelivery = tray.transform.parent,
+                    customer = customer,
                 });
             }
         }
@@ -118,6 +132,79 @@ namespace Scripts.ServeMode
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// 빈 트레이가 처음 배달됐던 실제 좌석의 안정 이름을 반환한다.
+        /// 트레이를 집어 부모가 바뀐 직후에도 TaskTracker가 조회할 수 있도록 추적 종료 후 매핑을 유지한다.
+        /// </summary>
+        public bool TryGetOriginalSeatStableName(
+            ServingTray emptyTray,
+            out string stableSeatName)
+        {
+            stableSeatName = string.Empty;
+            return emptyTray != null &&
+                _originalSeatNames.TryGetValue(emptyTray, out stableSeatName) &&
+                !string.IsNullOrWhiteSpace(stableSeatName);
+        }
+
+        /// <summary>
+        /// 현재 테이블에 남아 있고 식사가 끝났으며 실제 슬롯이 비어 있는 트레이 후보를 채운다.
+        /// 전달된 List를 재사용하므로 10Hz oracle 갱신에서 매 틱 컬렉션 할당을 만들지 않는다.
+        /// </summary>
+        public void FillCollectibleEmptyTrays(List<ServingTray> results)
+        {
+            if (results == null)
+            {
+                throw new System.ArgumentNullException(nameof(results));
+            }
+
+            results.Clear();
+            for (int index = 0; index < _tracked.Count; index++)
+            {
+                TrackedTray tracked = _tracked[index];
+                if (tracked.tray == null ||
+                    tracked.tray.transform.parent != tracked.parentAtDelivery ||
+                    (tracked.customer != null && tracked.customer.State == CustomerState.Eating))
+                {
+                    continue;
+                }
+
+                ServingTray servingTray = tracked.tray.GetComponent<ServingTray>();
+                if (servingTray != null && IsTrayVisuallyEmpty(servingTray))
+                {
+                    results.Add(servingTray);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 본편 ServingTray의 적재 배열과 슬롯 자식을 읽어 논리 적재물·식사 장식물이 모두 없는지 확인한다.
+        /// 빈 트레이 규칙을 새로 만들지 않고 본편이 관리하는 실제 상태만 관찰한다.
+        /// </summary>
+        private static bool IsTrayVisuallyEmpty(ServingTray tray)
+        {
+            PickupableItem[] loadedItems =
+                ServeModeReflection.GetField<PickupableItem[]>(tray, "_loadedItems");
+            if (loadedItems == null)
+            {
+                return false;
+            }
+
+            for (int index = 0; index < loadedItems.Length; index++)
+            {
+                if (loadedItems[index] != null)
+                {
+                    return false;
+                }
+
+                Transform slot = tray.GetSlotAnchor(index);
+                if (slot != null && slot.childCount > 0)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

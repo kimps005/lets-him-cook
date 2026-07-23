@@ -1,0 +1,1976 @@
+﻿using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using AI.Teleop.Core;
+using Gameplay;
+using Scripts;
+using Scripts.Camera;
+using Scripts.ServeMode;
+using UnityEngine;
+
+namespace AI.Teleop
+{
+    /// <summary>
+    /// ServeMode의 F4 에피소드 생명주기, 10Hz 시간 정렬, RGB/상태/행동 기록과
+    /// 모든 종료 경로의 flush·입력·카메라 복원을 단일 소유자로 관리한다.
+    /// </summary>
+    [DefaultExecutionOrder(-100)]
+    [DisallowMultipleComponent]
+    public sealed class TeleopEpisodeRecorder : MonoBehaviour
+    {
+        private const int MAX_TICKS_APPLIED_PER_RENDER_FRAME = 1;
+        private const float GPU_DRAIN_TIMEOUT_SECONDS = 5f;
+        private const string DATASET_DIRECTORY_NAME = "ServeModeTeleopDataset";
+
+        [Header("승인된 설정과 역할")]
+        [SerializeField] private ServeModeTeleopConfig _config;
+        [SerializeField] private ServeModeRoleBindings _roleBindings;
+
+        [Header("동일 GameObject의 텔레옵 계층")]
+        [SerializeField] private TeleopHumanInputSource _humanInputSource;
+        [SerializeField] private TeleopBufferedActionSource _bufferedActionSource;
+        [SerializeField] private TeleopActionApplier _actionApplier;
+        [SerializeField] private TeleopInteractionExecutor _interactionExecutor;
+        [SerializeField] private TeleopInputOwnership _inputOwnership;
+        [SerializeField] private TeleopCameraOwnership _cameraOwnership;
+        [SerializeField] private TeleopTaskTracker _taskTracker;
+        [SerializeField] private TeleopRgbCapture _rgbCapture;
+        [SerializeField] private TeleopEpisodeWriter _writer;
+
+        private readonly List<MonoBehaviour> _inputBehaviours =
+            new List<MonoBehaviour>();
+        private readonly List<TeleopPrivateKeyBinding> _privateKeyBindings =
+            new List<TeleopPrivateKeyBinding>();
+
+        private ITeleopActionSource _activeActionSource;
+        private TeleopFixedRateClock _clock;
+        private TeleopFirstPersonCameraRig _teleopCameraRig;
+        private CharacterController _teleopCharacterController;
+        private AI_Movement _teleopMovement;
+        private AIActor _teleopActor;
+        private UnityEngine.Camera _teleopCamera;
+
+        private string _sessionId;
+        private string _episodeId;
+        private string _startedAtUtcIso8601;
+        private string _endedAtUtcIso8601;
+        private string _completedEpisodeDirectory;
+        private double _startedAtMonotonicSeconds;
+        private double _endedAtMonotonicSeconds;
+        private float _timeoutSeconds;
+        private int _episodeSequence;
+        private int _nextFrameIndex;
+        private int _droppedFrameCount;
+        private int _droppedTickCount;
+        private int _pendingDroppedTicksBeforeStep;
+        private long _lastTickIndex;
+        private float _lastObservedYaw;
+        private double _lastObservationTimestamp;
+        private TeleopAction _lastRequestedAction;
+
+        private TeleopTaskType _taskType;
+        private int _targetOrderNumber;
+        private string _normalizedInstruction;
+        private Customer _targetCustomer;
+        private ServingTray _targetServingTray;
+        private ServingMat _servingMat;
+        private TrayStation _trayStation;
+        private PickupableItem _cachedHeldItemForTray;
+        private ServingTray _cachedHeldTray;
+        private string _customerAppearanceId;
+        private string _targetSeatId;
+        private TeleopHoldoutAssignment _holdoutAssignment;
+        private int _randomStateFingerprint;
+
+        private TeleopTerminationReason _pendingTerminationReason;
+        private string _pendingTerminationDetail;
+        private TeleopTerminationReason _finalTerminationReason;
+        private string _finalTerminationDetail;
+        private Coroutine _finalizeCoroutine;
+        private bool _isRecording;
+        private bool _isFinalizing;
+        private bool _isShuttingDown;
+        private object _externalControlOwner;
+        private string _asynchronousRecorderError;
+
+        /// <summary>현재 10Hz 행동과 데이터가 기록되는 중인지 여부다.</summary>
+        public bool IsRecording => _isRecording;
+
+        /// <summary>terminal observation과 저장 큐 flush를 수행하는 중인지 여부다.</summary>
+        public bool IsFinalizing => _isFinalizing;
+
+        /// <summary>마지막으로 무결성 검사를 통과한 에피소드 디렉터리다.</summary>
+        public string CompletedEpisodeDirectory => _completedEpisodeDirectory;
+
+        /// <summary>리플레이 같은 외부 제어기가 공유 액터 경로를 점유 중인지 여부다.</summary>
+        public bool IsExternalControlActive => _externalControlOwner != null;
+
+        /// <summary>운영자 UI가 버튼 라벨과 오류를 갱신할 때 사용하는 상태 이벤트다.</summary>
+        public event Action<bool, string> RecordingStateChanged;
+
+        private void Awake()
+        {
+            CacheLocalComponents();
+            _activeActionSource = _activeActionSource ?? _bufferedActionSource;
+            SubscribeTaskTracker();
+            _sessionId = "session_" + DateTime.UtcNow.ToString(
+                "yyyyMMdd_HHmmss_fff",
+                CultureInfo.InvariantCulture);
+        }
+
+        private void OnEnable()
+        {
+            SubscribeTaskTracker();
+        }
+
+        private void Update()
+        {
+            if (!_isRecording)
+            {
+                return;
+            }
+
+            if (_writer.WorkerException != null)
+            {
+                RequestTermination(
+                    TeleopTerminationReason.RecorderError,
+                    "백그라운드 저장 오류: " + _writer.WorkerException.Message);
+            }
+
+            if (!string.IsNullOrEmpty(_asynchronousRecorderError))
+            {
+                RequestTermination(
+                    TeleopTerminationReason.RecorderError,
+                    _asynchronousRecorderError);
+                _asynchronousRecorderError = string.Empty;
+            }
+
+            // 외부 이벤트나 비동기 저장 오류가 종료를 요청했다면 다음 행동 틱을 적용하지 않는다.
+            if (_pendingTerminationReason != TeleopTerminationReason.None)
+            {
+                BeginPendingFinalization();
+                return;
+            }
+
+            double now = Time.realtimeSinceStartupAsDouble;
+            TeleopClockAdvance advance;
+            try
+            {
+                advance = _clock.Advance(now);
+            }
+            catch (Exception exception)
+            {
+                RequestTermination(
+                    TeleopTerminationReason.UnexpectedGameplayFailure,
+                    "10Hz 시계 오류: " + exception.Message);
+                BeginPendingFinalization();
+                return;
+            }
+
+            for (int offset = 0; offset < advance.EmittedTickCount; offset++)
+            {
+                try
+                {
+                    bool stepRecorded = ProcessControlTick(
+                        advance.GetTickIndex(offset),
+                        advance.GetTickTimestampSeconds(offset),
+                        now,
+                        _pendingDroppedTicksBeforeStep);
+                    if (stepRecorded)
+                    {
+                        _pendingDroppedTicksBeforeStep = 0;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    RequestTermination(
+                        TeleopTerminationReason.UnexpectedGameplayFailure,
+                        "10Hz 행동 처리 오류: " + exception.Message);
+                    BeginPendingFinalization();
+                    return;
+                }
+
+                if (_pendingTerminationReason != TeleopTerminationReason.None)
+                {
+                    break;
+                }
+            }
+
+            if (advance.DroppedTickCount > 0)
+            {
+                int dropped = advance.DroppedTickCount > int.MaxValue
+                    ? int.MaxValue
+                    : (int)advance.DroppedTickCount;
+                _droppedTickCount = SaturatingAdd(_droppedTickCount, dropped);
+                _pendingDroppedTicksBeforeStep =
+                    SaturatingAdd(_pendingDroppedTicksBeforeStep, dropped);
+                EnqueueEvent(
+                    "dropped_tick",
+                    false,
+                    dropped.ToString(CultureInfo.InvariantCulture),
+                    "느린 렌더 프레임에서 catch-up 행동 적용을 생략함");
+            }
+
+            BeginPendingFinalization();
+        }
+
+        /// <summary>
+        /// 운영자 UI가 선택한 작업으로 새 사람 시연 에피소드를 시작한다.
+        /// 역할·카메라·입력·홀드아웃·레거시 레코더 불변조건이 하나라도 깨지면 시작하지 않는다.
+        /// </summary>
+        public bool TryBeginEpisode(
+            TeleopTaskType taskType,
+            int targetOrderNumber,
+            out string error)
+        {
+            if (_isRecording || _isFinalizing || _externalControlOwner != null)
+            {
+                error = _externalControlOwner != null
+                    ? "리플레이 또는 외부 제어가 TeleopWorkerRig를 사용 중입니다."
+                    : "이미 녹화 또는 종료 flush가 진행 중입니다.";
+                return false;
+            }
+
+            if (!TryInitializeRuntime(out error) ||
+                !ValidateLegacyRecorderIsolation(out error) ||
+                !PrepareTaskMetadata(taskType, targetOrderNumber, out error))
+            {
+                return false;
+            }
+
+            double now = Time.realtimeSinceStartupAsDouble;
+            bool taskBegan = taskType == TeleopTaskType.Serve
+                ? _taskTracker.BeginServe(targetOrderNumber, now)
+                : _taskTracker.BeginCollect(now);
+            if (!taskBegan || !_taskTracker.IsActive)
+            {
+                error = string.IsNullOrWhiteSpace(_taskTracker.TerminalDetail)
+                    ? "작업 추적기를 시작하지 못했습니다."
+                    : _taskTracker.TerminalDetail;
+                _taskTracker.End();
+                return false;
+            }
+
+            if (!_inputOwnership.TryAcquire(out error))
+            {
+                _taskTracker.End();
+                return false;
+            }
+
+            if (!_cameraOwnership.TryAcquire(out error))
+            {
+                _inputOwnership.Restore();
+                _taskTracker.End();
+                return false;
+            }
+
+            if (!_rgbCapture.Initialize(
+                    _teleopCamera,
+                    _config.CaptureWidth,
+                    _config.CaptureHeight,
+                    _config.MaxPendingCaptures,
+                    out error))
+            {
+                RestoreRuntimeOwnership();
+                _taskTracker.End();
+                return false;
+            }
+
+            if (!_actionApplier.TryBeginControl(out error))
+            {
+                RestoreRuntimeOwnership();
+                _taskTracker.End();
+                return false;
+            }
+
+            _activeActionSource = _activeActionSource ?? _bufferedActionSource;
+            bool usesHumanBuffer =
+                ReferenceEquals(_activeActionSource, _bufferedActionSource);
+            if (usesHumanBuffer && !_bufferedActionSource.TryBegin(out error))
+            {
+                _actionApplier.EndControl();
+                RestoreRuntimeOwnership();
+                _taskTracker.End();
+                return false;
+            }
+
+            _episodeId = BuildEpisodeId();
+            string datasetRoot = ResolveDatasetRoot();
+            if (!_writer.BeginEpisode(
+                    datasetRoot,
+                    _sessionId,
+                    _episodeId,
+                    _config.WriterQueueCapacity,
+                    out error))
+            {
+                _bufferedActionSource.End();
+                _actionApplier.EndControl();
+                RestoreRuntimeOwnership();
+                _taskTracker.End();
+                return false;
+            }
+
+            ResetEpisodeCounters(taskType, targetOrderNumber, now);
+            _clock = new TeleopFixedRateClock(
+                _config.ControlHz,
+                MAX_TICKS_APPLIED_PER_RENDER_FRAME);
+            _clock.Reset(now);
+
+            _isRecording = true;
+            _isFinalizing = false;
+            _rgbCapture.ResumeAccepting();
+            RecordingStateChanged?.Invoke(true, _episodeId);
+            Debug.Log(
+                $"[TeleopEpisodeRecorder] 녹화 시작: {_episodeId}, " +
+                $"task={TeleopDatasetSchema.ToWireValue(taskType)}, " +
+                $"split={TeleopDatasetSchema.ToWireValue(_holdoutAssignment.splitAssignment)}",
+                this);
+            error = string.Empty;
+            return true;
+        }
+
+        /// <summary>F4 두 번째 입력으로 현재 에피소드를 학습 제외 수동 중단한다.</summary>
+        public void RequestManualStop()
+        {
+            if (!_isRecording)
+            {
+                return;
+            }
+
+            RequestTermination(
+                TeleopTerminationReason.ManualAbort,
+                "운영자가 F4로 에피소드를 수동 종료했습니다.");
+            BeginPendingFinalization();
+        }
+
+        /// <summary>
+        /// 리플레이가 F4 녹화와 경쟁하지 않도록 TeleopWorkerRig 제어권을 원자적으로 예약한다.
+        /// Unity 메인 스레드에서 호출하며 같은 소유자의 중복 획득은 허용한다.
+        /// </summary>
+        /// <param name="owner">제어권을 보유할 리플레이 인스턴스다.</param>
+        /// <param name="error">획득 실패 사유다.</param>
+        public bool TryAcquireExternalControl(object owner, out string error)
+        {
+            if (owner == null)
+            {
+                error = "외부 제어 소유자가 null입니다.";
+                return false;
+            }
+
+            if (_isRecording || _isFinalizing)
+            {
+                error = "녹화 또는 종료 flush 중에는 외부 제어를 시작할 수 없습니다.";
+                return false;
+            }
+
+            if (_externalControlOwner != null &&
+                !ReferenceEquals(_externalControlOwner, owner))
+            {
+                error = "다른 외부 제어기가 TeleopWorkerRig를 사용 중입니다.";
+                return false;
+            }
+
+            _externalControlOwner = owner;
+            error = string.Empty;
+            return true;
+        }
+
+        /// <summary>동일 소유자가 보유한 외부 제어 예약만 해제한다.</summary>
+        /// <param name="owner">획득 때 사용한 동일 인스턴스다.</param>
+        public void ReleaseExternalControl(object owner)
+        {
+            if (ReferenceEquals(_externalControlOwner, owner))
+            {
+                _externalControlOwner = null;
+            }
+        }
+
+        /// <summary>
+        /// 향후 AI 추론 입력원을 동일한 10Hz 적용 경로로 교체한다.
+        /// 녹화 중에는 소스 교체를 거부한다.
+        /// </summary>
+        public bool TrySetActionSource(ITeleopActionSource actionSource, out string error)
+        {
+            if (_isRecording || _isFinalizing)
+            {
+                error = "에피소드 실행 중에는 행동 소스를 바꿀 수 없습니다.";
+                return false;
+            }
+
+            if (actionSource == null)
+            {
+                error = "행동 소스가 null입니다.";
+                return false;
+            }
+
+            _activeActionSource = actionSource;
+            error = string.Empty;
+            return true;
+        }
+
+        private bool TryInitializeRuntime(out string error)
+        {
+            CacheLocalComponents();
+            if (_config == null || _roleBindings == null ||
+                _humanInputSource == null || _bufferedActionSource == null ||
+                _actionApplier == null || _interactionExecutor == null ||
+                _inputOwnership == null || _cameraOwnership == null ||
+                _taskTracker == null || _rgbCapture == null || _writer == null)
+            {
+                error = "ServeMode Teleop 필수 컴포넌트 또는 설정 asset이 누락되었습니다.";
+                return false;
+            }
+
+            if (!_config.Validate(out error))
+            {
+                return false;
+            }
+
+            _teleopMovement = _roleBindings.TeleopWorkerRig;
+            _teleopActor = _roleBindings.TeleopWorkerActor;
+            _teleopCamera = _roleBindings.TeleopCamera;
+            _teleopCameraRig = _teleopCamera != null
+                ? _teleopCamera.GetComponent<TeleopFirstPersonCameraRig>()
+                : null;
+
+            if (_teleopMovement == null || _teleopActor == null ||
+                _teleopCamera == null || _teleopCameraRig == null)
+            {
+                error = "TeleopWorkerRig 또는 전용 카메라 역할 참조가 누락되었습니다.";
+                return false;
+            }
+
+            _teleopCameraRig.Initialize(
+                _roleBindings.TeleopFirstPersonAnchor,
+                _teleopCameraRig.PitchDegrees);
+            _roleBindings.ApplyConsumerReferences();
+            if (!_roleBindings.Validate(out error))
+            {
+                return false;
+            }
+
+            if (HasCompetingController(_roleBindings.CookRig) ||
+                HasCompetingController(_teleopMovement))
+            {
+                error = "CookRig 또는 TeleopWorkerRig에 활성 AIExecutor/AIDebugCommand가 남아 있습니다.";
+                return false;
+            }
+
+            _teleopCharacterController =
+                _teleopMovement.GetComponent<CharacterController>();
+            if (_teleopCharacterController == null)
+            {
+                error = "TeleopWorkerRig에 CharacterController가 없습니다.";
+                return false;
+            }
+
+            InteractionSystem interactionSystem = InteractionSystem.Instance;
+            if (interactionSystem == null)
+            {
+                interactionSystem = FindFirstObjectByType<InteractionSystem>();
+            }
+            if (interactionSystem == null)
+            {
+                error = "InteractionSystem이 없습니다.";
+                return false;
+            }
+
+            _interactionExecutor.Initialize(
+                _teleopMovement,
+                _teleopActor,
+                interactionSystem);
+            _actionApplier.Initialize(
+                _teleopMovement,
+                _teleopCameraRig,
+                _interactionExecutor);
+            _bufferedActionSource.Initialize(_humanInputSource, _actionApplier);
+
+            if (!ConfigureInputOwnership(out error) ||
+                !ConfigureCameraOwnership(out error))
+            {
+                return false;
+            }
+
+            ServeModeSeatGuard seatGuard = FindFirstObjectByType<ServeModeSeatGuard>();
+            ServeModeWrongServeHandler wrongServeHandler =
+                FindFirstObjectByType<ServeModeWrongServeHandler>();
+            _taskTracker.Configure(
+                _config,
+                seatGuard,
+                wrongServeHandler,
+                _teleopCamera);
+
+            _servingMat = FindFirstObjectByType<ServingMat>();
+            _trayStation = FindFirstObjectByType<TrayStation>();
+            error = string.Empty;
+            return true;
+        }
+
+        private bool ConfigureInputOwnership(out string error)
+        {
+            Player_Movement[] playerMovements = FindObjectsByType<Player_Movement>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            Player_ItemPickup[] playerPickups = FindObjectsByType<Player_ItemPickup>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            CameraRig[] playerCameraRigs = FindObjectsByType<CameraRig>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+
+            if (playerMovements.Length != 1 ||
+                playerPickups.Length != 1 ||
+                playerCameraRigs.Length != 1)
+            {
+                error =
+                    $"플레이어 입력 컴포넌트 수가 유일하지 않습니다: " +
+                    $"movement={playerMovements.Length}, pickup={playerPickups.Length}, " +
+                    $"cameraRig={playerCameraRigs.Length}";
+                return false;
+            }
+
+            _inputBehaviours.Clear();
+            AddAll(_inputBehaviours, FindObjectsByType<Player_MopCleaning>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None));
+            AddAll(_inputBehaviours, FindObjectsByType<DeliveryBox>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None));
+            // ESC 설정창이 닫힐 때 플레이어 이동·카메라를 다시 켜는 공용 컨트롤러도
+            // 텔레옵 소유 기간에는 멈춰 같은 프레임의 입력 재활성화를 차단한다.
+            AddAll(_inputBehaviours, FindObjectsByType<UI.InGameSettingsController>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None));
+
+            _privateKeyBindings.Clear();
+            AddPrivateKeyBindings(FindObjectsByType<BurgerAssembler>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None), "_interactKey");
+            AddPrivateKeyBindings(FindObjectsByType<IngredientBin>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None), "_interactKey");
+            AddPrivateKeyBindings(FindObjectsByType<IngredientProcessor>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None), "_interactKey");
+            AddPrivateKeyBindings(FindObjectsByType<Home_Entrance>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None), "_interactKey");
+            AddPrivateKeyBindings(FindObjectsByType<SupplyKiosk>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None), "_interactKey");
+            AddPrivateKeyBindings(FindObjectsByType<ServingMat>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None), "_interactKey");
+
+            _inputOwnership.Initialize(
+                playerMovements[0],
+                playerPickups[0],
+                playerCameraRigs[0],
+                _teleopMovement,
+                _inputBehaviours.ToArray(),
+                _privateKeyBindings.ToArray());
+            error = string.Empty;
+            return true;
+        }
+
+        private bool ConfigureCameraOwnership(out string error)
+        {
+            CameraRig[] cameraRigs = FindObjectsByType<CameraRig>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            if (cameraRigs.Length != 1)
+            {
+                error = $"Main Camera의 CameraRig가 정확히 1개가 아닙니다: {cameraRigs.Length}";
+                return false;
+            }
+
+            UnityEngine.Camera mainCamera =
+                cameraRigs[0].GetComponent<UnityEngine.Camera>();
+            if (mainCamera == null)
+            {
+                error = "CameraRig GameObject에 Camera 컴포넌트가 없습니다.";
+                return false;
+            }
+
+            AICameraRig legacyRig = _teleopCamera.GetComponent<AICameraRig>();
+            _cameraOwnership.Initialize(
+                mainCamera,
+                _teleopCamera,
+                _teleopCameraRig,
+                legacyRig);
+            error = string.Empty;
+            return true;
+        }
+
+        private bool ValidateLegacyRecorderIsolation(out string error)
+        {
+            DatasetCapture[] legacyRecorders = FindObjectsByType<DatasetCapture>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            for (int index = 0; index < legacyRecorders.Length; index++)
+            {
+                if (legacyRecorders[index].IsCapturing)
+                {
+                    error = "기존 5Hz DatasetCapture가 실행 중입니다.";
+                    return false;
+                }
+            }
+
+            TeleopEpisodeRecorder[] recorders = FindObjectsByType<TeleopEpisodeRecorder>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            if (recorders.Length != 1 || recorders[0] != this)
+            {
+                error = $"TeleopEpisodeRecorder는 정확히 1개여야 합니다. 현재 {recorders.Length}개입니다.";
+                return false;
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
+        private bool PrepareTaskMetadata(
+            TeleopTaskType taskType,
+            int targetOrderNumber,
+            out string error)
+        {
+            _taskType = taskType;
+            _targetOrderNumber = taskType == TeleopTaskType.Serve
+                ? targetOrderNumber
+                : -1;
+            _targetCustomer = null;
+            _targetServingTray = null;
+            _customerAppearanceId = TeleopDatasetSchema.NOT_APPLICABLE;
+            _targetSeatId = TeleopDatasetSchema.NOT_APPLICABLE;
+
+            if (taskType == TeleopTaskType.Serve)
+            {
+                return PrepareServeMetadata(targetOrderNumber, out error);
+            }
+
+            if (taskType != TeleopTaskType.CollectAndReturnTray)
+            {
+                error = "지원하지 않는 작업 종류입니다.";
+                return false;
+            }
+
+            _normalizedInstruction = "collect and return empty tray";
+            TeleopHoldoutKey collectKey =
+                TeleopHoldoutKey.CreateCollectAndReturnTray(null);
+            _holdoutAssignment = _config.CreateHoldoutPolicy().Resolve(collectKey);
+            WarnIfUnassigned(_holdoutAssignment);
+            error = string.Empty;
+            return true;
+        }
+
+        private bool PrepareServeMetadata(int targetOrderNumber, out string error)
+        {
+            if (targetOrderNumber <= 0)
+            {
+                error = "서빙 작업에는 1 이상의 목표 주문 번호가 필요합니다.";
+                return false;
+            }
+
+            Customer[] customers = FindObjectsByType<Customer>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            int matchingCustomerCount = 0;
+            for (int index = 0; index < customers.Length; index++)
+            {
+                Customer customer = customers[index];
+                if (customer.State == CustomerState.WaitingForFood &&
+                    customer.CurrentOrder != null &&
+                    customer.CurrentOrder.Number == targetOrderNumber)
+                {
+                    _targetCustomer = customer;
+                    matchingCustomerCount++;
+                }
+            }
+
+            if (matchingCustomerCount != 1)
+            {
+                error =
+                    $"대기 중인 주문 #{targetOrderNumber} 손님이 정확히 1명이어야 합니다. " +
+                    $"현재 {matchingCustomerCount}명입니다.";
+                return false;
+            }
+
+            TrayOrderTag[] trayTags = FindObjectsByType<TrayOrderTag>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            int matchingTrayCount = 0;
+            for (int index = 0; index < trayTags.Length; index++)
+            {
+                if (trayTags[index].Number != targetOrderNumber)
+                {
+                    continue;
+                }
+
+                ServingTray tray = trayTags[index].GetComponent<ServingTray>();
+                if (tray != null)
+                {
+                    _targetServingTray = tray;
+                    matchingTrayCount++;
+                }
+            }
+
+            if (matchingTrayCount != 1)
+            {
+                error =
+                    $"주문 #{targetOrderNumber} 번호표를 가진 트레이가 정확히 1개여야 합니다. " +
+                    $"현재 {matchingTrayCount}개입니다.";
+                return false;
+            }
+
+            if (!_config.TryResolveAppearanceId(
+                    _targetCustomer.name,
+                    out _customerAppearanceId))
+            {
+                error = "손님 외형을 안정적인 appearance catalog ID로 해석하지 못했습니다.";
+                return false;
+            }
+
+            try
+            {
+                Seat seat = ServeModeReflection.GetField<Seat>(_targetCustomer, "_seat");
+                if (seat == null || string.IsNullOrWhiteSpace(seat.name))
+                {
+                    error = "목표 손님의 안정적인 좌석 이름이 없습니다.";
+                    return false;
+                }
+                _targetSeatId = seat.name;
+            }
+            catch (Exception exception)
+            {
+                error = "목표 손님의 좌석 참조를 읽지 못했습니다: " + exception.Message;
+                return false;
+            }
+
+            _normalizedInstruction = "serve customer " +
+                targetOrderNumber.ToString(CultureInfo.InvariantCulture);
+            TeleopHoldoutKey key = TeleopHoldoutKey.CreateServe(
+                targetOrderNumber,
+                _customerAppearanceId,
+                _targetSeatId);
+            _holdoutAssignment = _config.CreateHoldoutPolicy().Resolve(key);
+            WarnIfUnassigned(_holdoutAssignment);
+            error = string.Empty;
+            return true;
+        }
+
+        private bool ProcessControlTick(
+            long tickIndex,
+            double tickTimestamp,
+            double observedAt,
+            int droppedTicksBeforeStep)
+        {
+            // 제한시간 판정은 행동 적용보다 먼저 수행한다.
+            // 그렇지 않으면 프레임 지연 뒤 첫 틱에서 제한시간을 넘긴 성공 상호작용이 유효 성공으로 기록될 수 있다.
+            _taskTracker.Tick(observedAt);
+            if (_pendingTerminationReason != TeleopTerminationReason.None)
+            {
+                return false;
+            }
+
+            _teleopCameraRig.SnapToAnchor();
+
+            string stageBeforeAction = _taskTracker.CurrentStage;
+            TeleopObservation observation = CaptureObservation(observedAt);
+
+            // 새 소스 표본이 없으면 연속 이동 채널만 ZOH로 유지한다.
+            // yaw/pitch는 틱당 각도 impulse, interact는 이산 edge이므로 재적용하면 안 된다.
+            TeleopAction requestedAction = new TeleopAction(
+                _lastRequestedAction.forward,
+                _lastRequestedAction.strafe,
+                0f,
+                0f,
+                0f);
+            TeleopRawInputSnapshot rawSnapshot = CreateNonHumanRawSnapshot(observedAt);
+            if (_activeActionSource != null &&
+                _activeActionSource.TryGetAction(
+                    tickIndex,
+                    tickTimestamp,
+                    out TeleopAction sourceAction))
+            {
+                requestedAction = sourceAction;
+                _lastRequestedAction = sourceAction;
+                if (ReferenceEquals(_activeActionSource, _bufferedActionSource) &&
+                    _bufferedActionSource.HasLastRawInput)
+                {
+                    rawSnapshot = _bufferedActionSource.LastRawInput;
+                }
+            }
+
+            // 외부 행동 소스가 예외를 던진 경우 frame_index를 소비하지 않는다.
+            // 상위 종료 경로의 terminal observation이 같은 번호를 사용해 연속 인덱스를 보존한다.
+            int frameIndex = _nextFrameIndex++;
+            _lastTickIndex = tickIndex;
+
+            // RGB와 상태·힌트·디버그 관측은 action_t가 몸체를 바꾸기 전에 같은 논리 시점으로 고정한다.
+            TeleopStepRecord step = CreateBaseStep(
+                frameIndex,
+                tickIndex,
+                tickTimestamp,
+                observedAt,
+                droppedTicksBeforeStep,
+                observation,
+                ConvertRawInput(rawSnapshot, requestedAction),
+                stageBeforeAction);
+            step.targetLocked = _taskTracker.TargetLocked;
+            step.candidateOracle = _taskTracker.CreateCandidateOracleSnapshot();
+            step.resolvedTargetTray = _taskTracker.ResolvedTargetTrayId;
+            step.targetSwitch = _taskTracker.TargetSwitch;
+            FillHint(step);
+            FillDebugState(step);
+
+            TeleopRgbCaptureResult earlyCapture = null;
+            bool stepReadyForWriter = false;
+            RequestStepCapture(
+                step.frameIndex,
+                step.monotonicTimestampSeconds,
+                capture =>
+                {
+                    // 슬롯 부족은 동기 콜백일 수 있으므로 action 결과가 채워질 때까지 저장을 지연한다.
+                    if (stepReadyForWriter)
+                    {
+                        HandleCaptureCompleted(step, capture);
+                    }
+                    else
+                    {
+                        earlyCapture = capture;
+                    }
+                });
+
+            try
+            {
+                PickupableItem heldBefore = _teleopActor.HeldItem;
+                TeleopInteractionResult interaction =
+                    _actionApplier.Apply(
+                        requestedAction,
+                        tickTimestamp,
+                        out TeleopAction appliedAction);
+                PickupableItem heldAfter = _teleopActor.HeldItem;
+                _taskTracker.ObserveInteraction(interaction, heldBefore, heldAfter);
+
+                ApplyNormalizedActionToRawInput(step.rawInput, appliedAction);
+                step.action = appliedAction;
+                step.actionFrameIndex = frameIndex;
+                step.hasAction = true;
+                step.interaction = ConvertInteraction(interaction);
+                step.targetLocked = _taskTracker.TargetLocked;
+                step.resolvedTargetTray = _taskTracker.ResolvedTargetTrayId;
+                step.targetSwitch = _taskTracker.TargetSwitch;
+
+                stepReadyForWriter = true;
+                if (earlyCapture != null)
+                {
+                    HandleCaptureCompleted(step, earlyCapture);
+                }
+
+                if (interaction.requested || interaction.fired)
+                {
+                    EnqueueInteractionEvent(interaction, frameIndex);
+                }
+            }
+            catch (Exception exception)
+            {
+                // 캡처 요청 이후 예외가 나도 frame_index 연속성이 끊기지 않도록
+                // 학습 제외용 안전 행동 레코드를 완성하고 상위 종료 경로로 예외를 전달한다.
+                if (!stepReadyForWriter)
+                {
+                    TeleopAction safeAction = TeleopAction.Zero;
+                    ApplyNormalizedActionToRawInput(step.rawInput, safeAction);
+                    step.action = safeAction;
+                    step.actionFrameIndex = frameIndex;
+                    step.hasAction = true;
+                    step.interaction = new TeleopInteractionSample
+                    {
+                        requested = requestedAction.interact >= 0.5f,
+                        fired = false,
+                        succeeded = false,
+                        interactionType = "none",
+                        failureReason = "tick_exception: " + exception.Message,
+                    };
+                    stepReadyForWriter = true;
+                    if (earlyCapture != null)
+                    {
+                        HandleCaptureCompleted(step, earlyCapture);
+                    }
+                }
+
+                throw;
+            }
+
+            return true;
+        }
+
+        private TeleopStepRecord CreateBaseStep(
+            int frameIndex,
+            long tickIndex,
+            double tickTimestamp,
+            double observedAt,
+            int droppedTicksBeforeStep,
+            TeleopObservation observation,
+            TeleopRawInputSample rawInput,
+            string taskStage)
+        {
+            return new TeleopStepRecord
+            {
+                sessionId = _sessionId,
+                episodeId = _episodeId,
+                frameIndex = frameIndex,
+                tickIndex = tickIndex,
+                monotonicTimestampSeconds = observedAt,
+                gameTimeSeconds = Time.time,
+                unityFrameCount = Time.frameCount,
+                controlHz = _config.ControlHz,
+                controlDtSeconds = 1f / _config.ControlHz,
+                zeroOrderHold = true,
+                rotationZeroOrderHold = false,
+                rotationApplicationMode = TeleopDatasetSchema.ROTATION_APPLICATION_MODE,
+                tickTimestampSeconds = tickTimestamp,
+                droppedTickCountBeforeStep = droppedTicksBeforeStep,
+                rgbFrameIndex = frameIndex,
+                imageWidth = _config.CaptureWidth,
+                imageHeight = _config.CaptureHeight,
+                observationFrameIndex = frameIndex,
+                observation = observation,
+                rawInputFrameIndex = frameIndex,
+                rawInput = rawInput,
+                taskType = TeleopDatasetSchema.ToWireValue(_taskType),
+                normalizedInstruction = _normalizedInstruction,
+                instructionLanguage = TeleopDatasetSchema.INSTRUCTION_LANGUAGE,
+                taskStage = taskStage ?? string.Empty,
+                actorBindingVersion = _config.ActorBindingVersion,
+                rigsAreSeparated =
+                    _roleBindings.CookRig != _roleBindings.TeleopWorkerRig,
+                cameraIsBoundToTeleopWorker =
+                    _roleBindings.TeleopFirstPersonAnchor ==
+                        _roleBindings.TeleopWorkerRig.transform ||
+                    _roleBindings.TeleopFirstPersonAnchor.IsChildOf(
+                        _roleBindings.TeleopWorkerRig.transform),
+                recorderTargetsTeleopWorker =
+                    _teleopMovement == _roleBindings.TeleopWorkerRig,
+            };
+        }
+
+        private TeleopObservation CaptureObservation(double observedAt)
+        {
+            Vector3 localVelocity = _teleopMovement.transform.InverseTransformDirection(
+                _teleopCharacterController.velocity);
+            float yaw = _teleopMovement.transform.eulerAngles.y;
+            double elapsed = Math.Max(
+                1e-6d,
+                observedAt - _lastObservationTimestamp);
+            float yawRate = Mathf.DeltaAngle(_lastObservedYaw, yaw) / (float)elapsed;
+
+            _lastObservedYaw = yaw;
+            _lastObservationTimestamp = observedAt;
+
+            return new TeleopObservation
+            {
+                localForwardVelocity = localVelocity.z,
+                localStrafeVelocity = localVelocity.x,
+                yawAngularVelocity = yawRate,
+                handOccupied = _teleopActor.IsHoldingItem ? 1f : 0f,
+                cameraPitch = _teleopCameraRig.PitchDegrees,
+            };
+        }
+
+        private void QueueStepCapture(TeleopStepRecord step)
+        {
+            RequestStepCapture(
+                step.frameIndex,
+                step.monotonicTimestampSeconds,
+                result => HandleCaptureCompleted(step, result));
+        }
+
+        private void RequestStepCapture(
+            int frameIndex,
+            double monotonicTimestampSeconds,
+            Action<TeleopRgbCaptureResult> completed)
+        {
+            bool callbackInvoked = false;
+            bool requested = _rgbCapture.TryCapture(
+                frameIndex,
+                monotonicTimestampSeconds,
+                result =>
+                {
+                    callbackInvoked = true;
+                    completed(result);
+                },
+                out string captureError);
+
+            if (!requested && !callbackInvoked)
+            {
+                completed(TeleopRgbCaptureResult.Dropped(
+                    frameIndex,
+                    monotonicTimestampSeconds,
+                    captureError));
+            }
+        }
+
+        private void HandleCaptureCompleted(
+            TeleopStepRecord step,
+            TeleopRgbCaptureResult capture)
+        {
+            bool writerQueueDropped = false;
+            string combinedError = capture.error ?? string.Empty;
+
+            step.rgbCaptureTimestampSeconds = capture.requestedAtSeconds;
+            step.rgbCaptureLatencyMilliseconds = capture.latencyMilliseconds;
+            step.rgbDropped = capture.dropped;
+            step.rgbRelativePath = string.Empty;
+
+            if (!capture.dropped)
+            {
+                if (_writer.TryEnqueueFrame(
+                        step.frameIndex,
+                        capture.rgb24,
+                        out string relativePath,
+                        out string writerError))
+                {
+                    step.rgbRelativePath = relativePath;
+                }
+                else
+                {
+                    step.rgbDropped = true;
+                    writerQueueDropped = true;
+                    combinedError = AppendError(combinedError, writerError);
+                }
+            }
+
+            if (step.rgbDropped)
+            {
+                _droppedFrameCount = SaturatingAdd(_droppedFrameCount, 1);
+            }
+
+            var captureLog = new TeleopCaptureLogRecord
+            {
+                frameIndex = step.frameIndex,
+                requestedAtSeconds = capture.requestedAtSeconds,
+                completedAtSeconds = capture.completedAtSeconds,
+                latencyMilliseconds = capture.latencyMilliseconds,
+                gpuReadbackDropped = capture.dropped,
+                writerQueueDropped = writerQueueDropped,
+                pendingGpuRequests = _rgbCapture.PendingCount,
+                queuedWriterFrames = _writer.QueuedFrameCount,
+                error = combinedError,
+            };
+
+            if (!_writer.TryEnqueueCaptureLog(
+                    JsonUtility.ToJson(captureLog),
+                    out string captureLogError))
+            {
+                SetAsynchronousRecorderError(
+                    "capture_log 저장 큐 실패: " + captureLogError);
+            }
+
+            step.captureQueueLength =
+                _rgbCapture.PendingCount + _writer.QueuedFrameCount;
+            if (!_writer.TryEnqueueStep(
+                    step.frameIndex,
+                    JsonUtility.ToJson(step),
+                    out string stepError))
+            {
+                SetAsynchronousRecorderError(
+                    "step 저장 큐 실패: " + stepError);
+            }
+        }
+
+        private void RequestTermination(
+            TeleopTerminationReason reason,
+            string detail)
+        {
+            if (!_isRecording ||
+                _pendingTerminationReason != TeleopTerminationReason.None)
+            {
+                return;
+            }
+
+            _pendingTerminationReason = reason;
+            _pendingTerminationDetail = detail ?? string.Empty;
+        }
+
+        private void SnapshotEpisodeEndTime()
+        {
+            if (!string.IsNullOrEmpty(_endedAtUtcIso8601))
+            {
+                return;
+            }
+
+            _endedAtUtcIso8601 = DateTime.UtcNow.ToString(
+                "O",
+                CultureInfo.InvariantCulture);
+            _endedAtMonotonicSeconds = Time.realtimeSinceStartupAsDouble;
+        }
+
+        private void HandleTaskTerminalRequested(
+            TeleopTerminationReason reason,
+            string detail)
+        {
+            RequestTermination(reason, detail);
+        }
+
+        private void BeginPendingFinalization()
+        {
+            if (_pendingTerminationReason == TeleopTerminationReason.None ||
+                _isFinalizing)
+            {
+                return;
+            }
+
+            BeginFinalization(
+                _pendingTerminationReason,
+                _pendingTerminationDetail);
+        }
+
+        private void BeginFinalization(
+            TeleopTerminationReason reason,
+            string detail)
+        {
+            if (!_isRecording || _isFinalizing)
+            {
+                return;
+            }
+
+            // 디스크 flush 지연은 작업 수행 시간에 포함하지 않도록 종료 요청 시각을 한 번만 고정한다.
+            SnapshotEpisodeEndTime();
+            _finalTerminationReason = reason;
+            _finalTerminationDetail = detail ?? string.Empty;
+            _isRecording = false;
+            _isFinalizing = true;
+
+            _bufferedActionSource.End();
+            _actionApplier.EndControl();
+            _taskTracker.End();
+
+            // 오배식은 일반 종료 사유에 묻히지 않도록 판정 근거를 독립 이벤트로 먼저 남긴다.
+            // 뒤이어 terminal observation과 episode_termination이 기록되어 §16의 순서를 보존한다.
+            if (reason == TeleopTerminationReason.WrongServe)
+            {
+                EnqueueEvent(
+                    "wrong_serve",
+                    false,
+                    TeleopDatasetSchema.ToWireValue(reason),
+                    _finalTerminationDetail);
+            }
+
+            EnqueueEvent(
+                "episode_termination",
+                reason == TeleopTerminationReason.Success,
+                TeleopDatasetSchema.ToWireValue(reason),
+                _finalTerminationDetail);
+
+            QueueTerminalObservation();
+            _rgbCapture.StopAccepting();
+            _finalizeCoroutine = StartCoroutine(FinalizeEpisodeRoutine());
+        }
+
+        private void QueueTerminalObservation()
+        {
+            SnapshotEpisodeEndTime();
+            double now = _endedAtMonotonicSeconds;
+            int frameIndex = _nextFrameIndex++;
+            long terminalTickIndex = _lastTickIndex +
+                _pendingDroppedTicksBeforeStep + 1L;
+            TeleopRawInputSample raw = new TeleopRawInputSample
+            {
+                intervalStartedAtSeconds = now,
+                intervalEndedAtSeconds = now,
+                inputDevice = "terminal",
+            };
+
+            TeleopStepRecord terminal = CreateBaseStep(
+                frameIndex,
+                terminalTickIndex,
+                now,
+                now,
+                _pendingDroppedTicksBeforeStep,
+                CaptureObservation(now),
+                raw,
+                "terminal");
+            terminal.hasAction = false;
+            terminal.actionFrameIndex = -1;
+            terminal.action = TeleopAction.Zero;
+            terminal.isTerminalObservation = true;
+            terminal.interaction = ConvertInteraction(_taskTracker.LastInteraction);
+            terminal.targetLocked = _taskTracker.TargetLocked;
+            terminal.candidateOracle = _taskTracker.CreateCandidateOracleSnapshot();
+            terminal.resolvedTargetTray = _taskTracker.ResolvedTargetTrayId;
+            terminal.targetSwitch = _taskTracker.TargetSwitch;
+            FillHint(terminal);
+            FillDebugState(terminal);
+            QueueStepCapture(terminal);
+            _pendingDroppedTicksBeforeStep = 0;
+        }
+
+        private IEnumerator FinalizeEpisodeRoutine()
+        {
+            double deadline =
+                Time.realtimeSinceStartupAsDouble + GPU_DRAIN_TIMEOUT_SECONDS;
+            while (_rgbCapture.PendingCount > 0 &&
+                   Time.realtimeSinceStartupAsDouble < deadline)
+            {
+                yield return null;
+            }
+
+            if (_rgbCapture.PendingCount > 0)
+            {
+                _rgbCapture.WaitForAllRequestsInEmergency();
+            }
+
+            yield return null;
+
+            if (_writer.TryRequestCompletion(out string completionRequestError))
+            {
+                // RGB 콜백이 모두 큐에 들어간 뒤에는 플레이어·카메라를 즉시 돌려주고,
+                // 저장 스레드만 비동기로 끝까지 비운다.
+                RestoreRuntimeOwnership();
+                double warningInterval = Math.Max(
+                    1d,
+                    _config.WriterFlushTimeoutSeconds);
+                double nextWarningAt =
+                    Time.realtimeSinceStartupAsDouble + warningInterval;
+                while (!_writer.IsFlushComplete)
+                {
+                    if (Time.realtimeSinceStartupAsDouble >= nextWarningAt)
+                    {
+                        Debug.LogWarning(
+                            "[TeleopEpisodeRecorder] 저장 flush가 제한 시간을 넘겨 " +
+                            "부분 데이터를 보존한 채 계속 대기합니다.",
+                            this);
+                        nextWarningAt += warningInterval;
+                    }
+
+                    yield return null;
+                }
+            }
+            else
+            {
+                Debug.LogError(
+                    "[TeleopEpisodeRecorder] 저장 완료 요청 실패: " +
+                    completionRequestError,
+                    this);
+            }
+
+            CompleteWriterAndRestore();
+        }
+
+        private void CompleteWriterAndRestore()
+        {
+            string finalDirectory = string.Empty;
+            string error = string.Empty;
+
+            try
+            {
+                bool completed = _writer.CompleteEpisode(
+                    Mathf.CeilToInt(_config.WriterFlushTimeoutSeconds * 1000f),
+                    _config.CaptureWidth,
+                    _config.CaptureHeight,
+                    BuildFinalManifest,
+                    out finalDirectory,
+                    out error);
+
+                if (completed)
+                {
+                    _completedEpisodeDirectory = finalDirectory;
+                    Debug.Log(
+                        $"[TeleopEpisodeRecorder] 에피소드 완료: {finalDirectory}",
+                        this);
+                }
+                else
+                {
+                    Debug.LogError(
+                        "[TeleopEpisodeRecorder] 에피소드 부분 데이터 보존: " + error,
+                        this);
+                }
+            }
+            catch (Exception exception)
+            {
+                error = "종료 처리 예외: " + exception.Message;
+                Debug.LogError("[TeleopEpisodeRecorder] " + error, this);
+            }
+            finally
+            {
+                RestoreRuntimeOwnership();
+                _isFinalizing = false;
+                _pendingTerminationReason = TeleopTerminationReason.None;
+                _pendingTerminationDetail = string.Empty;
+                _finalizeCoroutine = null;
+                RecordingStateChanged?.Invoke(false, string.IsNullOrEmpty(error)
+                    ? finalDirectory
+                    : error);
+            }
+        }
+
+        private TeleopEpisodeManifest BuildFinalManifest(
+            TeleopWriterStatistics statistics)
+        {
+            SnapshotEpisodeEndTime();
+            RefreshCollectHoldoutIfResolved();
+
+            bool success =
+                _finalTerminationReason == TeleopTerminationReason.Success;
+            Vector3 startPosition = _episodeStartPosition;
+
+            return new TeleopEpisodeManifest
+            {
+                actionRegistryVersion = _config.ActionRegistryVersion,
+                sessionId = _sessionId,
+                episodeId = _episodeId,
+                taskType = TeleopDatasetSchema.ToWireValue(_taskType),
+                normalizedInstruction = _normalizedInstruction,
+                instructionTemplateVersion = _config.InstructionTemplateVersion,
+                startedAtUtcIso8601 = _startedAtUtcIso8601,
+                endedAtUtcIso8601 = _endedAtUtcIso8601,
+                startedAtMonotonicSeconds = _startedAtMonotonicSeconds,
+                elapsedSeconds =
+                    Math.Max(0d, _endedAtMonotonicSeconds - _startedAtMonotonicSeconds),
+                timeoutSeconds = _timeoutSeconds,
+                success = success,
+                terminationReason =
+                    TeleopDatasetSchema.ToWireValue(_finalTerminationReason),
+                validForBc = success,
+                isComplete = true,
+                imageWidth = _config.CaptureWidth,
+                imageHeight = _config.CaptureHeight,
+                imageFormat = TeleopDatasetSchema.IMAGE_FORMAT_RGB24,
+                imageRowOrigin =
+                    TeleopDatasetSchema.IMAGE_ROW_ORIGIN_BOTTOM_LEFT,
+                colorSpace = TeleopDatasetSchema.COLOR_SPACE_SRGB,
+                cameraFieldOfViewDegrees = _teleopCamera.fieldOfView,
+                controlHz = _config.ControlHz,
+                nominalControlDtSeconds = 1f / _config.ControlHz,
+                zeroOrderHold = true,
+                rotationZeroOrderHold = false,
+                rotationApplicationMode =
+                    TeleopDatasetSchema.ROTATION_APPLICATION_MODE,
+                maxYawDeltaDegreesPerTick =
+                    _actionApplier.MaxYawDeltaPerTick,
+                maxPitchDeltaDegreesPerTick =
+                    _actionApplier.MaxPitchDeltaPerTick,
+                yawPositiveDirection = "right_clockwise",
+                pitchPositiveDirection = "up",
+                minimumCameraPitchDegrees = _actionApplier.MinPitch,
+                maximumCameraPitchDegrees = _actionApplier.MaxPitch,
+                randomSeed = _randomStateFingerprint,
+                startWorldPositionX = startPosition.x,
+                startWorldPositionY = startPosition.y,
+                startWorldPositionZ = startPosition.z,
+                startWorldYaw = _episodeStartYaw,
+                startCameraPitch = _episodeStartPitch,
+                actorBindingVersion = _config.ActorBindingVersion,
+                cookRigStableId = "cook_rig",
+                teleopWorkerRigStableId = "teleop_worker_rig",
+                cameraStableId = "teleop_first_person_camera",
+                holdoutCombinationId = _holdoutAssignment.combinationId,
+                holdoutPolicyVersion = _holdoutAssignment.policyVersion,
+                splitAssignment =
+                    TeleopDatasetSchema.ToWireValue(
+                        _holdoutAssignment.splitAssignment),
+                orderNumber = _taskType == TeleopTaskType.Serve
+                    ? _targetOrderNumber.ToString(CultureInfo.InvariantCulture)
+                    : TeleopDatasetSchema.NOT_APPLICABLE,
+                customerAppearanceId = _customerAppearanceId,
+                seatId = _taskType == TeleopTaskType.Serve
+                    ? _targetSeatId
+                    : string.IsNullOrWhiteSpace(_taskTracker.ResolvedTargetSeatId)
+                        ? TeleopDatasetSchema.NOT_APPLICABLE
+                        : _taskTracker.ResolvedTargetSeatId,
+                layoutSeed = _randomStateFingerprint,
+                evaluationOnlyCombination = _holdoutAssignment.evaluationOnly,
+                stepCount = statistics.stepCount,
+                actionCount = Math.Max(0, statistics.stepCount - 1),
+                eventCount = statistics.eventCount,
+                droppedFrameCount = _droppedFrameCount,
+                droppedTickCount = _droppedTickCount,
+                projectVersion = Application.productName + ":" + Application.version,
+                buildVersion = Application.unityVersion,
+            };
+        }
+
+        private Vector3 _episodeStartPosition;
+        private float _episodeStartYaw;
+        private float _episodeStartPitch;
+
+        private void ResetEpisodeCounters(
+            TeleopTaskType taskType,
+            int targetOrderNumber,
+            double startedAt)
+        {
+            _taskType = taskType;
+            _targetOrderNumber = taskType == TeleopTaskType.Serve
+                ? targetOrderNumber
+                : -1;
+            _normalizedInstruction = _taskTracker.NormalizedInstruction;
+            _startedAtUtcIso8601 = DateTime.UtcNow.ToString(
+                "O",
+                CultureInfo.InvariantCulture);
+            _startedAtMonotonicSeconds = startedAt;
+            _endedAtUtcIso8601 = string.Empty;
+            _endedAtMonotonicSeconds = double.NaN;
+            _timeoutSeconds = _config.GetTimeoutSeconds(taskType);
+            _nextFrameIndex = 0;
+            _droppedFrameCount = 0;
+            _droppedTickCount = 0;
+            _pendingDroppedTicksBeforeStep = 0;
+            _lastTickIndex = -1L;
+            _lastRequestedAction = TeleopAction.Zero;
+            _lastObservedYaw = _teleopMovement.transform.eulerAngles.y;
+            _lastObservationTimestamp = startedAt;
+            _pendingTerminationReason = TeleopTerminationReason.None;
+            _pendingTerminationDetail = string.Empty;
+            _finalTerminationReason = TeleopTerminationReason.None;
+            _finalTerminationDetail = string.Empty;
+            _asynchronousRecorderError = string.Empty;
+            _randomStateFingerprint = CaptureRandomStateFingerprint();
+            _episodeStartPosition = _teleopMovement.transform.position;
+            _episodeStartYaw = _teleopMovement.transform.eulerAngles.y;
+            _episodeStartPitch = _teleopCameraRig.PitchDegrees;
+        }
+
+        private void RefreshCollectHoldoutIfResolved()
+        {
+            if (_taskType != TeleopTaskType.CollectAndReturnTray)
+            {
+                return;
+            }
+
+            string sourceSeat = _taskTracker.ResolvedTargetSeatId;
+            TeleopHoldoutKey key =
+                TeleopHoldoutKey.CreateCollectAndReturnTray(sourceSeat);
+            _holdoutAssignment = _config.CreateHoldoutPolicy().Resolve(key);
+            WarnIfUnassigned(_holdoutAssignment);
+        }
+
+        private void FillHint(TeleopStepRecord step)
+        {
+            Transform target = ResolveCurrentHintTarget();
+            if (target == null ||
+                !TryEvaluateVisibleDirection(target, out string hint))
+            {
+                step.hint = "not_visible";
+                step.targetVisible = false;
+                step.debugTargetDistance = target == null
+                    ? -1f
+                    : Vector3.Distance(_teleopCamera.transform.position, target.position);
+                return;
+            }
+
+            step.hint = hint;
+            step.targetVisible = true;
+            step.debugTargetDistance =
+                Vector3.Distance(_teleopCamera.transform.position, target.position);
+        }
+
+        private Transform ResolveCurrentHintTarget()
+        {
+            if (_taskType == TeleopTaskType.Serve)
+            {
+                if (_taskTracker.CurrentStage == "acquire_serving_tray")
+                {
+                    return _targetServingTray != null
+                        ? _targetServingTray.transform
+                        : _servingMat != null ? _servingMat.transform : null;
+                }
+
+                return _targetCustomer != null ? _targetCustomer.transform : null;
+            }
+
+            if (_taskTracker.TargetLocked &&
+                GetHeldServingTray() != null)
+            {
+                return _trayStation != null ? _trayStation.transform : null;
+            }
+
+            return _taskTracker.ResolvedTargetTray != null
+                ? _taskTracker.ResolvedTargetTray.transform
+                : null;
+        }
+
+        private bool TryEvaluateVisibleDirection(
+            Transform target,
+            out string direction)
+        {
+            Vector3 targetPosition = target.position;
+            Vector3 viewport = _teleopCamera.WorldToViewportPoint(targetPosition);
+            if (viewport.z <= 0f ||
+                viewport.x < 0f || viewport.x > 1f ||
+                viewport.y < 0f || viewport.y > 1f)
+            {
+                direction = "not_visible";
+                return false;
+            }
+
+            Vector3 origin = _teleopCamera.transform.position;
+            Vector3 ray = targetPosition - origin;
+            if (Physics.Raycast(
+                    origin,
+                    ray.normalized,
+                    out RaycastHit hit,
+                    ray.magnitude,
+                    ~0,
+                    QueryTriggerInteraction.Ignore) &&
+                hit.transform != target &&
+                !hit.transform.IsChildOf(target) &&
+                !target.IsChildOf(hit.transform))
+            {
+                direction = "not_visible";
+                return false;
+            }
+
+            direction = viewport.x < 0.4f
+                ? "left"
+                : viewport.x > 0.6f ? "right" : "center";
+            return true;
+        }
+
+        private void FillDebugState(TeleopStepRecord step)
+        {
+            Vector3 position = _teleopMovement.transform.position;
+            step.debugWorldPositionX = position.x;
+            step.debugWorldPositionY = position.y;
+            step.debugWorldPositionZ = position.z;
+            step.debugWorldYaw = _teleopMovement.transform.eulerAngles.y;
+            step.debugHeldItemType = _teleopActor.HeldItem != null
+                ? _teleopActor.HeldItem.name
+                : string.Empty;
+            step.debugTrayState = DescribeHeldTrayState();
+            step.captureQueueLength =
+                _rgbCapture.PendingCount + _writer.QueuedFrameCount;
+        }
+
+        private string DescribeHeldTrayState()
+        {
+            ServingTray tray = GetHeldServingTray();
+            if (tray == null)
+            {
+                return "not_holding_tray";
+            }
+
+            try
+            {
+                PickupableItem[] items =
+                    ServeModeReflection.GetField<PickupableItem[]>(tray, "_loadedItems");
+                for (int index = 0; index < items.Length; index++)
+                {
+                    if (items[index] != null)
+                    {
+                        return "loaded";
+                    }
+                }
+                return "empty";
+            }
+            catch (Exception)
+            {
+                return "unknown";
+            }
+        }
+
+        private ServingTray GetHeldServingTray()
+        {
+            PickupableItem heldItem = _teleopActor != null
+                ? _teleopActor.HeldItem
+                : null;
+            if (ReferenceEquals(heldItem, _cachedHeldItemForTray))
+            {
+                return _cachedHeldTray;
+            }
+
+            _cachedHeldItemForTray = heldItem;
+            _cachedHeldTray = heldItem != null
+                ? heldItem.GetComponent<ServingTray>()
+                : null;
+            return _cachedHeldTray;
+        }
+
+        private void EnqueueInteractionEvent(
+            TeleopInteractionResult interaction,
+            int frameIndex)
+        {
+            var eventRecord = new TeleopEventRecord
+            {
+                sessionId = _sessionId,
+                episodeId = _episodeId,
+                frameIndex = frameIndex,
+                monotonicTimestampSeconds = Time.realtimeSinceStartupAsDouble,
+                eventType = "interaction_" + ToWireInteractionKind(interaction.kind),
+                succeeded = interaction.success,
+                result = interaction.success
+                    ? "success"
+                    : interaction.failReason ?? string.Empty,
+                evidence =
+                    $"requested={interaction.requested}, fired={interaction.fired}, " +
+                    $"target_type={interaction.targetType}, target_id={interaction.targetId}",
+            };
+            EnqueueEvent(eventRecord);
+        }
+
+        private void EnqueueEvent(
+            string eventType,
+            bool succeeded,
+            string result,
+            string evidence)
+        {
+            EnqueueEvent(new TeleopEventRecord
+            {
+                sessionId = _sessionId,
+                episodeId = _episodeId,
+                frameIndex = Math.Max(-1, _nextFrameIndex - 1),
+                monotonicTimestampSeconds = Time.realtimeSinceStartupAsDouble,
+                eventType = eventType,
+                succeeded = succeeded,
+                result = result ?? string.Empty,
+                evidence = evidence ?? string.Empty,
+            });
+        }
+
+        private void EnqueueEvent(TeleopEventRecord eventRecord)
+        {
+            if (_writer == null || !_writer.IsWriting)
+            {
+                return;
+            }
+
+            if (!_writer.TryEnqueueEvent(
+                    JsonUtility.ToJson(eventRecord),
+                    out string error))
+            {
+                SetAsynchronousRecorderError("event 저장 큐 실패: " + error);
+            }
+        }
+
+        private static TeleopRawInputSample ConvertRawInput(
+            TeleopRawInputSnapshot raw,
+            TeleopAction appliedAction)
+        {
+            return new TeleopRawInputSample
+            {
+                wHeld = raw.wHeld,
+                aHeld = raw.aHeld,
+                sHeld = raw.sHeld,
+                dHeld = raw.dHeld,
+                interactPressed = raw.fPressed,
+                interactHeld = raw.fHeld,
+                interactReleased = raw.fReleased,
+                accumulatedMouseDeltaX = raw.mouseDeltaX,
+                accumulatedMouseDeltaY = raw.mouseDeltaY,
+                mouseSensitivity = raw.mouseSensitivity,
+                invertY = raw.invertY,
+                normalizedForward = appliedAction.forward,
+                normalizedStrafe = appliedAction.strafe,
+                normalizedYaw = appliedAction.yaw,
+                normalizedPitch = appliedAction.pitch,
+                movementWasClamped =
+                    (raw.wHeld || raw.sHeld) &&
+                    (raw.aHeld || raw.dHeld),
+                yawWasClamped = raw.yawClamped,
+                pitchWasClamped = raw.pitchClamped,
+                intervalStartedAtSeconds = raw.intervalStartedAt,
+                intervalEndedAtSeconds = raw.intervalEndedAt,
+                lastInputEventAtSeconds = raw.lastInputEventAt,
+                renderSampleCount = raw.renderSampleCount,
+                inputDevice = raw.inputDevice ?? string.Empty,
+                yawDegreesBeforeClamp = raw.yawDegreesBeforeClamp,
+                pitchDegreesBeforeClamp = raw.pitchDegreesBeforeClamp,
+                yawDegreesAfterClamp = raw.yawDegreesAfterClamp,
+                pitchDegreesAfterClamp = raw.pitchDegreesAfterClamp,
+            };
+        }
+
+        private static void ApplyNormalizedActionToRawInput(
+            TeleopRawInputSample rawInput,
+            TeleopAction appliedAction)
+        {
+            if (rawInput == null)
+            {
+                return;
+            }
+
+            rawInput.normalizedForward = appliedAction.forward;
+            rawInput.normalizedStrafe = appliedAction.strafe;
+            rawInput.normalizedYaw = appliedAction.yaw;
+            rawInput.normalizedPitch = appliedAction.pitch;
+        }
+
+        private static TeleopInteractionSample ConvertInteraction(
+            TeleopInteractionResult result)
+        {
+            return new TeleopInteractionSample
+            {
+                requested = result.requested,
+                fired = result.fired,
+                succeeded = result.success,
+                interactionType = ToWireInteractionKind(result.kind),
+                failureReason = result.failReason ?? string.Empty,
+                targetType = result.targetType ?? string.Empty,
+                targetId = result.targetId ?? string.Empty,
+                gameplayResult = result.success ? "success" : result.failReason ?? string.Empty,
+                serveResult = result.serveResult ?? string.Empty,
+                pickupResult = result.pickupResult ?? string.Empty,
+                returnResult = result.returnResult ?? string.Empty,
+                requestsTermination = result.requestsTermination,
+            };
+        }
+
+        private static string ToWireInteractionKind(TeleopInteractionKind kind)
+        {
+            switch (kind)
+            {
+                case TeleopInteractionKind.Pickup:
+                    return "pickup";
+                case TeleopInteractionKind.Serve:
+                    return "serve";
+                case TeleopInteractionKind.ReturnTray:
+                    return "return_tray";
+                case TeleopInteractionKind.Place:
+                    return "place";
+                default:
+                    return "none";
+            }
+        }
+
+        private static TeleopRawInputSnapshot CreateNonHumanRawSnapshot(double now)
+        {
+            return new TeleopRawInputSnapshot
+            {
+                intervalStartedAt = now,
+                intervalEndedAt = now,
+                inputDevice = "ai_or_replay",
+            };
+        }
+
+        private void RestoreRuntimeOwnership()
+        {
+            _bufferedActionSource?.End();
+            _actionApplier?.EndControl();
+            _cameraOwnership?.Restore();
+            _inputOwnership?.Restore();
+            // TrySetActionSource로 선택한 사람/AI 정책은 에피소드 사이에도 유지한다.
+            // 여기서는 런타임 소유권만 복원하고 입력원 구성은 변경하지 않는다.
+            _cachedHeldItemForTray = null;
+            _cachedHeldTray = null;
+        }
+
+        private void CacheLocalComponents()
+        {
+            _roleBindings = _roleBindings != null
+                ? _roleBindings
+                : GetComponent<ServeModeRoleBindings>();
+            _humanInputSource = _humanInputSource != null
+                ? _humanInputSource
+                : GetComponent<TeleopHumanInputSource>();
+            _bufferedActionSource = _bufferedActionSource != null
+                ? _bufferedActionSource
+                : GetComponent<TeleopBufferedActionSource>();
+            _actionApplier = _actionApplier != null
+                ? _actionApplier
+                : GetComponent<TeleopActionApplier>();
+            _interactionExecutor = _interactionExecutor != null
+                ? _interactionExecutor
+                : GetComponent<TeleopInteractionExecutor>();
+            _inputOwnership = _inputOwnership != null
+                ? _inputOwnership
+                : GetComponent<TeleopInputOwnership>();
+            _cameraOwnership = _cameraOwnership != null
+                ? _cameraOwnership
+                : GetComponent<TeleopCameraOwnership>();
+            _taskTracker = _taskTracker != null
+                ? _taskTracker
+                : GetComponent<TeleopTaskTracker>();
+            _rgbCapture = _rgbCapture != null
+                ? _rgbCapture
+                : GetComponent<TeleopRgbCapture>();
+            _writer = _writer != null
+                ? _writer
+                : GetComponent<TeleopEpisodeWriter>();
+        }
+
+        private void SubscribeTaskTracker()
+        {
+            if (_taskTracker == null)
+            {
+                CacheLocalComponents();
+            }
+
+            if (_taskTracker != null)
+            {
+                _taskTracker.TerminalRequested -= HandleTaskTerminalRequested;
+                _taskTracker.TerminalRequested += HandleTaskTerminalRequested;
+            }
+        }
+
+        private void UnsubscribeTaskTracker()
+        {
+            if (_taskTracker != null)
+            {
+                _taskTracker.TerminalRequested -= HandleTaskTerminalRequested;
+            }
+        }
+
+        private string ResolveDatasetRoot()
+        {
+            return string.IsNullOrWhiteSpace(_config.DatasetRootOverride)
+                ? System.IO.Path.Combine(
+                    Application.persistentDataPath,
+                    DATASET_DIRECTORY_NAME)
+                : _config.DatasetRootOverride;
+        }
+
+        private string BuildEpisodeId()
+        {
+            _episodeSequence++;
+            return "episode_" +
+                DateTime.UtcNow.ToString(
+                    "yyyyMMdd_HHmmss_fff",
+                    CultureInfo.InvariantCulture) +
+                "_" +
+                _episodeSequence.ToString("D3", CultureInfo.InvariantCulture);
+        }
+
+        private static bool HasCompetingController(AI_Movement movement)
+        {
+            if (movement == null)
+            {
+                return true;
+            }
+
+            AIExecutor executor = movement.GetComponent<AIExecutor>();
+            AIDebugCommand debugCommand = movement.GetComponent<AIDebugCommand>();
+            return (executor != null && executor.enabled) ||
+                   (debugCommand != null && debugCommand.enabled);
+        }
+
+        private static int CaptureRandomStateFingerprint()
+        {
+            string stateJson = JsonUtility.ToJson(UnityEngine.Random.state);
+            unchecked
+            {
+                uint hash = 2166136261u;
+                for (int index = 0; index < stateJson.Length; index++)
+                {
+                    hash ^= stateJson[index];
+                    hash *= 16777619u;
+                }
+                return (int)hash;
+            }
+        }
+
+        private static void WarnIfUnassigned(TeleopHoldoutAssignment assignment)
+        {
+            if (assignment != null &&
+                assignment.splitAssignment == TeleopSplitAssignment.Unassigned)
+            {
+                Debug.LogWarning(
+                    "[TeleopEpisodeRecorder] 현재 조합은 holdout 정책에 예약되지 않아 split=unassigned로 기록됩니다.");
+            }
+        }
+
+        private void AddPrivateKeyBindings<T>(T[] targets, string fieldName)
+            where T : MonoBehaviour
+        {
+            for (int index = 0; index < targets.Length; index++)
+            {
+                _privateKeyBindings.Add(new TeleopPrivateKeyBinding
+                {
+                    target = targets[index],
+                    fieldName = fieldName,
+                });
+            }
+        }
+
+        private static void AddAll<T>(
+            ICollection<MonoBehaviour> destination,
+            T[] sources)
+            where T : MonoBehaviour
+        {
+            for (int index = 0; index < sources.Length; index++)
+            {
+                destination.Add(sources[index]);
+            }
+        }
+
+        private void SetAsynchronousRecorderError(string error)
+        {
+            if (string.IsNullOrWhiteSpace(_asynchronousRecorderError))
+            {
+                _asynchronousRecorderError = error;
+            }
+        }
+
+        private static int SaturatingAdd(int left, int right)
+        {
+            long sum = (long)left + right;
+            return sum > int.MaxValue ? int.MaxValue : (int)sum;
+        }
+
+        private static string AppendError(string left, string right)
+        {
+            if (string.IsNullOrWhiteSpace(left))
+            {
+                return right ?? string.Empty;
+            }
+            return string.IsNullOrWhiteSpace(right) ? left : left + " | " + right;
+        }
+
+        private void OnDisable()
+        {
+            if (_isShuttingDown)
+            {
+                return;
+            }
+
+            _isShuttingDown = true;
+            try
+            {
+                if ((_isRecording || _isFinalizing) && _writer != null && _writer.IsWriting)
+                {
+                    if (_isRecording)
+                    {
+                        SnapshotEpisodeEndTime();
+                        _finalTerminationReason =
+                            TeleopTerminationReason.UnexpectedGameplayFailure;
+                        _finalTerminationDetail =
+                            "Recorder가 비활성화되어 긴급 종료했습니다.";
+                        _isRecording = false;
+                        _isFinalizing = true;
+                        _bufferedActionSource?.End();
+                        _actionApplier?.EndControl();
+                        _taskTracker?.End();
+                        EnqueueEvent(
+                            "episode_termination",
+                            false,
+                            TeleopDatasetSchema.ToWireValue(_finalTerminationReason),
+                            _finalTerminationDetail);
+                        QueueTerminalObservation();
+                        _rgbCapture?.StopAccepting();
+                    }
+
+                    _rgbCapture?.WaitForAllRequestsInEmergency();
+                    CompleteWriterAndRestore();
+                }
+                else if (_externalControlOwner == null)
+                {
+                    RestoreRuntimeOwnership();
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogError(
+                    "[TeleopEpisodeRecorder] OnDisable 긴급 복원 실패: " + exception,
+                    this);
+                if (_externalControlOwner == null)
+                {
+                    RestoreRuntimeOwnership();
+                }
+            }
+            finally
+            {
+                UnsubscribeTaskTracker();
+                _isShuttingDown = false;
+            }
+        }
+    }
+}

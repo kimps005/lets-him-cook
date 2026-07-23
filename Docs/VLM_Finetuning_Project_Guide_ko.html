@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>LET'S HIM COOK! — 게임 AI 직원용 VLM 파인튜닝 실행 가이드</title>
+<style>
+@page { size: A4; margin: 17mm 16mm 18mm; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Noto Sans KR", "Malgun Gothic", sans-serif; color: #17202a; font-size: 10.1pt; line-height: 1.64; word-break: keep-all; }
+h1,h2,h3,h4 { color: #102a43; page-break-after: avoid; line-height: 1.28; }
+h1 { font-size: 25pt; margin: 0 0 10mm; }
+h2 { font-size: 17pt; margin: 10mm 0 4mm; padding-bottom: 2mm; border-bottom: 2px solid #2f80ed; }
+h3 { font-size: 13pt; margin: 7mm 0 2mm; }
+h4 { font-size: 10.8pt; margin: 5mm 0 1.5mm; }
+p { margin: 0 0 3mm; }
+ul,ol { margin: 2mm 0 4mm 6mm; padding-left: 5mm; }
+li { margin: 1mm 0; }
+table { width: 100%; border-collapse: collapse; margin: 3mm 0 5mm; font-size: 9pt; page-break-inside: avoid; }
+th,td { border: 1px solid #cbd5e1; padding: 2.2mm; vertical-align: top; }
+th { background: #eaf2fb; color: #102a43; text-align: left; }
+pre { margin: 3mm 0 5mm; padding: 3mm; border: 1px solid #cbd5e1; border-radius: 4px; background: #f6f8fa; white-space: pre-wrap; word-break: break-all; font: 7.65pt/1.46 Consolas, "D2Coding", monospace; page-break-inside: auto; }
+code { font-family: Consolas, "D2Coding", monospace; color: #7b1e57; }
+a { color: #1769aa; text-decoration: none; }
+.cover { height: 257mm; display: flex; flex-direction: column; justify-content: center; page-break-after: always; }
+.cover .eyebrow { color: #2f80ed; font-size: 11pt; font-weight: 700; letter-spacing: .08em; margin-bottom: 5mm; }
+.cover .subtitle { font-size: 15pt; color: #486581; line-height: 1.55; margin-bottom: 18mm; }
+.cover .meta { border-left: 4px solid #2f80ed; padding-left: 5mm; color: #486581; }
+.callout { padding: 4mm 5mm; margin: 4mm 0 5mm; background: #edf6ff; border-left: 4px solid #2f80ed; page-break-inside: avoid; }
+.warning { background: #fff5e6; border-left-color: #f2994a; }
+.danger { background: #fff0f0; border-left-color: #d64545; }
+.success { background: #edf9f1; border-left-color: #27ae60; }
+.small { font-size: 8.5pt; color: #627d98; }
+.tag { display: inline-block; padding: .4mm 2mm; margin-right: 1mm; border-radius: 9px; color: white; background: #2f80ed; font-size: 8pt; }
+.page-break { page-break-before: always; }
+.toc a { color: #243b53; }
+.check li { list-style: "□  "; }
+.footer-note { margin-top: 8mm; padding-top: 3mm; border-top: 1px solid #cbd5e1; color: #627d98; font-size: 8pt; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="eyebrow">FINAL TEAM PROJECT · TECHNICAL EXECUTION GUIDE</div>
+  <h1>LET'S HIM COOK!</h1>
+  <div class="subtitle">게임 AI 직원용 VLM 파인튜닝 프로젝트<br>데이터 수집 · 학습 · RunPod 배포 · Unity 적용 전 과정</div>
+  <div class="meta">
+    <p><strong>대상</strong> Unity PC/Steam 음성 명령 기반 AI 협동 조리 시뮬레이션</p>
+    <p><strong>팀 조건</strong> 4인 학생 팀 · 제한 예산 · RunPod 단일 GPU</p>
+    <p><strong>분석 기준</strong> 현재 저장소 코드 및 2026-07-20 공식 문서</p>
+    <p><strong>문서 버전</strong> 1.0 · 2026-07-20 KST</p>
+  </div>
+</section>
+
+<h2>목차</h2>
+<ol class="toc">
+  <li><a href="#verdict">최종 결론과 핵심 권고</a></li>
+  <li><a href="#current">현재 프로젝트 코드 분석</a></li>
+  <li><a href="#architecture">권장 AI 아키텍처와 출력 계약</a></li>
+  <li><a href="#data">A. 데이터셋 수집·구축</a></li>
+  <li><a href="#train">B. 파인튜닝·평가</a></li>
+  <li><a href="#deploy">C. 배포·Unity 연동</a></li>
+  <li><a href="#roadmap">실행 로드맵과 완료 기준</a></li>
+  <li><a href="#sources">공식 출처</a></li>
+</ol>
+
+<h2 id="verdict">1. 최종 결론과 핵심 권고</h2>
+
+<div class="callout success">
+  <strong>한 문장 결론:</strong> 구조 A처럼 VLM은 화면을 보고 고수준 작업과 대상만 선택하고, 이동·집기·서빙·반납은 Unity의 결정론적 게임 로직이 실행하게 하는 방향이 맞다. 다만 학습보다 먼저 번호 지정 서빙, 테이블 ID, NavMesh 이동, 데이터 캡처 계약을 완성해야 한다.
+</div>
+
+<table>
+  <thead><tr><th>잠정 결정</th><th>판정</th><th>권고</th></tr></thead>
+  <tbody>
+    <tr><td>Gemma 4 12B 즉시 확정</td><td>보류</td><td>게임 스크린샷 200장으로 Qwen3.5-9B와 zero-shot A/B 평가 후 결정</td></tr>
+    <tr><td>Unsloth QLoRA</td><td>합리적</td><td>vision frozen, r=16부터 시작. 8개 샘플 2-step smoke test 후 환경 lock</td></tr>
+    <tr><td>RunPod + vLLM</td><td>합리적</td><td>실시간 게임은 전용 Pod 우선. Serverless scale-to-zero는 cold start 때문에 부적합</td></tr>
+    <tr><td>모델이 action+target 출력</td><td>강력 권장</td><td>고수준 매크로 작업만 출력. observation/reason은 런타임 출력에서 제거</td></tr>
+    <tr><td>8fps behavior cloning</td><td>주 경로로 비권장</td><td>결정 이벤트에서 스크린샷 직접 저장. 영상은 검수·복구용</td></tr>
+    <tr><td>2,000~3,000 pair</td><td>출발점으로 적정</td><td>연속 프레임 수가 아니라 독립 장면 수로 계산. hard negative와 reject를 충분히 포함</td></tr>
+    <tr><td>영업일 단위 split</td><td>필수이나 불충분</td><td>영업일+레이아웃+랜덤 seed+화자 단위 group split</td></tr>
+    <tr><td>temperature 0.7</td><td>재고</td><td>게임 액션은 temperature 0, max_tokens 32~48, JSON Schema constrained decoding</td></tr>
+    <tr><td>DPO 추가</td><td>불필요</td><td>현재는 닫힌 단일 정답 행동 분류이므로 SFT로 충분</td></tr>
+  </tbody>
+</table>
+
+<h3>모델 선택 권고</h3>
+<p>Gemma 4 12B Unified는 2026년 6월 3일 출시됐으며 이미지·오디오·비디오 입력을 지원한다. 공식 추정 BF16 추론 메모리는 약 26.7GB이므로 L40S 48GB에서 서빙 가능한 범위다. 그러나 신규 Unified 아키텍처이므로 Unsloth 학습 경로와 export 호환성은 실제 smoke test가 필요하다. vLLM에는 <code>Gemma4UnifiedForConditionalGeneration</code> 지원이 명시돼 있다.</p>
+<p>Qwen3.5-9B는 공식 모델 카드에서 OCR·카운팅·시각 공간 이해 지표가 강하고 vLLM 사용 절차가 더 명확하다. 이 프로젝트의 핵심은 일반 지식이 아니라 작은 숫자 OCR과 한정된 대상 선택이므로, 모델 크기나 출시일보다 실제 게임 화면 정확도가 선택 기준이어야 한다.</p>
+
+<h2 id="current">2. 현재 프로젝트 코드 분석</h2>
+
+<p>저장소에는 AI 직원 실행 계층이 이미 존재하지만 VLM/STT/HTTP/학습 데이터 로거는 아직 없다. 현재 Unity는 <code>6000.3.19f1</code>이며 <code>UnityWebRequest</code> 모듈이 포함돼 있으므로 HTTP 연동 기반은 있다.</p>
+
+<table>
+  <thead><tr><th>현재 구성</th><th>확인 결과</th><th>필요 변경</th></tr></thead>
+  <tbody>
+    <tr><td>AIExecutor</td><td><code>Do(action, objectId)</code>가 InteractionSystem에 전달</td><td>고수준 <code>serve_order</code>, <code>clear_table</code> 매크로 진입점 추가</td></tr>
+    <tr><td>서빙</td><td>번호를 받지 않고 반경 내 주문 일치 손님 중 최근접 대상 자동 선택</td><td><code>TryServeFrom(actor, explicitCustomer)</code> 오버로드 추가</td></tr>
+    <tr><td>트레이</td><td>식사 후 음식만 제거되고 트레이는 회수 가능 상태로 테이블에 남음</td><td>트레이가 놓인 테이블을 stable ID와 연결</td></tr>
+    <tr><td>이동</td><td>CharacterController 기반 직선 이동, 막히면 중단</td><td>홀 업무는 NavMeshAgent 기반 목적지 이동 권장</td></tr>
+    <tr><td>대상 ID</td><td>설비용 InteractableId는 있으나 고객 주문번호·테이블 ID 계약 없음</td><td><code>customer:7</code>, <code>table:T03</code> registry 추가</td></tr>
+    <tr><td>AI 카메라</td><td>AICameraRig 존재</td><td>학습·추론 모두 동일 카메라/FOV/crop 사용</td></tr>
+  </tbody>
+</table>
+
+<div class="callout warning">
+  <strong>선행 차단 문제:</strong> 현재 <code>AIExecutor.Do("serve", null)</code>는 7번 손님을 지정할 수 없다. 모델이 정답 JSON을 출력해도 게임이 그 대상을 실행하지 못하므로, 데이터 수집 전에 명시적 대상 실행 API를 먼저 구현해야 한다.
+</div>
+
+<h2 id="architecture">3. 권장 AI 아키텍처와 출력 계약</h2>
+
+<pre>음성 입력
+  → STT 최종 transcript
+  → 같은 시점 AI 홀 카메라 캡처
+  → VLM 1회 호출
+  → JSON Schema 검증
+  → 게임 상태 검증(대상이 실제 존재/행동 가능?)
+  → Unity 매크로 FSM
+      서빙: 트레이 확인 → 대상까지 NavMesh 이동 → 명시적 대상 서빙
+      정리: 테이블 이동 → 트레이 집기 → 퇴식구 이동 → 반납
+  → ActionResult/latency/스크린샷 실패 로그</pre>
+
+<h3>런타임 출력 스키마</h3>
+<pre>{"action":"serve_order","target_id":"customer:7"}
+{"action":"clear_table","target_id":"table:T03"}
+{"action":"reject","target_id":null}
+{"action":"idle","target_id":null}</pre>
+
+<p><code>observation</code>과 <code>reason</code>은 모델 출력에서 제거한다. 이 필드들은 행동 정답에 기여하지 않으면서 라벨 비용, 출력 토큰, 문장 다양성, 환각 가능성을 늘린다. 디버깅에 필요하면 게임의 정답 상태에서 템플릿으로 만들어 데이터 <code>metadata</code>에만 보관한다.</p>
+
+<h3>게임 쪽 필수 API</h3>
+<pre>ActionResult ServeOrder(int orderNumber, Actor actor);
+ActionResult ClearTable(string tableId, Actor actor);
+bool TryResolveCustomerByOrderNumber(int number, out Customer customer);
+bool TryResolveDirtyTable(string tableId, out Transform table);
+
+// ServingTray의 기존 최근접 자동 선택 대신 명시적 대상만 허용
+ActionResult TryServeFrom(Actor actor, Customer explicitTarget);</pre>
+
+<p>정리 명령에서 더러운 테이블이 여러 개라면 우선순위를 게임 규칙으로 고정해야 한다. 예: 가장 오래 방치된 테이블 → AI에서 가장 가까운 테이블 → ID 사전순. 그렇지 않으면 한 장면에 복수 정답이 생겨 학습과 평가가 불안정해진다.</p>
+
+<div class="page-break"></div>
+<h2 id="data">4. A. 데이터셋 수집·구축</h2>
+
+<h3>A-1. 수집 원칙</h3>
+<p>8fps 영상은 감사(audit) 원본으로 유지하되, 학습 샘플은 결정 이벤트에서 직접 캡처한다. 30분을 8fps로 저장하면 14,400프레임이 생기며 대부분은 거의 같은 화면이다. 이를 학습하면 장면 다양성이 아니라 중복 가중치만 증가한다.</p>
+
+<p>권장 캡처 시점:</p>
+<ul>
+  <li>STT 최종 문장이 확정된 직후, 행동 실행 전</li>
+  <li>AI 카메라가 홀 판단 시점 방향으로 정착한 프레임</li>
+  <li>명령 거절, 행동 실패, 재시도 직전</li>
+  <li>사용자가 잘못된 행동을 취소하거나 교정한 순간</li>
+</ul>
+
+<h3>A-2. 이벤트 JSONL 계약</h3>
+<pre>{
+  "schemaVersion": 1,
+  "sessionId": "20260720_day03_seed104",
+  "eventId": "20260720T143211421_32a9d0f1",
+  "kind": "decision",
+  "utc": "2026-07-20T14:32:11.421Z",
+  "monotonicMs": 184233.51,
+  "unityFrame": 135204,
+  "commandRaw": "칠 번 손님 거야 서빙해",
+  "commandNormalized": "7번 손님에게 서빙",
+  "action": "serve_order",
+  "targetId": "customer:7",
+  "image": "images/20260720T143211421_32a9d0f1.jpg",
+  "scenarioId": "layout_a_seed104",
+  "speakerId": "spk02",
+  "state": {
+    "visibleCustomers": ["customer:2", "customer:7", "customer:17"],
+    "dirtyTables": ["table:T03"],
+    "heldItem": "serving_tray",
+    "validTargets": ["customer:7"]
+  }
+}</pre>
+
+<h3>A-3. Unity 이벤트 로거</h3>
+<pre>using System;
+using System.Collections;
+using System.Diagnostics;
+using System.IO;
+using UnityEngine;
+
+namespace Gameplay.AI
+{
+    [Serializable]
+    public sealed class DecisionState
+    {
+        public string[] visibleCustomers;
+        public string[] dirtyTables;
+        public string heldItem;
+        public string[] validTargets;
+    }
+
+    [Serializable]
+    public sealed class DecisionEvent
+    {
+        public int schemaVersion = 1;
+        public string sessionId;
+        public string eventId;
+        public string kind = "decision";
+        public string utc;
+        public double monotonicMs;
+        public int unityFrame;
+        public string commandRaw;
+        public string commandNormalized;
+        public string action;
+        public string targetId;
+        public string image;
+        public string scenarioId;
+        public string speakerId;
+        public DecisionState state;
+    }
+
+    public sealed class VlmDatasetRecorder : MonoBehaviour
+    {
+        [SerializeField] private Camera _aiCamera;
+        [SerializeField] private int _width = 1280;
+        [SerializeField] private int _height = 720;
+        [SerializeField, Range(1, 100)] private int _jpegQuality = 85;
+
+        private Stopwatch _clock;
+        private string _sessionId;
+        private string _sessionDirectory;
+        private string _imageDirectory;
+        private string _jsonlPath;
+
+        private void Awake()
+        {
+            _sessionId = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss")
+                + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            _sessionDirectory = Path.Combine(
+                Application.persistentDataPath, "VlmDataset", _sessionId);
+            _imageDirectory = Path.Combine(_sessionDirectory, "images");
+            _jsonlPath = Path.Combine(_sessionDirectory, "events.jsonl");
+            Directory.CreateDirectory(_imageDirectory);
+            _clock = Stopwatch.StartNew();
+        }
+
+        public void RecordDecision(
+            string commandRaw, string commandNormalized,
+            string action, string targetId,
+            string scenarioId, string speakerId, DecisionState state)
+        {
+            StartCoroutine(CaptureAtEndOfFrame(
+                commandRaw, commandNormalized, action, targetId,
+                scenarioId, speakerId, state));
+        }
+
+        private IEnumerator CaptureAtEndOfFrame(
+            string raw, string normalized, string action, string target,
+            string scenario, string speaker, DecisionState state)
+        {
+            yield return new WaitForEndOfFrame();
+
+            string eventId = DateTime.UtcNow.ToString("yyyyMMddTHHmmssfff")
+                + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            string relativeImage = "images/" + eventId + ".jpg";
+            string absoluteImage = Path.Combine(_imageDirectory, eventId + ".jpg");
+
+            RenderTexture oldTarget = _aiCamera.targetTexture;
+            RenderTexture rt = RenderTexture.GetTemporary(
+                _width, _height, 24, RenderTextureFormat.ARGB32);
+            Texture2D image = new Texture2D(
+                _width, _height, TextureFormat.RGB24, false);
+
+            try
+            {
+                _aiCamera.targetTexture = rt;
+                _aiCamera.Render();
+                RenderTexture oldActive = RenderTexture.active;
+                RenderTexture.active = rt;
+                image.ReadPixels(new Rect(0, 0, _width, _height), 0, 0);
+                image.Apply(false);
+                RenderTexture.active = oldActive;
+                File.WriteAllBytes(absoluteImage,
+                    ImageConversion.EncodeToJPG(image, _jpegQuality));
+            }
+            finally
+            {
+                _aiCamera.targetTexture = oldTarget;
+                Destroy(image);
+                RenderTexture.ReleaseTemporary(rt);
+            }
+
+            var record = new DecisionEvent
+            {
+                sessionId = _sessionId,
+                eventId = eventId,
+                utc = DateTime.UtcNow.ToString("O"),
+                monotonicMs = _clock.Elapsed.TotalMilliseconds,
+                unityFrame = Time.frameCount,
+                commandRaw = raw,
+                commandNormalized = normalized,
+                action = action,
+                targetId = target,
+                image = relativeImage,
+                scenarioId = scenario,
+                speakerId = speaker,
+                state = state
+            };
+            File.AppendAllText(_jsonlPath,
+                JsonUtility.ToJson(record) + Environment.NewLine);
+        }
+    }
+}</pre>
+
+<div class="callout warning"><strong>Unity 주의:</strong> <code>JsonUtility</code>는 Dictionary와 익명 타입을 제대로 직렬화하지 않는다. 모든 로그 구조는 <code>[Serializable]</code> DTO와 배열로 정의한다. JPG 인코딩은 결정 이벤트에서만 수행하며, 매 프레임 수행하지 않는다.</div>
+
+<h3>A-4. 외부 녹화 영상과 동기화</h3>
+<p>UTC만 맞추면 녹화 시작 지연과 영상 PTS 때문에 오차가 생긴다. 세션 시작과 끝에서 동기화 키를 눌러 3프레임짜리 자홍색 전체 화면 펄스를 띄우고 동시에 <code>kind=sync</code> 로그를 남긴다. 영상에서 두 펄스의 PTS를 검출해 다음 선형식을 구한다.</p>
+<pre>video_time_sec = slope * (unity_monotonic_ms / 1000) + offset_sec</pre>
+
+<p>영상 전체 감사용 프레임 추출:</p>
+<pre>ffmpeg -i session.mp4 \
+  -vf "fps=8,scale=1280:720:flags=lanczos" \
+  -q:v 2 frames/%08d.jpg</pre>
+
+<p>이벤트별 가장 가까운 프레임 추출:</p>
+<pre># tools/extract_event_frames.py
+import argparse, json, subprocess
+from pathlib import Path
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--video", required=True)
+ap.add_argument("--events", required=True)
+ap.add_argument("--out", required=True)
+ap.add_argument("--slope", type=float, default=1.0)
+ap.add_argument("--offset-sec", type=float, required=True)
+args = ap.parse_args()
+
+out = Path(args.out)
+out.mkdir(parents=True, exist_ok=True)
+
+with open(args.events, encoding="utf-8") as f:
+    for line in f:
+        e = json.loads(line)
+        if e.get("kind") != "decision":
+            continue
+        sec = args.slope * e["monotonicMs"] / 1000 + args.offset_sec
+        target = out / f'{e["eventId"]}.jpg'
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{sec:.6f}", "-i", args.video,
+            "-frames:v", "1", "-q:v", "2", "-y", str(target)
+        ], check=True)</pre>
+
+<h3>A-5. Gemma/Qwen 공용 chat JSONL 변환</h3>
+<pre># tools/build_chat_dataset.py
+import argparse, json
+from pathlib import Path
+
+SYSTEM = """You control one AI hall employee in LET'S HIM COOK.
+Inspect the hall image and the Korean voice command.
+Choose exactly one action: serve_order, clear_table, reject, idle.
+Return only JSON with action and target_id.
+Never invent an invisible customer or table."""
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--events", required=True)
+ap.add_argument("--session-dir", required=True)
+ap.add_argument("--out", required=True)
+args = ap.parse_args()
+root = Path(args.session_dir)
+
+with open(args.events, encoding="utf-8") as src, \
+     open(args.out, "w", encoding="utf-8") as dst:
+    for line in src:
+        e = json.loads(line)
+        if e.get("kind") != "decision":
+            continue
+        answer = {"action": e["action"], "target_id": e.get("targetId")}
+        row = {
+            "id": e["eventId"],
+            "split_group": e["scenarioId"],
+            "messages": [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": [
+                    {"type": "image", "image": str((root/e["image"]).resolve())},
+                    {"type": "text", "text": "음성 명령: " + e["commandRaw"]}
+                ]},
+                {"role": "assistant", "content": [{
+                    "type": "text",
+                    "text": json.dumps(answer, ensure_ascii=False,
+                                       separators=(",", ":"))
+                }]}
+            ],
+            "metadata": {
+                "session_id": e["sessionId"],
+                "speaker_id": e["speakerId"],
+                "scenario_id": e["scenarioId"]
+            }
+        }
+        dst.write(json.dumps(row, ensure_ascii=False) + "\n")</pre>
+
+<p>Gemma 4 멀티모달 프롬프트는 이미지가 텍스트보다 먼저 와야 한다. 학습과 추론에서 같은 chat template, system prompt, modality 순서를 사용한다.</p>
+
+<h3>A-6. 권장 데이터 분포</h3>
+<table>
+  <thead><tr><th>클래스</th><th>1차 목표</th><th>필수 사례</th></tr></thead>
+  <tbody>
+    <tr><td>serve_order</td><td>800</td><td>1/2자리 번호, 7↔17·1↔7·3↔8, 부분 가림, 여러 손님</td></tr>
+    <tr><td>clear_table</td><td>600</td><td>트레이 1/다수, 빈 테이블 hard negative, 조명·거리 변화</td></tr>
+    <tr><td>reject</td><td>500</td><td>번호 없음, 번호 모호, 트레이 없음, 화면 밖 대상</td></tr>
+    <tr><td>idle</td><td>200</td><td>주방 지시, 잡담, 불완전 STT, 무관 명령</td></tr>
+    <tr><th>합계</th><th>2,100</th><th>연속 프레임이 아닌 독립 장면 기준</th></tr>
+  </tbody>
+</table>
+
+<p>분할은 단순 영업일보다 강하게 묶는다.</p>
+<pre>split_group = layout + random_seed + session/day + speaker
+train 70% / validation 15% / test 15%</pre>
+
+<h3>A-7. 품질 검증 체크리스트</h3>
+<ul class="check">
+  <li>모든 이미지 파일이 존재하고 디코딩 가능한가</li>
+  <li>action enum과 target prefix가 일치하는가</li>
+  <li>정답 target이 캡처 당시 실제 화면에 보였는가</li>
+  <li>reject/idle의 target이 null인가</li>
+  <li>perceptual hash로 train/val/test 근접 중복을 제거했는가</li>
+  <li>번호·액션·레이아웃·화자별 분포가 편향되지 않았는가</li>
+  <li>reject 25%, 숫자 혼동 hard case 100%를 사람이 검수했는가</li>
+  <li>두 검수자 불일치율이 5% 이하인가</li>
+</ul>
+
+<div class="callout danger"><strong>A 영역 함정:</strong> 보이지 않는 대상을 게임 state만 보고 정답으로 만들지 말 것. 테이블에는 화면에서 식별 가능한 ID 또는 화면 좌표→Raycast 계약이 필요하다. observation/reason은 자유 문장 LLM 생성으로 채우지 말고 필요할 때만 상태 기반 템플릿을 metadata로 저장한다.</div>
+
+<div class="page-break"></div>
+<h2 id="train">5. B. 파인튜닝·평가</h2>
+
+<h3>B-1. 학습 전 baseline</h3>
+<p>먼저 같은 200장 고정 평가 세트에서 다음을 비교한다.</p>
+<ol>
+  <li>간단 OCR+규칙 또는 게임 state 기반 상한선</li>
+  <li>Qwen3.5-9B zero-shot + JSON Schema</li>
+  <li>Gemma 4 12B zero-shot + JSON Schema</li>
+</ol>
+<p>평가 지표는 번호 OCR, action, action+target exact match, reject recall, 유효 JSON, L40S p50/p95 latency다. zero-shot exact match가 이미 95% 이상이면 UI 개선과 prompting만으로 충분할 수 있으며, SFT는 프로젝트 리스크를 늘릴 수 있다.</p>
+
+<h3>B-2. RunPod 구성</h3>
+<table>
+  <thead><tr><th>항목</th><th>권장</th><th>비고</th></tr></thead>
+  <tbody>
+    <tr><td>1차 GPU</td><td>L40S 48GB</td><td>9B/12B QLoRA와 BF16 12B 서빙에 합리적</td></tr>
+    <tr><td>대안</td><td>A100 80GB</td><td>vision layer 학습, OOM, 더 큰 batch 시</td></tr>
+    <tr><td>Network Volume</td><td>150~250GB</td><td>Pod 생성 시 연결, <code>/workspace</code>에 마운트</td></tr>
+    <tr><td>컨테이너 디스크</td><td>30~50GB</td><td>임시 환경만 저장</td></tr>
+    <tr><td>정밀도</td><td>bf16</td><td>L40S/A100에서 지원 여부 확인</td></tr>
+  </tbody>
+</table>
+
+<pre>/workspace/letshimcook/
+  data/raw/
+  data/processed/
+  splits/
+  runs/
+  models/
+  scripts/</pre>
+
+<pre>python -m venv /workspace/letshimcook/.venv
+source /workspace/letshimcook/.venv/bin/activate
+python -m pip install -U pip uv
+uv pip install --upgrade --force-reinstall --no-cache-dir unsloth unsloth_zoo
+uv pip install datasets trl peft accelerate bitsandbytes pillow \
+  jsonschema scikit-learn pandas matplotlib seaborn huggingface_hub</pre>
+
+<pre>nvidia-smi
+python - &lt;&lt;'PY'
+import torch, transformers, trl, peft, unsloth
+print("torch", torch.__version__)
+print("cuda", torch.version.cuda)
+print("gpu", torch.cuda.get_device_name())
+print("bf16", torch.cuda.is_bf16_supported())
+print("transformers", transformers.__version__)
+print("trl", trl.__version__)
+print("peft", peft.__version__)
+print("unsloth", getattr(unsloth, "__version__", "unknown"))
+PY
+pip freeze &gt; /workspace/letshimcook/runs/environment-lock.txt</pre>
+
+<div class="callout warning"><strong>호환성 고정:</strong> 최신 버전을 무조건 사용하는 것이 아니라, 이미지 1장 forward → 8개 샘플 2 step 학습 → adapter 저장 → 새 프로세스 reload → 동일 출력까지 성공한 조합을 lock한다.</div>
+
+<h3>B-3. 초기 하이퍼파라미터</h3>
+<table>
+  <thead><tr><th>항목</th><th>초기값</th><th>조정 기준</th></tr></thead>
+  <tbody>
+    <tr><td>LoRA r / alpha</td><td>16 / 16</td><td>닫힌 짧은 출력에 충분. underfit일 때 r=32 비교</td></tr>
+    <tr><td>dropout</td><td>0</td><td>Unsloth 최적 경로. 과적합은 epoch/LR/데이터로 먼저 대응</td></tr>
+    <tr><td>LR</td><td>1e-4</td><td>느리면 2e-4, 과적합·기능 퇴화면 5e-5</td></tr>
+    <tr><td>micro batch / grad accumulation</td><td>1 / 8</td><td>effective batch 8</td></tr>
+    <tr><td>epoch</td><td>최대 3</td><td>validation exact match early stopping</td></tr>
+    <tr><td>max sequence</td><td>1024</td><td>이미지 토큰 포함 실제 길이 확인</td></tr>
+    <tr><td>vision layers</td><td>freeze</td><td>베이스도 숫자를 못 읽을 때만 별도 실험에서 unfreeze</td></tr>
+  </tbody>
+</table>
+
+<h3>B-4. Unsloth 멀티모달 QLoRA 스크립트</h3>
+<pre># train_vlm.py
+import os, torch
+from datasets import load_dataset
+from trl import SFTTrainer, SFTConfig
+from unsloth import FastVisionModel
+from unsloth.trainer import UnslothVisionDataCollator
+
+MODEL_ID = os.getenv("MODEL_ID", "google/gemma-4-12B-it")
+RUN_DIR = os.getenv("RUN_DIR", "/workspace/letshimcook/runs/run-r16")
+
+model, processor = FastVisionModel.from_pretrained(
+    model_name=MODEL_ID,
+    max_seq_length=1024,
+    load_in_4bit=True,
+    use_gradient_checkpointing="unsloth",
+)
+model = FastVisionModel.get_peft_model(
+    model,
+    finetune_vision_layers=False,
+    finetune_language_layers=True,
+    finetune_attention_modules=True,
+    finetune_mlp_modules=True,
+    r=16, lora_alpha=16, lora_dropout=0,
+    bias="none", target_modules="all-linear",
+    random_state=3407,
+)
+dataset = load_dataset("json", data_files={
+    "train": "/workspace/letshimcook/splits/train.jsonl",
+    "validation": "/workspace/letshimcook/splits/val.jsonl",
+})
+collator = UnslothVisionDataCollator(
+    model, processor,
+    max_seq_length=1024,
+    resize="min",
+    train_on_responses_only=True,
+)
+args = SFTConfig(
+    output_dir=RUN_DIR,
+    max_seq_length=1024,
+    per_device_train_batch_size=1,
+    per_device_eval_batch_size=1,
+    gradient_accumulation_steps=8,
+    learning_rate=1e-4,
+    num_train_epochs=3,
+    warmup_ratio=0.05,
+    weight_decay=0.01,
+    optim="adamw_8bit",
+    lr_scheduler_type="cosine",
+    bf16=torch.cuda.is_bf16_supported(),
+    fp16=not torch.cuda.is_bf16_supported(),
+    logging_steps=5,
+    eval_strategy="steps", eval_steps=50,
+    save_strategy="steps", save_steps=50,
+    save_total_limit=3,
+    load_best_model_at_end=True,
+    metric_for_best_model="eval_loss",
+    greater_is_better=False,
+    remove_unused_columns=False,
+    dataset_num_proc=1,
+    report_to="tensorboard",
+    seed=3407,
+)
+trainer = SFTTrainer(
+    model=model,
+    tokenizer=processor,
+    train_dataset=dataset["train"],
+    eval_dataset=dataset["validation"],
+    data_collator=collator,
+    args=args,
+)
+trainer.train()
+trainer.save_model(RUN_DIR + "/best_adapter")
+processor.save_pretrained(RUN_DIR + "/best_adapter")</pre>
+
+<pre>MODEL_ID=google/gemma-4-12B-it \
+RUN_DIR=/workspace/letshimcook/runs/gemma4-r16 \
+python train_vlm.py
+
+# Qwen A/B 실험 시 같은 데이터와 설정 유지
+MODEL_ID=Qwen/Qwen3.5-9B \
+RUN_DIR=/workspace/letshimcook/runs/qwen35-r16 \
+python train_vlm.py</pre>
+
+<p>12B Unified가 해당 Unsloth 릴리스에서 <code>FastVisionModel</code>로 로드되지 않으면 임의 패치를 누적하지 않는다. 공식 지원 릴리스 확인 → Qwen3.5 동일 실험 → 필요 시 Transformers+PEFT+TRL 표준 경로 순서로 전환한다.</p>
+
+<h3>B-5. 모니터링과 중단</h3>
+<pre>tensorboard --logdir /workspace/letshimcook/runs --bind_all --port 6006</pre>
+
+<p>중요도는 validation action+target exact match → reject recall → 유효 JSON → 클래스별 정확도 → validation loss → train loss 순이다. validation exact match가 두 평가 연속 개선되지 않거나 train loss만 하락하며 validation이 나빠지면 중단한다. 짧은 JSON에서는 loss가 실제 게임 성공률과 다르게 움직일 수 있으므로 loss만으로 체크포인트를 고르지 않는다.</p>
+
+<h3>B-6. 평가 함수</h3>
+<pre>import json
+from collections import Counter
+
+VALID_ACTIONS = {"serve_order", "clear_table", "reject", "idle"}
+
+def parse_prediction(text):
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if set(obj) != {"action", "target_id"}:
+        return None
+    if obj["action"] not in VALID_ACTIONS:
+        return None
+    if obj["action"] in {"reject", "idle"} and obj["target_id"] is not None:
+        return None
+    return obj
+
+def score(rows):
+    c, by_action = Counter(), Counter()
+    for row in rows:
+        gold, pred = row["gold"], parse_prediction(row["prediction"])
+        c["total"] += 1
+        by_action[(gold["action"], "total")] += 1
+        if pred is None:
+            continue
+        c["valid_json"] += 1
+        if pred["action"] == gold["action"]:
+            c["action_correct"] += 1
+        if pred == gold:
+            c["exact_correct"] += 1
+            by_action[(gold["action"], "correct")] += 1
+    n = c["total"]
+    print("valid_json_rate", c["valid_json"] / n)
+    print("action_accuracy", c["action_correct"] / n)
+    print("exact_accuracy", c["exact_correct"] / n)
+    for action in sorted(VALID_ACTIONS):
+        d = by_action[(action, "total")]
+        if d:
+            print(action, by_action[(action, "correct")] / d, "n=", d)</pre>
+
+<h3>B-7. 500/1000/2000 학습 곡선</h3>
+<p>validation/test는 고정하고 train만 action·번호·레이아웃별 계층 샘플링한다. 각 크기를 seed 3407/4407/5407 세 번 실행해 평균과 표준편차를 그린다.</p>
+<ul>
+  <li>500→1000, 1000→2000 모두 상승: 추가 수집 가치가 큼</li>
+  <li>1000→2000 정체: 양보다 hard case, UI, 모델 문제</li>
+  <li>train만 상승·validation 하락: 근접 중복 또는 장면 편향</li>
+  <li>JSON만 개선: 포맷 데이터는 충분, 시각 판단 데이터 부족</li>
+  <li>reject만 낮음: 대상 없음·모호한 명령 데이터 부족</li>
+</ul>
+
+<h3>B-8. 디버깅 순서</h3>
+<table>
+  <thead><tr><th>증상</th><th>확인 순서</th></tr></thead>
+  <tbody>
+    <tr><td>JSON부터 깨짐</td><td>chat template → EOS/assistant mask → 정답 fence 제거 → key 순서 통일 → max_tokens 제한 → JSON Schema → temperature 0</td></tr>
+    <tr><td>JSON은 맞고 번호가 틀림</td><td>사람이 resize본을 읽을 수 있는지 → 번호 픽셀 크기 → target이 실제 화면 안인지 → split 누출 → 번호 혼동 행렬 → 베이스 모델 비교</td></tr>
+    <tr><td>베이스는 맞고 SFT 후 틀림</td><td>LR 감소 → epoch 감소 → vision freeze 확인 → 중복 샘플 제거 → response-only mask 확인</td></tr>
+    <tr><td>베이스부터 번호를 못 읽음</td><td>UI 숫자 확대/outline → 해상도/crop 개선 → 다른 모델 → 마지막으로 vision layer 학습</td></tr>
+  </tbody>
+</table>
+
+<div class="callout danger"><strong>B 영역 함정:</strong> DPO/GRPO는 현재 필요 없다. vision layer를 처음부터 열면 2천 장에서 배경과 UI 스타일에 과적합하기 쉽다. 환경은 버전 번호가 아니라 end-to-end smoke test 결과로 고정한다.</div>
+
+<div class="page-break"></div>
+<h2 id="deploy">6. C. 배포·Unity 연동</h2>
+
+<h3>C-1. 모델 병합과 비공개 Hub</h3>
+<pre>model.save_pretrained_merged(
+    "/workspace/letshimcook/models/letshimcook-vlm-merged",
+    processor,
+    save_method="merged_16bit",
+)
+processor.save_pretrained(
+    "/workspace/letshimcook/models/letshimcook-vlm-merged"
+)</pre>
+
+<p>병합 전 LoRA와 병합 후 모델을 각각 새 프로세스에서 로드해 같은 test 20장 출력이 일치하는지 확인한다.</p>
+<pre>hf auth login
+hf repos create TEAM_OR_USER/letshimcook-vlm --private
+HF_XET_HIGH_PERFORMANCE=1 hf upload \
+  TEAM_OR_USER/letshimcook-vlm \
+  /workspace/letshimcook/models/letshimcook-vlm-merged .</pre>
+
+<p>model card에는 base revision, processor, 시스템 프롬프트, JSON Schema, 해상도/crop/JPEG 품질, 데이터셋 버전, test 결과, 라이선스를 기록한다.</p>
+
+<h3>C-2. vLLM Pod 서빙</h3>
+<pre>vllm serve TEAM_OR_USER/letshimcook-vlm \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --dtype bfloat16 \
+  --max-model-len 4096 \
+  --gpu-memory-utilization 0.90 \
+  --limit-mm-per-prompt '{"image":1}' \
+  --enable-prefix-caching \
+  --served-model-name letshimcook-vlm</pre>
+
+<p>샘플링:</p>
+<pre>{"temperature":0.0,"top_p":1.0,"max_tokens":48,"seed":3407}</pre>
+
+<p>JSON Schema constrained decoding:</p>
+<pre>{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "hall_action",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "target_id"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["serve_order", "clear_table", "reject", "idle"]
+        },
+        "target_id": {
+          "type": ["string", "null"],
+          "pattern": "^(customer:[0-9]+|table:T[0-9]+)$"
+        }
+      }
+    }
+  }
+}</pre>
+
+<h3>C-3. Pod와 Serverless 선택</h3>
+<table>
+  <thead><tr><th>상황</th><th>선택</th><th>이유</th></tr></thead>
+  <tbody>
+    <tr><td>팀 개발·졸업작품 시연·Steam 실시간 플레이</td><td>전용 Pod</td><td>예측 가능한 latency, cold start 없음, 디버깅 용이</td></tr>
+    <tr><td>호출이 매우 드물고 수십 초 cold start 허용</td><td>Serverless scale-to-zero</td><td>유휴 비용 절감</td></tr>
+    <tr><td>Serverless minimum worker 1</td><td>조건부</td><td>cold start는 줄지만 비용상 Pod와 반드시 비교</td></tr>
+  </tbody>
+</table>
+
+<p>RunPod Serverless OpenAI 호환 base URL:</p>
+<pre>https://api.runpod.ai/v2/ENDPOINT_ID/openai/v1</pre>
+
+<h3>C-4. Unity 비동기 호출 핵심</h3>
+<pre>public IEnumerator RequestDecision(
+    byte[] screenshotJpg,
+    string transcript,
+    Action&lt;HallAction&gt; onSuccess,
+    Action&lt;string&gt; onFailure)
+{
+    string dataUrl = "data:image/jpeg;base64," +
+        Convert.ToBase64String(screenshotJpg);
+    ChatRequest body = BuildRequest(dataUrl, transcript);
+    byte[] bytes = System.Text.Encoding.UTF8.GetBytes(
+        JsonUtility.ToJson(body));
+
+    using UnityWebRequest request = new UnityWebRequest(
+        _endpoint + "/chat/completions", UnityWebRequest.kHttpVerbPOST);
+    request.uploadHandler = new UploadHandlerRaw(bytes);
+    request.downloadHandler = new DownloadHandlerBuffer();
+    request.SetRequestHeader("Content-Type", "application/json");
+    request.SetRequestHeader("Authorization", "Bearer " + _sessionApiToken);
+    request.timeout = 8;
+
+    float started = Time.realtimeSinceStartup;
+    yield return request.SendWebRequest();
+    float latencyMs = (Time.realtimeSinceStartup - started) * 1000f;
+
+    if (request.result != UnityWebRequest.Result.Success)
+    {
+        onFailure($"http:{request.responseCode}:{request.error}");
+        yield break;
+    }
+
+    ChatResponse envelope;
+    HallAction result;
+    try
+    {
+        envelope = JsonUtility.FromJson&lt;ChatResponse&gt;(
+            request.downloadHandler.text);
+        string content = envelope.choices[0].message.content;
+        result = JsonUtility.FromJson&lt;HallAction&gt;(content);
+    }
+    catch (Exception e)
+    {
+        onFailure("parse:" + e.Message);
+        yield break;
+    }
+
+    if (!ValidateAction(result, out string error))
+    {
+        onFailure("invalid_action:" + error);
+        yield break;
+    }
+
+    Debug.Log($"[VLM] {latencyMs:F0}ms {result.action} {result.target_id}");
+    onSuccess(result);
+}</pre>
+
+<p>문법 검증 뒤 반드시 게임 상태 검증을 수행한다.</p>
+<pre>private bool ValidateAction(HallAction result, out string error)
+{
+    error = null;
+    switch (result.action)
+    {
+        case "serve_order":
+            if (string.IsNullOrEmpty(result.target_id) ||
+                !result.target_id.StartsWith("customer:"))
+            { error = "customer target required"; return false; }
+            return _targetRegistry.ExistsAndVisible(result.target_id);
+
+        case "clear_table":
+            if (string.IsNullOrEmpty(result.target_id) ||
+                !result.target_id.StartsWith("table:"))
+            { error = "table target required"; return false; }
+            return _targetRegistry.HasCollectableTray(result.target_id);
+
+        case "reject":
+        case "idle":
+            return result.target_id == null;
+        default:
+            error = "unknown action";
+            return false;
+    }
+}</pre>
+
+<h3>C-5. 타임아웃과 stale response</h3>
+<p>모든 명령에 증가하는 generation ID를 붙인다. 응답 도착 시 현재 generation과 다르면 이미 취소·대체된 명령이므로 폐기한다. 네트워크 응답을 직접 행동으로 실행하지 말고 다음 상태를 거친다.</p>
+<pre>Idle → Capturing → Requesting → Validating → Executing → Completed
+                              ↘ Failed / TimedOut / Cancelled</pre>
+
+<p>폴백 정책:</p>
+<ol>
+  <li>HTTP/파싱 실패는 같은 입력으로 최대 1회 재시도</li>
+  <li>대상이 게임 상태와 불일치하면 재시도하지 않고 reject</li>
+  <li>8초 timeout이면 “죄송해요, 다시 말씀해 주세요”</li>
+  <li>이동 중 새 명령의 취소/대기 정책을 명시</li>
+  <li>temperature를 올려 재시도하지 않음</li>
+</ol>
+
+<h3>C-6. latency 최적화</h3>
+<ol>
+  <li>observation/reason 제거, max_tokens 32~48</li>
+  <li>thinking 비활성화, temperature 0</li>
+  <li>시스템 프롬프트 완전 고정 및 prefix caching</li>
+  <li>한 명령당 이미지 한 장, JPEG quality 70~85</li>
+  <li>검증 후 960×540 또는 768×432로 축소</li>
+  <li>홀 ROI만 고정 crop하되 숫자 픽셀 크기 보장</li>
+  <li>전용 Pod 및 warm model</li>
+  <li>모델별 p50/p95 end-to-end latency 실측</li>
+</ol>
+
+<p>응답 대기 중 AI는 즉시 플레이어를 바라보고 “네, 확인할게요”라고 응답한 뒤 홀 방향으로 몸을 돌리거나 중립 대기점까지 걷는다. 모델 결과 전에 특정 손님에게 가면 잘못된 힌트가 되므로 중립 행동만 한다.</p>
+
+<h3>C-7. 전처리 동일성</h3>
+<ul class="check">
+  <li>Unity/씬 commit, AI 카메라 Transform, FOV</li>
+  <li>해상도, aspect ratio, crop, 렌더 스케일</li>
+  <li>Quality preset, anti-aliasing, HDR, post-processing</li>
+  <li>UI scale, 번호 font/outline, 게임 언어</li>
+  <li>JPEG quality, 감마/linear color space</li>
+  <li>낮·밤 조명, 모션 블러, 가림 효과</li>
+  <li>사용자 밝기 오버레이가 AI 카메라에 적용되는지</li>
+  <li>학습·추론 모두 이미지→텍스트 순서와 같은 chat template인지</li>
+</ul>
+
+<h3>C-8. 실패 자동 수집</h3>
+<pre>{
+  "request_id": "...",
+  "model_revision": "...",
+  "prompt_version": 3,
+  "image_sha256": "...",
+  "image_path": "...",
+  "transcript": "...",
+  "raw_response": "...",
+  "parsed_action": "...",
+  "executed": true,
+  "game_result": "wrong_target",
+  "latency_ms": 842,
+  "human_correction": {
+    "action": "serve_order",
+    "target_id": "customer:7"
+  }
+}</pre>
+
+<p>schema invalid, timeout, ActionResult 실패, 사용자의 즉시 취소·명령 반복, 모델 target과 게임 state 불일치를 자동 검수 큐로 보낸다. 사람이 교정한 샘플만 재학습 정답으로 채택한다. 실패 샘플만 누적하지 말고 hard sample 하나당 정상 샘플 1~2개를 유지한다.</p>
+
+<div class="callout danger"><strong>C 영역 함정:</strong> Unity 실행 파일에 RunPod/HF 장기 API 키를 넣으면 추출 가능하다. Unity는 별도 gateway가 발급한 짧은 세션 토큰을 사용한다. JSON Schema는 문법만 보장하므로 대상 존재와 행동 가능성은 Unity가 다시 검증한다.</div>
+
+<div class="page-break"></div>
+<h2 id="roadmap">7. 실행 로드맵과 완료 기준</h2>
+
+<table>
+  <thead><tr><th>기간</th><th>작업</th><th>완료 기준</th></tr></thead>
+  <tbody>
+    <tr><td>1주차</td><td>고객·테이블 stable ID, 명시적 대상 서빙, 정리 매크로, NavMesh, AI 카메라</td><td>VLM 없이 Inspector 명령으로 7번만 정확히 서빙하고 지정 테이블을 정리</td></tr>
+    <tr><td>2주차</td><td>이벤트 로거, 500장 수집, split/검수, zero-shot A/B</td><td>중복 없는 test 200장과 두 모델 비교표</td></tr>
+    <tr><td>3주차</td><td>승자 모델 QLoRA, 500/1000 곡선</td><td>zero-shot 대비 exact match 유의미한 개선, 회귀 없음</td></tr>
+    <tr><td>4주차</td><td>vLLM Pod, Unity HTTP, timeout/stale/fallback, 연출</td><td>30분 플레이에서 crash 0, stale 실행 0, p95 목표 충족</td></tr>
+    <tr><td>5주차+</td><td>hard case 2,000장, 병합·회귀 평가, 자동 실패 수집</td><td>고정 test와 실게임 KPI 모두 승인 후 모델 버전 고정</td></tr>
+  </tbody>
+</table>
+
+<h3>권장 합격 기준</h3>
+<ul class="check">
+  <li>유효 JSON 100%: constrained decoding 사용</li>
+  <li>action accuracy ≥ 97%</li>
+  <li>action+target exact match ≥ 95%</li>
+  <li>reject recall ≥ 95%</li>
+  <li>숫자 hard-case exact match ≥ 90%</li>
+  <li>대상 존재 검증 후 잘못된 게임 액션 실행률 0%</li>
+  <li>전용 Pod p95 end-to-end latency 목표를 팀이 확정: 권장 2초 이내</li>
+  <li>30분 soak test에서 timeout·취소·연속 명령의 상태 꼬임 0건</li>
+</ul>
+
+<h3>아직 팀이 결정해야 할 사항</h3>
+<ol>
+  <li>AI 카메라가 고정 홀 전경인지, AI 머리 시점인지</li>
+  <li>테이블 ID를 플레이어에게도 보이게 할지, 모델 전용 overlay로 둘지</li>
+  <li>여러 더러운 테이블의 선택 우선순위</li>
+  <li>응답 latency 목표와 월 GPU 예산</li>
+  <li>인터넷 장애 시 게임을 계속 플레이할 수 있는 fallback 범위</li>
+  <li>실사용 음성·스크린샷 로그에 대한 동의, 보관 기간, 삭제 정책</li>
+</ol>
+
+<h2 id="sources">8. 공식 출처</h2>
+<ol>
+  <li><a href="https://ai.google.dev/gemma/docs/core">Google AI — Gemma 4 model overview</a></li>
+  <li><a href="https://ai.google.dev/gemma/docs/releases?hl=en">Google AI — Gemma releases</a></li>
+  <li><a href="https://huggingface.co/google/gemma-4-12B">Google — Gemma 4 12B model card</a></li>
+  <li><a href="https://huggingface.co/Qwen/Qwen3.5-9B">Qwen — Qwen3.5-9B model card</a></li>
+  <li><a href="https://unsloth.ai/docs/models/gemma-4/train">Unsloth — Gemma 4 fine-tuning guide</a></li>
+  <li><a href="https://unsloth.ai/docs/basics/vision-fine-tuning">Unsloth — Vision fine-tuning</a></li>
+  <li><a href="https://docs.vllm.ai/en/stable/models/supported_models/">vLLM — Supported models</a></li>
+  <li><a href="https://docs.vllm.ai/en/stable/features/structured_outputs/">vLLM — Structured outputs</a></li>
+  <li><a href="https://docs.runpod.io/storage/network-volumes">RunPod — Network volumes</a></li>
+  <li><a href="https://docs.runpod.io/serverless/overview">RunPod — Serverless overview</a></li>
+  <li><a href="https://docs.runpod.io/serverless/vllm/configuration">RunPod — vLLM configuration</a></li>
+  <li><a href="https://docs.runpod.io/serverless/vllm/openai-compatibility">RunPod — OpenAI API compatibility</a></li>
+  <li><a href="https://huggingface.co/docs/huggingface_hub/guides/upload">Hugging Face — Upload files to the Hub</a></li>
+</ol>
+
+<div class="footer-note">이 문서는 현재 저장소의 AIExecutor, InteractionSystem, ServingTray, Customer, AICameraRig 및 Unity 프로젝트 설정을 기준으로 작성했다. 신규 모델·Unsloth·vLLM은 빠르게 변하므로 실제 배포 시 성공한 버전 조합과 모델 revision을 별도 lock해야 한다.</div>
+
+</body>
+</html>

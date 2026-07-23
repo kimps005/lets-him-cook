@@ -1,10 +1,59 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using Gameplay;
 using UnityEngine;
 
 namespace Scripts.ServeMode
 {
+    /// <summary>
+    /// 기존 게임플레이가 실제 오서빙을 확정한 순간의 관찰 근거다.
+    /// Unity 객체는 런타임 연결용이며 recorder는 안정 문자열과 번호만 DTO로 복사해야 한다.
+    /// </summary>
+    public sealed class ServeModeWrongServeEvidence
+    {
+        public ServeModeWrongServeEvidence(
+            string reason,
+            Customer customer,
+            ServingTray tray,
+            Actor server,
+            int expectedOrderNumber,
+            int trayOrderNumber)
+        {
+            Reason = reason ?? string.Empty;
+            Customer = customer;
+            Tray = tray;
+            Server = server;
+            ExpectedOrderNumber = expectedOrderNumber;
+            TrayOrderNumber = trayOrderNumber;
+            CustomerName = customer != null ? customer.name : string.Empty;
+            TrayName = tray != null ? tray.name : string.Empty;
+        }
+
+        /// <summary>정규화된 오서빙 원인이다.</summary>
+        public string Reason { get; }
+
+        /// <summary>오서빙을 받은 손님 런타임 참조다.</summary>
+        public Customer Customer { get; }
+
+        /// <summary>실제로 전달된 트레이 런타임 참조다.</summary>
+        public ServingTray Tray { get; }
+
+        /// <summary>트레이를 전달한 행위자다. 번호 불일치 사후 감지에서는 null일 수 있다.</summary>
+        public Actor Server { get; }
+
+        /// <summary>손님의 실제 주문 번호다.</summary>
+        public int ExpectedOrderNumber { get; }
+
+        /// <summary>트레이 번호표 값이며 번호표가 없으면 NUMBER_NONE이다.</summary>
+        public int TrayOrderNumber { get; }
+
+        /// <summary>이벤트 시점에 복사한 손님 이름이다.</summary>
+        public string CustomerName { get; }
+
+        /// <summary>이벤트 시점에 복사한 트레이 이름이다.</summary>
+        public string TrayName { get; }
+    }
+
     /// <summary>
     /// 서빙 모드 오배식 전달 처리 — 본편은 주문과 다른 트레이를 내밀면 손님이 거절하고
     /// (트레이가 손에 남음) 인내심만 깎이지만, 서빙 모드에서는 손님이 일단 받아서
@@ -24,6 +73,9 @@ namespace Scripts.ServeMode
     /// </summary>
     public class ServeModeWrongServeHandler : MonoBehaviour
     {
+        public const string REASON_WRONG_FOOD = "wrong_food";
+        public const string REASON_TRAY_NUMBER_MISMATCH = "tray_number_mismatch";
+
         [Tooltip("잘못된 메뉴를 받은 손님이 먹는 시간(초) — 이후 화내며 즉시 퇴장")]
         [SerializeField] private float _wrongMealEatSeconds = 3f;
 
@@ -50,6 +102,11 @@ namespace Scripts.ServeMode
         private readonly Dictionary<Customer, GameObject> _eatingTrays = new Dictionary<Customer, GameObject>();
         private readonly List<Customer> _finishedEaters = new List<Customer>(); // 순회 중 제거용 임시 목록
 
+        /// <summary>
+        /// 트레이 전달과 Eating 상태 봉인까지 끝나 실제 오서빙이 확정됐을 때 발생한다.
+        /// </summary>
+        public event System.Action<ServeModeWrongServeEvidence> WrongServeConfirmed;
+
         private IEnumerator Start()
         {
             var wait = new WaitForSeconds(POLL_INTERVAL);
@@ -69,7 +126,8 @@ namespace Scripts.ServeMode
         {
             _grumblingNow.Clear();
             _eatingNow.Clear();
-            foreach (Customer customer in Object.FindObjectsByType<Customer>(FindObjectsSortMode.None))
+            foreach (Customer customer in UnityEngine.Object.FindObjectsByType<Customer>(
+                         FindObjectsSortMode.None))
             {
                 if (customer.IsGrumbling)
                 {
@@ -168,6 +226,13 @@ namespace Scripts.ServeMode
                 _handled.Add(customer);
                 ServeModeReflection.SetField(customer, "_stateTimer", float.MaxValue); // 결제·자연 퇴장 차단
                 StartCoroutine(FinishWrongMeal(customer));
+                RaiseWrongServeConfirmed(
+                    REASON_TRAY_NUMBER_MISMATCH,
+                    customer,
+                    deliveredTray.GetComponent<ServingTray>(),
+                    null,
+                    customer.CurrentOrder.Number,
+                    tag.Number);
                 Debug.Log($"[ServeModeWrongServeHandler] 번호 불일치 서빙: 트레이 No.{tag.Number} → " +
                           $"주문 #{customer.CurrentOrder.Number} ({customer.name}) — 오배식 취급, 화내며 퇴장 예정");
             }
@@ -184,7 +249,8 @@ namespace Scripts.ServeMode
             ServingTray heldTray = null;
             float bestSqrDistance = _actorSearchRadius * _actorSearchRadius;
 
-            foreach (Actor actor in Object.FindObjectsByType<Actor>(FindObjectsSortMode.None))
+            foreach (Actor actor in UnityEngine.Object.FindObjectsByType<Actor>(
+                         FindObjectsSortMode.None))
             {
                 if (!actor.IsHoldingItem)
                 {
@@ -261,7 +327,33 @@ namespace Scripts.ServeMode
             ServeModeReflection.SetField(customer, "_stateTimer", float.MaxValue);
             StartCoroutine(FinishWrongMeal(customer));
 
+            TrayOrderTag deliveredTag = tray.GetComponent<TrayOrderTag>();
+            RaiseWrongServeConfirmed(
+                REASON_WRONG_FOOD,
+                customer,
+                tray,
+                server,
+                customer.CurrentOrder != null ? customer.CurrentOrder.Number : -1,
+                deliveredTag != null ? deliveredTag.Number : TrayOrderTag.NUMBER_NONE);
             Debug.Log($"[ServeModeWrongServeHandler] 오배식 전달: {foods.Count}품목 → {customer.name} — {_wrongMealEatSeconds}초 식사 후 화내며 퇴장 예정");
+        }
+
+        /// <summary>오서빙 확정 근거를 한 번의 구조화 이벤트로 발행한다.</summary>
+        private void RaiseWrongServeConfirmed(
+            string reason,
+            Customer customer,
+            ServingTray tray,
+            Actor server,
+            int expectedOrderNumber,
+            int trayOrderNumber)
+        {
+            WrongServeConfirmed?.Invoke(new ServeModeWrongServeEvidence(
+                reason,
+                customer,
+                tray,
+                server,
+                expectedOrderNumber,
+                trayOrderNumber));
         }
 
         /// <summary>잠깐 먹은 뒤: 주문 취소(결제 없음) → 화남 연출 → 즉시 퇴장.

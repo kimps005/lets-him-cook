@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 
 namespace Scripts.ServeMode
@@ -18,30 +18,54 @@ namespace Scripts.ServeMode
     /// </summary>
     public class ServeModeCharacterSwap : MonoBehaviour
     {
+        [Header("명시적 역할 바인딩")]
+        [SerializeField] private AI_Movement _configuredCookRig;
+        [SerializeField] private AI_Movement _configuredTeleopWorkerRig;
+
+        /// <summary>스킨 교체에서 요리사 외형을 받을 명시적 CookRig다.</summary>
+        public AI_Movement ConfiguredCookRig => _configuredCookRig;
+
+        /// <summary>스킨을 빼앗지 않고 보존해야 하는 명시적 TeleopWorkerRig다.</summary>
+        public AI_Movement ConfiguredTeleopWorkerRig => _configuredTeleopWorkerRig;
+
+        /// <summary>
+        /// 스킨 교체에 참여하는 두 AI 역할을 명시적으로 연결한다.
+        /// CookRig만 기존 플레이어의 요리사 스킨을 받고, TeleopWorkerRig는 변경하지 않는다.
+        /// </summary>
+        public void ConfigureRoles(AI_Movement cookRig, AI_Movement teleopWorkerRig)
+        {
+            _configuredCookRig = cookRig;
+            _configuredTeleopWorkerRig = teleopWorkerRig;
+        }
+
         private void Start()
         {
             var player = Object.FindFirstObjectByType<Player_Movement>();
-            var aiRig = Object.FindFirstObjectByType<AI_Movement>();
-            if (player == null || aiRig == null)
+            if (!TryResolveRoleRigs(out AI_Movement cookRig, out AI_Movement teleopWorkerRig) ||
+                player == null)
             {
-                Debug.LogWarning("[ServeModeCharacterSwap] 플레이어 또는 AI rig를 찾지 못해 교체를 건너뜁니다.", this);
+                Debug.LogWarning(
+                    "[ServeModeCharacterSwap] 플레이어 또는 고유한 역할 rig를 확인하지 못해 교체를 건너뜁니다.",
+                    this);
                 return;
             }
 
             GameObject playerSkin = FindActiveSkinRoot(player.transform);
-            GameObject aiSkin = FindActiveSkinRoot(aiRig.transform);
+            GameObject aiSkin = FindActiveSkinRoot(cookRig.transform);
             if (playerSkin == null || aiSkin == null)
             {
                 Debug.LogWarning($"[ServeModeCharacterSwap] 활성 스킨을 찾지 못했습니다 " +
-                                 $"(플레이어: {playerSkin != null}, AI: {aiSkin != null}).", this);
+                                 $"(플레이어: {playerSkin != null}, CookRig: {aiSkin != null}).", this);
                 return;
             }
 
             // 요리사 NPC 쪽: AI rig 안의 동일 이름 스킨(플레이어가 입던 것)을 찾는다 — 없으면 중단
-            GameObject aiCookSkin = FindSkinByName(aiRig.transform, playerSkin.name);
+            GameObject aiCookSkin = FindSkinByName(cookRig.transform, playerSkin.name);
             if (aiCookSkin == null)
             {
-                Debug.LogWarning($"[ServeModeCharacterSwap] AI rig에서 {playerSkin.name} 스킨을 찾지 못해 교체를 건너뜁니다.", this);
+                Debug.LogWarning(
+                    $"[ServeModeCharacterSwap] CookRig에서 {playerSkin.name} 스킨을 찾지 못해 교체를 건너뜁니다.",
+                    this);
                 return;
             }
 
@@ -62,7 +86,61 @@ namespace Scripts.ServeMode
                 host.AddComponent<Player_BodyVisibility>();
             }
 
-            Debug.Log($"[ServeModeCharacterSwap] 교체 완료 — 플레이어: {aiSkin.name}(이식), 요리사 NPC: {aiCookSkin.name}");
+            Debug.Log(
+                $"[ServeModeCharacterSwap] 교체 완료 — 플레이어: {aiSkin.name}(CookRig에서 이식), " +
+                $"요리사 NPC: {aiCookSkin.name}, TeleopWorkerRig 보존: {teleopWorkerRig.name}");
+        }
+
+        /// <summary>
+        /// 명시 역할을 우선 사용한다. 기존 AI가 정확히 하나인 씬만 같은 rig를 local legacy 폴백으로
+        /// 허용하고, AI가 둘 이상이면 임의의 첫 객체를 선택하지 않는다.
+        /// </summary>
+        private bool TryResolveRoleRigs(
+            out AI_Movement cookRig,
+            out AI_Movement teleopWorkerRig)
+        {
+            cookRig = _configuredCookRig;
+            teleopWorkerRig = _configuredTeleopWorkerRig;
+
+            if (cookRig != null || teleopWorkerRig != null)
+            {
+                if (cookRig == null || teleopWorkerRig == null)
+                {
+                    Debug.LogError(
+                        "[ServeModeCharacterSwap] CookRig와 TeleopWorkerRig를 모두 명시해야 합니다.",
+                        this);
+                    return false;
+                }
+
+                if (cookRig == teleopWorkerRig)
+                {
+                    Debug.LogWarning(
+                        "[ServeModeCharacterSwap] 단일 AI legacy 스킨 교체를 사용합니다. 녹화 역할 검증은 이를 허용하지 않습니다.",
+                        this);
+                }
+                return true;
+            }
+
+            AI_Movement[] rigs = Object.FindObjectsByType<AI_Movement>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            if (rigs.Length != 1)
+            {
+                if (rigs.Length > 1)
+                {
+                    Debug.LogError(
+                        "[ServeModeCharacterSwap] AI가 둘 이상이므로 ConfigureRoles로 역할을 명시해야 합니다.",
+                        this);
+                }
+                return false;
+            }
+
+            cookRig = rigs[0];
+            teleopWorkerRig = rigs[0];
+            Debug.LogWarning(
+                "[ServeModeCharacterSwap] 명시 역할이 없어 단일 AI legacy 스킨 교체를 사용합니다.",
+                this);
+            return true;
         }
 
         /// <summary>

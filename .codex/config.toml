@@ -1,0 +1,6 @@
+[mcp_servers.mcp-unity]
+command = "node"
+args = ["Library/PackageCache/com.gamelovers.mcp-unity@c35f184d7656/Server~/build/index.js"]
+
+[mcp_servers.UnityMCP]
+url = "http://127.0.0.1:8080/mcp"

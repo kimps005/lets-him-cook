@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 
 namespace Scripts.ServeMode
@@ -19,6 +19,9 @@ namespace Scripts.ServeMode
         private const float PAUSE_MIN = 2f;           // 스테이션 앞 "조리 중" 정지 시간 범위
         private const float PAUSE_MAX = 5f;
 
+        [Header("명시적 역할 바인딩")]
+        [SerializeField] private AI_Movement _configuredCookRig;
+
         private AI_Movement _cook;
         private readonly List<Vector3> _waypoints = new List<Vector3>();
         private int _targetIndex = -1;
@@ -27,10 +30,50 @@ namespace Scripts.ServeMode
         private Vector3 _lastPosition;
         private bool _initialized;
 
+        /// <summary>RoleBindings가 명시적으로 지정한 CookRig다. 녹화 검증은 이 참조를 사용한다.</summary>
+        public AI_Movement ConfiguredCookRig => _configuredCookRig;
+
+        /// <summary>
+        /// 주방 순회에 사용할 AI를 명시적으로 연결한다.
+        /// 이미 다른 CookRig를 제어 중이면 먼저 정지하고 다음 Update에서 경로를 다시 초기화한다.
+        /// </summary>
+        public void ConfigureCookRig(AI_Movement cookRig)
+        {
+            if (_configuredCookRig == cookRig)
+            {
+                if (cookRig != null && !enabled)
+                {
+                    _initialized = false;
+                    enabled = true;
+                }
+                return;
+            }
+
+            if (_cook != null && _cook != cookRig)
+            {
+                _cook.SetMoveInput(Vector2.zero);
+            }
+
+            _configuredCookRig = cookRig;
+            _cook = null;
+            _waypoints.Clear();
+            _targetIndex = -1;
+            _pauseTimer = 0f;
+            _stuckTimer = 0f;
+            _initialized = false;
+            if (cookRig != null)
+            {
+                enabled = true;
+            }
+        }
+
         private void Update()
         {
             // 스킨 교체(ServeModeCharacterSwap.Start)까지 끝난 뒤 시작하도록 첫 Update에서 초기화
-            if (!_initialized)
+            if (!_initialized ||
+                _cook == null ||
+                _targetIndex < 0 ||
+                _targetIndex >= _waypoints.Count)
             {
                 Initialize();
                 return;
@@ -92,11 +135,17 @@ namespace Scripts.ServeMode
         private void Initialize()
         {
             _initialized = true; // 실패해도 재시도 폭주를 막기 위해 1회만 시도한다
+            _waypoints.Clear();
+            _targetIndex = -1;
+            _pauseTimer = 0f;
+            _stuckTimer = 0f;
 
-            _cook = Object.FindFirstObjectByType<AI_Movement>();
+            _cook = ResolveCookRig();
             if (_cook == null)
             {
-                Debug.LogWarning("[ServeModeCookNpc] AI rig를 찾지 못해 요리사 NPC를 비활성화합니다.", this);
+                Debug.LogWarning(
+                    "[ServeModeCookNpc] 고유한 CookRig를 확인하지 못해 요리사 NPC를 비활성화합니다.",
+                    this);
                 enabled = false;
                 return;
             }
@@ -129,6 +178,37 @@ namespace Scripts.ServeMode
             _lastPosition = _cook.transform.position;
             PickNextWaypoint();
             Debug.Log($"[ServeModeCookNpc] 요리사 NPC 시작 — 순회 지점 {_waypoints.Count}곳");
+        }
+
+        /// <summary>
+        /// 명시 참조를 우선 사용한다. 기존 단일 AI 씬만 안전한 legacy 폴백을 허용하며,
+        /// AI가 둘 이상이면 계층 순서로 임의 선택하지 않는다.
+        /// </summary>
+        private AI_Movement ResolveCookRig()
+        {
+            if (_configuredCookRig != null)
+            {
+                return _configuredCookRig;
+            }
+
+            AI_Movement[] rigs = Object.FindObjectsByType<AI_Movement>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            if (rigs.Length == 1)
+            {
+                Debug.LogWarning(
+                    "[ServeModeCookNpc] 명시 역할이 없어 단일 AI legacy 폴백을 사용합니다.",
+                    this);
+                return rigs[0];
+            }
+
+            if (rigs.Length > 1)
+            {
+                Debug.LogError(
+                    "[ServeModeCookNpc] AI가 둘 이상이므로 CookRig를 명시적으로 ConfigureCookRig 해야 합니다.",
+                    this);
+            }
+            return null;
         }
 
         /// <summary>지금 목표와 다른 지점을 무작위로 고른다 (지점이 1곳뿐이면 유지).</summary>

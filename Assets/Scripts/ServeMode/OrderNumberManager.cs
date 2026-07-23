@@ -36,11 +36,11 @@ namespace Scripts.ServeMode
         [Header("오류 케이스 생성 확률 (0~1)")]
         [Tooltip("번호표가 정답과 다른 번호로 표시될 확률 — 오입력 케이스")]
         [Range(0f, 1f)]
-        [SerializeField] private float _wrongNumberChance = 0.1f;
+        [SerializeField] private float _wrongNumberChance = 0.05f;
 
         [Tooltip("주문과 다른 음식이 나올 확률 — 오배식 케이스")]
         [Range(0f, 1f)]
-        [SerializeField] private float _wrongFoodChance = 0.1f;
+        [SerializeField] private float _wrongFoodChance = 0.05f;
 
         private void Awake()
         {

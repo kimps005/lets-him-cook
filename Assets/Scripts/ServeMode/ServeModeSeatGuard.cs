@@ -5,28 +5,39 @@ using UnityEngine;
 namespace Scripts.ServeMode
 {
     /// <summary>
-    /// 서빙 모드 좌석 가드 — 손님이 떠난 자리에 빈 트레이가 남아 있으면
-    /// 그 좌석을 예약 상태로 잠가 새 손님이 앉지 못하게 한다 (치우면 자동 해제).
+    /// 서빙 모드 좌석 가드 — 트레이가 남은 자리에 새 손님이 앉지 못하게 한다 (치우면 자동 해제).
     /// 식당 규칙과 같다: 테이블을 치우기 전에는 새 손님을 안내하지 않는다.
-    /// 구현: 서빙된 트레이(_deliveredTray)와 좌석(_seat)의 짝을 기록해두고,
-    /// 손님이 떠나 좌석이 풀리는 순간 본편 공개 API(Seat.Reserve)로 다시 잠근다.
+    ///
+    /// 구현: 트레이가 서빙된 손님의 좌석 참조(_seat)를 가드의 '더미 좌석'으로 바꿔치기한다.
+    /// 손님은 떠날 때 더미 좌석을 반납하므로 진짜 좌석은 점유 상태 그대로 유지되고,
+    /// 트레이가 치워지는 순간 가드가 직접 반납(Seat.Release)한다.
+    /// (이전 방식 — 좌석이 풀리는 순간을 감지해 다시 잠그기 — 는 본편 스포너가 같은
+    /// 프레임에 대기 손님을 앉혀버리는 경쟁 상태에 져서, 풀리는 순간 자체를 없앴다.)
     /// </summary>
     public class ServeModeSeatGuard : MonoBehaviour
     {
-        // 매 프레임 전수 조사할 필요가 없는 감시 작업이라 주기를 두고 확인한다
+        // 바꿔치기는 식사 시간(최소 3초) 안에만 하면 되므로 주기 폴링으로 충분하다
         private const float CHECK_INTERVAL = 0.25f;
 
         /// <summary>테이블 위에 남은 트레이 1개와 그 좌석의 추적 정보.</summary>
         private class TrackedTray
         {
             public GameObject tray;
-            public Seat seat;
+            public Seat seat;                  // 진짜 좌석 — 트레이가 치워질 때까지 점유 유지
             public Transform parentAtDelivery; // 배달 시점의 부모 — 바뀌면 "치워진 것"으로 판정
-            public bool reservedByGuard;       // 가드가 잠근 좌석만 가드가 풀어준다
         }
 
         private readonly List<TrackedTray> _tracked = new List<TrackedTray>();
         private float _checkTimer;
+        private Seat _dummySeat; // 손님의 Release()를 대신 받아주는 무해한 좌석
+
+        private void Awake()
+        {
+            // 더미 좌석: 손님이 퇴장하며 반납해도 아무 일도 일어나지 않는 격리된 Seat
+            var dummyGo = new GameObject("SeatGuard_DummySeat");
+            dummyGo.transform.SetParent(transform, false);
+            _dummySeat = dummyGo.AddComponent<Seat>();
+        }
 
         private void Update()
         {
@@ -49,7 +60,11 @@ namespace Scripts.ServeMode
             }
         }
 
-        /// <summary>식사 중/완료 손님의 서빙된 트레이-좌석 짝을 추적 목록에 등록한다.</summary>
+        /// <summary>
+        /// 서빙된 트레이-좌석 짝을 추적 목록에 등록하고, 그 손님의 좌석 참조를 더미로 바꿔치기한다
+        /// — 이후 손님이 어떤 경로로 떠나든(BeginLeaving의 Release) 진짜 좌석은 풀리지 않는다.
+        /// (퇴장 동선의 경유지들은 착석 시점에 이미 계산·저장되어 있어 좌석 참조 교체와 무관하다)
+        /// </summary>
         private void TrackDeliveredTrays()
         {
             foreach (Customer customer in Object.FindObjectsByType<Customer>(FindObjectsSortMode.None))
@@ -61,11 +76,12 @@ namespace Scripts.ServeMode
                 }
 
                 Seat seat = ServeModeReflection.GetField<Seat>(customer, "_seat");
-                if (seat == null)
+                if (seat == null || seat == _dummySeat)
                 {
                     continue;
                 }
 
+                ServeModeReflection.SetField(customer, "_seat", _dummySeat);
                 _tracked.Add(new TrackedTray
                 {
                     tray = tray,
@@ -75,31 +91,19 @@ namespace Scripts.ServeMode
             }
         }
 
-        /// <summary>트레이가 치워졌으면 좌석을 풀고, 손님만 떠나고 트레이가 남았으면 좌석을 잠근다.</summary>
+        /// <summary>트레이가 치워졌으면(집음/파괴) 그제서야 진짜 좌석을 반납한다.</summary>
         private void UpdateTrackedSeats()
         {
             for (int i = _tracked.Count - 1; i >= 0; i--)
             {
                 TrackedTray tracked = _tracked[i];
 
-                // 트레이가 사라졌거나(파괴) 부모가 바뀌었으면(플레이어가 집음) 치워진 것 — 좌석 해제
                 bool trayCleared = tracked.tray == null ||
                     tracked.tray.transform.parent != tracked.parentAtDelivery;
                 if (trayCleared)
                 {
-                    if (tracked.reservedByGuard)
-                    {
-                        tracked.seat.Release();
-                    }
+                    tracked.seat.Release();
                     _tracked.RemoveAt(i);
-                    continue;
-                }
-
-                // 손님이 떠나 좌석이 풀렸는데 트레이가 아직 남아 있으면 좌석을 다시 잠근다
-                if (!tracked.reservedByGuard && tracked.seat.IsAvailable)
-                {
-                    tracked.seat.Reserve();
-                    tracked.reservedByGuard = true;
                 }
             }
         }

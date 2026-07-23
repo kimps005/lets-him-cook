@@ -28,6 +28,19 @@ namespace Scripts.ServeMode
         [Tooltip("서빙 모드에서 필요한 총 트레이 수 — 씬 스택이 부족하면 시작 시 복제해 채운다 (큐 4 + 순환분)")]
         [SerializeField] private int _targetTrayCount = 8;
 
+        [Tooltip("깔개(빨간 매트)가 빈 뒤 다음 트레이가 깔개로 올라가기까지의 지연(초)")]
+        [SerializeField] private float _matAdvanceDelay = 5f;
+
+        [Tooltip("트레이 슬롯 앵커(TraySlot_1~3)의 표준 로컬 위치 — 프리팹 기준값. " +
+                 "씬의 일부 트레이(프리팹 인스턴스)에 어긋난 위치 오버라이드가 저장되어 있어 " +
+                 "트레이마다 담김새가 달라지므로, 시작 시 전 트레이를 이 값으로 통일한다")]
+        [SerializeField] private Vector3[] _canonicalSlotPositions =
+        {
+            new Vector3(-0.34f, 0.068749934f, 0f), // TraySlot_1 (사이드 둘째 자리)
+            new Vector3(-0.06f, 0.068749934f, 0f), // TraySlot_2 (사이드 첫째 자리)
+            new Vector3(0.28f, 0.068749934f, 0f),  // TraySlot_3 (버거 지정석)
+        };
+
         private TrayStation _station;
         private ServingMat _mat;
         private CustomerSpawner _menuSource; // 오배식 케이스에서 '다른 메뉴'를 고를 때 쓰는 메뉴 목록의 출처
@@ -50,6 +63,9 @@ namespace Scripts.ServeMode
         // 주방 배식 대기열 — 주문 접수 순서를 그대로 보존한다 (단일 디스패처가 순서대로 처리)
         private readonly Queue<Order> _pendingServeOrders = new Queue<Order>();
         private Coroutine _dispatcher;
+
+        // 깔개 이동 지연 타이머 — '깔개 비어 있음 + 맨 앞 트레이 대기'가 시작된 시각 (미충족이면 -1)
+        private float _matReadySince = -1f;
 
         private void Start()
         {
@@ -75,6 +91,9 @@ namespace Scripts.ServeMode
                 enabled = false;
                 return;
             }
+
+            // 트레이 슬롯 정규화는 복제(TopUpTrays)보다 먼저 — 복제본이 어긋난 값을 물려받지 않게
+            NormalizeTrayAnchors();
 
             // 씬의 트레이가 부족하면(현재 Maps 기준 3개) 복제해서 채운다 —
             // 큐 4자리 + 손님 식사/회수 순환분을 감당하려면 여유 트레이가 필요하다
@@ -110,6 +129,65 @@ namespace Scripts.ServeMode
         private void Update()
         {
             AdvanceQueue();
+        }
+
+        /// <summary>
+        /// 씬의 모든 트레이 슬롯 앵커를 표준 위치로 통일한다.
+        /// 원인: 씬/Maps의 프리팹 인스턴스 트레이(ServingTray_1~8) 일부에 슬롯을 옮긴
+        /// 오버라이드(예: TraySlot_3 x=-0.525)가 저장되어 있어, 어떤 트레이가 배식에
+        /// 쓰이느냐에 따라 음식이 겹치는 간헐 문제가 생긴다. ServeMode 씬은 Maps에서
+        /// 재복제될 예정이라 씬 데이터를 고쳐도 되돌아오므로 시작 시 런타임에 바로잡는다.
+        /// 본편 ServingTray가 Awake에 캐싱한 좌우 반전 기준값(_anchorBaseX)도 함께 갱신한다
+        /// — 위치만 바꾸면 반전 로직이 캐싱된 어긋난 값으로 도로 덮어쓴다.
+        /// </summary>
+        private void NormalizeTrayAnchors()
+        {
+            int fixedCount = 0;
+            foreach (ServingTray tray in Object.FindObjectsByType<ServingTray>(FindObjectsSortMode.None))
+            {
+                Transform[] anchors;
+                float[] anchorBaseX;
+                try
+                {
+                    anchors = ServeModeReflection.GetField<Transform[]>(tray, "_slotAnchors");
+                    anchorBaseX = ServeModeReflection.GetField<float[]>(tray, "_anchorBaseX");
+                }
+                catch (System.Exception e)
+                {
+                    Debug.LogError($"[ServingCounterManager] 슬롯 정규화 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+                    return;
+                }
+
+                if (anchors == null || anchors.Length != _canonicalSlotPositions.Length)
+                {
+                    continue; // 슬롯 구성이 다른 트레이(예외 케이스)는 건드리지 않는다
+                }
+
+                bool deviated = false;
+                for (int i = 0; i < anchors.Length; i++)
+                {
+                    if ((anchors[i].localPosition - _canonicalSlotPositions[i]).sqrMagnitude > 0.0001f)
+                    {
+                        deviated = true;
+                    }
+                    anchors[i].localPosition = _canonicalSlotPositions[i];
+                    anchorBaseX[i] = _canonicalSlotPositions[i].x;
+                }
+
+                // 표준값(비반전 기준)으로 넣었으므로 반전 상태 캐시도 초기값으로 되돌린다
+                ServeModeReflection.SetField(tray, "_anchorsFlipped", false);
+
+                if (deviated)
+                {
+                    fixedCount++;
+                    Debug.Log($"[ServingCounterManager] 슬롯 정규화: {tray.name}의 어긋난 앵커를 표준값으로 교정");
+                }
+            }
+
+            if (fixedCount > 0)
+            {
+                Debug.Log($"[ServingCounterManager] 슬롯 정규화 완료 — 어긋난 트레이 {fixedCount}개 교정 (간헐 겹침 원인)");
+            }
         }
 
         /// <summary>
@@ -234,19 +312,33 @@ namespace Scripts.ServeMode
         /// </summary>
         private void AdvanceQueue()
         {
-            // 1) 깔개가 비었고 맨 앞자리에 트레이가 있으면 깔개로 이동 (선입선출의 '출구')
+            // 1) 깔개가 비었고 맨 앞자리에 트레이가 있으면 깔개로 이동 (선입선출의 '출구').
+            //    단, 조건 충족 시점부터 지연 시간(_matAdvanceDelay)이 지나야 올라간다 —
+            //    메뉴가 깔개(빨간 매트)에 너무 빨리 올라오지 않게 하는 요구사항
             if (_mat.CurrentTray == null && _placedTrays.Length > 0 && _placedTrays[0] != null)
             {
-                PickupableItem front = _placedTrays[0];
-                _placedTrays[0] = null;
-                try
+                if (_matReadySince < 0f)
                 {
-                    PlaceTrayOnMat(front);
+                    _matReadySince = Time.time; // 지연 카운트 시작
                 }
-                catch (System.Exception e)
+                else if (Time.time - _matReadySince >= _matAdvanceDelay)
                 {
-                    Debug.LogError($"[ServingCounterManager] 깔개 이동 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+                    _matReadySince = -1f;
+                    PickupableItem front = _placedTrays[0];
+                    _placedTrays[0] = null;
+                    try
+                    {
+                        PlaceTrayOnMat(front);
+                    }
+                    catch (System.Exception e)
+                    {
+                        Debug.LogError($"[ServingCounterManager] 깔개 이동 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+                    }
                 }
+            }
+            else
+            {
+                _matReadySince = -1f; // 조건이 깨지면(깔개 사용 중/대기 트레이 없음) 타이머 리셋
             }
 
             // 2) 빈 자리를 앞으로 당겨 압축한다 — 순서(먼저 주문한 트레이가 앞)는 그대로 유지된다
@@ -433,6 +525,15 @@ namespace Scripts.ServeMode
             List<MenuItemData> menus = BuildServeMenus(order, serveCase.isWrongFood);
             LoadFoods(trayPickup.GetComponent<ServingTray>(), menus);
 
+            // 6) 대기줄(배치 자리) 트레이 잠금 — 콜라이더를 꺼서 플레이어 조준(레이캐스트)과
+            //    AI 탐색(HasEnabledCollider 검사) 양쪽에서 집기 대상에서 제외한다.
+            //    깔개(빨간 매트)로 올라갈 때 PlaceTrayOnMat이 콜라이더를 되살리므로,
+            //    결과적으로 깔개 위 트레이만 집을 수 있다 (요구사항: 빨간 부분만 AI 접근 허용)
+            foreach (Collider trayCollider in trayPickup.GetComponentsInChildren<Collider>())
+            {
+                trayCollider.enabled = false;
+            }
+
             Debug.Log($"[ServingCounterManager] 배식 완료: 주문 #{order.Number} → 자리 {spotIndex + 1}번, " +
                       $"표시 번호 {serveCase.displayedNumber}" +
                       (serveCase.IsWrongNumber ? " (오입력!)" : "") +
@@ -522,6 +623,7 @@ namespace Scripts.ServeMode
                     if (burger != null)
                     {
                         burger.transform.SetParent(anchor, true); // 적층 정렬(월드 기준)을 유지한 채 부착
+                        RemoveFoodColliders(burger);
                         loadedItems[slotIndex] = burger.GetComponent<PickupableItem>();
                         continue;
                     }
@@ -556,13 +658,83 @@ namespace Scripts.ServeMode
                 food.name = foodName;
                 food.transform.localPosition = Vector3.zero;
                 food.transform.localRotation = Quaternion.identity;
+                RemoveFoodColliders(food);
 
                 PickupableItem foodPickup = food.GetComponent<PickupableItem>();
                 if (foodPickup == null)
                 {
                     foodPickup = food.AddComponent<PickupableItem>();
                 }
+
+                // 본편 수동 적재(TryLoadFrom)와 동일한 바운드 정렬을 재사용한다 — 피벗이 메시
+                // 중심과 어긋난 프리팹도 렌더러 바운드 기준으로 앵커에 수평 중심·바닥이 맞는다.
+                // (피벗 기준으로 놓으면 어긋난 만큼 옆 슬롯 쪽으로 밀려 겹침이 생길 수 있다)
+                ServeModeReflection.Invoke(servingTray, "AlignToAnchor", foodPickup, anchor.position);
+
                 loadedItems[slotIndex] = foodPickup;
+            }
+
+            LogTrayLayout(servingTray, loadedItems);
+        }
+
+        /// <summary>
+        /// 적재 완료 직후 배치 결과를 검증한다 — 각 품목의 슬롯/앵커 x/실제 바운드 중심·반너비를
+        /// 한 줄로 남기고, 품목 바운드가 서로 침범하면 겹침 경고를 찍는다. (겹침 원인 추적용)
+        /// </summary>
+        private static void LogTrayLayout(ServingTray servingTray, PickupableItem[] loadedItems)
+        {
+            var report = new System.Text.StringBuilder($"[ServingCounterManager] 배치 결과 {servingTray.name}:");
+            var bounds = new List<(string name, Bounds b)>();
+
+            for (int i = 0; i < loadedItems.Length; i++)
+            {
+                if (loadedItems[i] == null)
+                {
+                    continue;
+                }
+                Renderer[] renderers = loadedItems[i].GetComponentsInChildren<Renderer>();
+                if (renderers.Length == 0)
+                {
+                    continue;
+                }
+                Bounds itemBounds = renderers[0].bounds;
+                for (int r = 1; r < renderers.Length; r++)
+                {
+                    itemBounds.Encapsulate(renderers[r].bounds);
+                }
+                bounds.Add((loadedItems[i].name, itemBounds));
+
+                Transform anchor = servingTray.GetSlotAnchor(i);
+                report.Append($" | {loadedItems[i].name}→슬롯{i} 앵커x={anchor.localPosition.x:F2} " +
+                              $"중심어긋남=({itemBounds.center.x - anchor.position.x:F3},{itemBounds.center.z - anchor.position.z:F3}) " +
+                              $"반너비={itemBounds.extents.x:F3}");
+            }
+            Debug.Log(report.ToString());
+
+            // 품목끼리 실제 바운드가 침범하면 즉시 경고 — 재현 시 이 줄만 봐도 겹침 확정
+            for (int a = 0; a < bounds.Count; a++)
+            {
+                for (int b = a + 1; b < bounds.Count; b++)
+                {
+                    if (bounds[a].b.Intersects(bounds[b].b))
+                    {
+                        Debug.LogWarning($"[ServingCounterManager] ⚠ 겹침 감지: {bounds[a].name} ↔ {bounds[b].name} " +
+                                         $"({servingTray.name}) — 위 배치 결과 로그를 확인하세요");
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 자동 배식 음식의 콜라이더를 제거한다 — 음식이 조준(레이캐스트) 대상이 되면
+        /// 트레이 대신 음식만 따로 집히는 문제(예: 감자튀김)가 생기므로, 트레이+음식이
+        /// 항상 한 덩어리로 들리도록 조준은 트레이 자신의 콜라이더에만 맞게 한다.
+        /// </summary>
+        private static void RemoveFoodColliders(GameObject food)
+        {
+            foreach (Collider foodCollider in food.GetComponentsInChildren<Collider>(true))
+            {
+                Destroy(foodCollider);
             }
         }
 
@@ -626,10 +798,7 @@ namespace Scripts.ServeMode
                     stackTopY = layerRenderer.bounds.max.y;
                 }
 
-                foreach (Collider layerCollider in layer.GetComponentsInChildren<Collider>())
-                {
-                    layerCollider.enabled = true;
-                }
+                // 층 콜라이더는 켜지 않는다 — 적재 직후 RemoveFoodColliders가 제거한다 (트레이째 픽업 규약)
             }
 
             PickupableItem burgerPickup = burger.AddComponent<PickupableItem>();

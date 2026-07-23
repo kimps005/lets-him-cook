@@ -361,3 +361,29 @@
   - LoadFoods/BuildAssembledBurger: 적재 음식 콜라이더 전부 제거 — 조준 레이가 항상 트레이에 맞아 세트가 한 덩어리로 들림 (감튀만 따로 집히던 문제 해결)
   - SpawnCompletedTray: 배치 자리 트레이 콜라이더 비활성화 — 플레이어 조준·AI 탐색 양쪽에서 대기줄 트레이 집기 차단, PlaceTrayOnMat이 복원
   - 오배식 판정 신호(IsGrumbling)를 이용해 기존 코드 수정 없이 사람/AI 서빙 양쪽에 새 반응 적용
+
+### 🕒 [2026-07-23 13:05] - 번호 기준 서빙 판정 + 오류 확률 하향
+- **변경 목적**: (1) 같은 메뉴를 주문한 두 손님에게 번호가 다른 트레이를 줘도 정상 결제되는 문제 — 본편 서빙 판정이 음식 구성만 비교하고 번호표를 보지 않기 때문. 번호가 다르면 오배식 취급하도록 변경. (2) 플레이 체감상 오류 케이스가 너무 잦아 확률 하향.
+- **수정/추가된 파일**:
+  - [ServeModeWrongServeHandler.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeWrongServeHandler.cs) (수정) — 식사 시작(Eating) 에지 감지 추가: 전달된 트레이의 번호표(TrayOrderTag.Number)가 손님 주문 번호와 다르면, 본편 서빙이 성공했더라도 결제 경로(_stateTimer 만료)를 봉인하고 3초 후 화내며 퇴장 처리. 구성 불일치 경로와의 중복 처리는 _handled 집합으로 방지.
+  - [OrderNumberManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/OrderNumberManager.cs) (수정) — 오입력/오배식 확률 각 10% → 5% (하나라도 틀릴 확률 약 19% → 약 9.8%)
+- **세부 변경점**:
+  - 번호 불일치 판정은 이미 완료(Complete)된 주문이어도 안전 — Order.Cancel은 완료 주문에 무동작이고, 결제(PayForMeal)는 봉인된 UpdateEating 만료 경로에서만 일어난다.
+  - 트레이 슬롯 위치는 코드가 아니라 씬 데이터 — ServeMode.unity의 ServingTray_9/10/11 각각의 자식 TraySlot_1(-0.34)/TraySlot_2(-0.06)/TraySlot_3(0.28)이 앵커이며, 사용자가 직접 수정하기로 함.
+
+### 🕒 [2026-07-23 13:20] - 감튀·버거 겹침 원인 규명 및 수정 (바운드 정렬 누락)
+- **변경 목적**: 트레이 위 감자튀김이 버거를 파고드는 겹침이 계속 재현됨 (사용자 스크린샷 2장). 조사 결과 두 가지 확인: ① 사용자의 TraySlot 위치 수정이 씬에 저장된 적 없음(git diff 0건 — 플레이 모드 중 수정 추정), ② 자동 배식의 기계 메뉴(감튀/콜라)가 본편 수동 적재와 달리 바운드 정렬 없이 프리팹 피벗 기준으로 놓여, 피벗-메시 중심 어긋남만큼 옆 슬롯으로 밀림. 트레이 좌우 반전 상태에 따라 밀리는 방향이 바뀌어 간헐성 발생.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - LoadFoods 기계 메뉴 분기에서 본편 ServingTray.AlignToAnchor(렌더러 바운드 기준 수평 중심·바닥 정렬)를 리플렉션으로 재사용 — 자동 배식 담김새가 본편 수동 적재와 완전히 동일해짐.
+  - 진단 로그(적재 슬롯·앵커 x)는 유지 — 재발 시 판별용.
+
+### 🕒 [2026-07-23 13:40] - 간헐 겹침 진범 확정: 프리팹 트레이 8개의 슬롯 오버라이드 — 런타임 정규화로 해결
+- **변경 목적**: 바운드 정렬 수정 후에도 겹침 재현(사용자 스크린샷·콘솔 로그). 로그의 "ServingTray_4"를 단서로 씬 재조사 — 씬에는 일반 오브젝트 트레이 3개(9/10/11) 외에 **프리팹 인스턴스 트레이 8개(ServingTray_1~8)** 가 더 있었고, 그중 일부에 슬롯 위치 오버라이드(TraySlot_1 x=+0.571, TraySlot_3 x=-0.525, y=0.03 등 제각각)가 저장되어 있었음. 어떤 트레이가 배식 순환에 걸리느냐에 따라 겹침 여부가 달라진 것. Maps(본편)에도 동일 오버라이드 존재 확인.
+- **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+- **세부 변경점**:
+  - NormalizeTrayAnchors 신설: 시작 시 씬의 모든 ServingTray 슬롯 앵커를 표준값(-0.34/-0.06/0.28, y 0.0687)으로 통일. 본편 반전 로직 캐시(_anchorBaseX/_anchorsFlipped)도 함께 갱신 — 위치만 바꾸면 반전 로직이 어긋난 캐시값으로 되돌리기 때문.
+  - 씬 데이터를 고치지 않고 런타임 교정을 택한 이유: ServeMode 씬은 본 수집 직전 Maps에서 재복제할 예정이라 씬 수정은 재복제 때 유실됨. 런타임 정규화는 재복제에도 유효.
+  - 호출 순서: TopUpTrays(복제)보다 먼저 실행해 복제본이 어긋난 값을 물려받지 않게 함.
+  - LoadFoods 직후 배치 결과 자동 검증(LogTrayLayout) 추가 — 품목별 슬롯/앵커/바운드 로그 + 바운드 침범 시 "⚠ 겹침 감지" 경고.
+  - 참고: 본편 Maps에도 같은 오버라이드가 있어 본편 서빙에서도 재현될 수 있음 — 팀 공유 필요 (본편 씬은 무수정 원칙상 건드리지 않음).

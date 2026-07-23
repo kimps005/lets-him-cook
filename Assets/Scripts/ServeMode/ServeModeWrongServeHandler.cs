@@ -15,6 +15,12 @@ namespace Scripts.ServeMode
     /// 강제 전달한다. 기존 코드 무수정 원칙 — 배치/퇴장은 본편 private 메서드
     /// (PlaceTrayOnTable/BecomeAngry/BeginLeaving)를 리플렉션으로 호출해 본편 규약을 재사용한다.
     /// 사람 서빙(F키)과 AI 서빙(InteractionSystem.Serve) 모두 같은 판정을 지나므로 양쪽에 적용된다.
+    ///
+    /// 번호 기준 판정 추가: 본편 서빙 판정은 음식 구성만 비교하고 번호표를 보지 않아,
+    /// 같은 메뉴를 주문한 두 손님에게 번호가 다른 트레이를 줘도 정상 결제된다.
+    /// 서빙 모드에서는 "번호가 곧 주문의 정체"이므로, 전달된 트레이의 번호표가 손님의
+    /// 주문 번호와 다르면 — 구성이 맞아 본편 서빙이 성공했더라도 — 오배식으로 취급한다
+    /// (식사 시작 에지를 감지해 결제 경로를 차단하고 화내며 퇴장시킨다).
     /// </summary>
     public class ServeModeWrongServeHandler : MonoBehaviour
     {
@@ -31,6 +37,13 @@ namespace Scripts.ServeMode
         private HashSet<Customer> _grumblingPrev = new HashSet<Customer>();
         private HashSet<Customer> _grumblingNow = new HashSet<Customer>();
 
+        // 직전 폴에서 식사(Eating) 상태였던 손님들 — 식사 시작 에지(번호 검사 시점) 검출용
+        private HashSet<Customer> _eatingPrev = new HashSet<Customer>();
+        private HashSet<Customer> _eatingNow = new HashSet<Customer>();
+
+        // 이미 오배식 처리(퇴장 예약)된 손님들 — 두 판정 경로의 중복 처리 방지
+        private readonly HashSet<Customer> _handled = new HashSet<Customer>();
+
         private IEnumerator Start()
         {
             var wait = new WaitForSeconds(POLL_INTERVAL);
@@ -41,26 +54,75 @@ namespace Scripts.ServeMode
             }
         }
 
-        /// <summary>이번 폴에서 새로 화남이 켜진(=방금 오배식을 당한) 손님을 찾아 강제 전달을 시도한다.</summary>
+        /// <summary>
+        /// 손님 상태를 폴링해 두 가지 에지를 처리한다:
+        /// ① 새로 화남(IsGrumbling) = 구성 불일치로 거절당한 직후 → 강제 전달
+        /// ② 새로 식사 시작(Eating) = 본편 서빙 성공 직후 → 트레이 번호표 검사
+        /// </summary>
         private void PollGrumbles()
         {
             _grumblingNow.Clear();
+            _eatingNow.Clear();
             foreach (Customer customer in Object.FindObjectsByType<Customer>(FindObjectsSortMode.None))
             {
-                if (!customer.IsGrumbling)
+                if (customer.IsGrumbling)
                 {
-                    continue;
+                    _grumblingNow.Add(customer);
+                    if (!_grumblingPrev.Contains(customer))
+                    {
+                        TryForceDeliver(customer);
+                    }
                 }
-                _grumblingNow.Add(customer);
 
-                if (!_grumblingPrev.Contains(customer))
+                if (customer.State == CustomerState.Eating)
                 {
-                    TryForceDeliver(customer);
+                    _eatingNow.Add(customer);
+                    if (!_eatingPrev.Contains(customer))
+                    {
+                        CheckServedTrayNumber(customer);
+                    }
                 }
             }
 
-            // 두 집합을 맞바꿔 재사용한다 (매 폴 새 컬렉션 할당 방지)
+            // 집합들을 맞바꿔 재사용한다 (매 폴 새 컬렉션 할당 방지)
             (_grumblingPrev, _grumblingNow) = (_grumblingNow, _grumblingPrev);
+            (_eatingPrev, _eatingNow) = (_eatingNow, _eatingPrev);
+
+            // 파괴된(퇴장 완료) 손님 참조 정리 — 처리 목록이 무한히 자라지 않게 한다
+            _handled.RemoveWhere(customer => customer == null);
+        }
+
+        /// <summary>
+        /// 방금 식사를 시작한 손님의 트레이 번호표를 검사한다 — 번호가 주문 번호와 다르면
+        /// (음식 구성이 맞아 본편 서빙이 성공했더라도) 오배식으로 취급한다:
+        /// 본편 결제 경로(UpdateEating 타이머 만료)를 봉인하고 잠깐 먹은 뒤 화내며 퇴장시킨다.
+        /// </summary>
+        private void CheckServedTrayNumber(Customer customer)
+        {
+            if (_handled.Contains(customer) || customer.CurrentOrder == null)
+            {
+                return; // 이미 오배식(구성 불일치) 경로로 처리된 손님이거나 검사 불가
+            }
+
+            try
+            {
+                GameObject deliveredTray = ServeModeReflection.GetField<GameObject>(customer, "_deliveredTray");
+                TrayOrderTag tag = deliveredTray != null ? deliveredTray.GetComponent<TrayOrderTag>() : null;
+                if (tag == null || tag.Number == customer.CurrentOrder.Number)
+                {
+                    return; // 번호 일치(정상 서빙) 또는 번호표 없음 — 본편 흐름(식사 후 결제)에 맡긴다
+                }
+
+                _handled.Add(customer);
+                ServeModeReflection.SetField(customer, "_stateTimer", float.MaxValue); // 결제·자연 퇴장 차단
+                StartCoroutine(FinishWrongMeal(customer));
+                Debug.Log($"[ServeModeWrongServeHandler] 번호 불일치 서빙: 트레이 No.{tag.Number} → " +
+                          $"주문 #{customer.CurrentOrder.Number} ({customer.name}) — 오배식 취급, 화내며 퇴장 예정");
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[ServeModeWrongServeHandler] 번호 검사 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+            }
         }
 
         /// <summary>화남 신호의 원인인 '음식 실린 트레이를 든 최근접 행위자'를 찾아 트레이를 강제 전달한다.</summary>
@@ -142,6 +204,7 @@ namespace Scripts.ServeMode
 
             // 식사 상태로 전환하되 타이머를 크게 잡아, 본편 UpdateEating이 스스로
             // 결제·퇴장하지 못하게 막는다 — 마무리는 아래 코루틴이 담당한다
+            _handled.Add(customer); // 식사 시작 에지의 번호 검사가 중복 개입하지 않도록 선등록
             ServeModeReflection.SetAutoProperty(customer, "State", CustomerState.Eating);
             ServeModeReflection.SetField(customer, "_stateTimer", float.MaxValue);
             StartCoroutine(FinishWrongMeal(customer));

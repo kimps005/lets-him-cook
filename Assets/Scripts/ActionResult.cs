@@ -31,6 +31,7 @@ namespace Scripts
         public const string REASON_INGREDIENT_NOT_COOKED = "ingredient_not_cooked"; // 굽지 않은 재료 (그릴 필요)
         public const string REASON_NOTHING_TO_PROCESS = "nothing_to_process";     // 가공대에 올려진 재료 없음
         public const string REASON_UNKNOWN_ACTION = "unknown_action";             // 정의되지 않은 액션 이름
+        public const string REASON_COOLDOWN = "cooldown";                         // interact 발화 후 쿨다운 중 (ai_prd.md §4.4)
 
         /// <summary>액션 성공 여부.</summary>
         public bool Success;

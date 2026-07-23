@@ -46,7 +46,13 @@ namespace Scripts
         [SerializeField] private KeyCode _debugInteractKey = KeyCode.F;
         [SerializeField] private float _debugMouseYawSensitivity = 2f;
 
+        [Header("상호작용 발화 쿨다운 (ai_prd.md §4.4)")]
+        [Tooltip("interact(F 상당) 발화 후 재발화까지의 대기 시간(초) — 연속 액션 청크의 다중 발화 방지")]
+        [SerializeField] private float _interactCooldownSeconds = 0.3f;
+
         private CharacterController _controller;
+        private AIActor _actor; // 서빙 공용 함수(ServingTray.TryServeFrom)에 넘길 행위자
+        private float _lastInteractTime = float.NegativeInfinity;
         private Vector2 _moveInput;
         private float _verticalVelocity;
         private PickupableItem _heldItem;
@@ -79,6 +85,7 @@ namespace Scripts
         private void Awake()
         {
             _controller = GetComponent<CharacterController>();
+            _actor = GetComponent<AIActor>();
 
             // 손 뼈대 미지정 시 캐릭터 리그 경로에서 자동 탐색한다. (Player_ItemPickup과 동일한 규약)
             if (_handBone == null)
@@ -274,11 +281,56 @@ namespace Scripts
             return true;
         }
 
+        /// <summary>
+        /// interact(F키 상당) 통합 진입점 — VLA a3 채널·디버그 F키·텔레옵 레코더가 모두 이 함수를
+        /// 경유해 학습-추론 상호작용 경로를 일치시킨다 (ai_prd.md §4.4). 손 상태로 분기한다:
+        /// 빈손 → 줍기(TryPickup) / 서빙 트레이 보유 → 서빙(ServingTray.TryServeFrom) /
+        /// 일반 아이템 보유 → 내려놓기(TryPlace).
+        /// 상승 에지 판정은 호출자 책임이고(키 입력은 GetKeyDown이 곧 에지, VLA 클라이언트는
+        /// a3 임계값 상승 에지 판정 후 호출), 발화 후 쿨다운은 이 함수가 공통 적용한다.
+        /// </summary>
+        public ActionResult TryInteract()
+        {
+            // 연속 청크에서 interact가 여러 프레임 켜져 있어도 한 번만 발화하도록 쿨다운으로 격리한다
+            if (Time.time - _lastInteractTime < _interactCooldownSeconds)
+            {
+                return ActionResult.Fail(ActionResult.REASON_COOLDOWN,
+                    "interact 쿨다운 중 (" + _interactCooldownSeconds + "초)");
+            }
+            _lastInteractTime = Time.time;
+
+            // 빈손: 범위 내 최근접 아이템 줍기
+            if (_heldItem == null)
+            {
+                return TryPickup()
+                    ? ActionResult.Ok(_heldItem.name + " 줍기", _heldItem.transform)
+                    : ActionResult.Fail(ActionResult.REASON_NOT_FOUND, "범위 내 주울 아이템 없음");
+            }
+
+            // 서빙 트레이 보유: 반경 내 번호·구성 일치 손님에게 서빙 (판정은 공용 함수가 담당)
+            ServingTray heldTray = _heldItem.GetComponent<ServingTray>();
+            if (heldTray != null)
+            {
+                if (_actor == null)
+                {
+                    return ActionResult.Fail(ActionResult.REASON_NOT_FOUND, "AIActor 컴포넌트 없음 — 서빙 불가");
+                }
+                return heldTray.TryServeFrom(_actor);
+            }
+
+            // 일반 아이템 보유: 조준 지점(윗면) 또는 전방 바닥에 내려놓기
+            string placedName = _heldItem.name;
+            return TryPlace()
+                ? ActionResult.Ok(placedName + " 내려놓기")
+                : ActionResult.Fail(ActionResult.REASON_NOT_FOUND, placedName + " 내려놓기 실패");
+        }
+
         // ─────────────────────────── 내부 로직 ───────────────────────────
 
         /// <summary>
-        /// 디버그 키보드 조작: WASD → SetMoveInput, 마우스 좌우 → RotateBy, F → 줍기/배치.
-        /// 실제 기능은 전부 public API를 경유하므로 VLM 연동 시 이 블록만 꺼지면 된다.
+        /// 디버그 키보드 조작: WASD → SetMoveInput, 마우스 좌우 → RotateBy, F → 통합 상호작용.
+        /// 실제 기능은 전부 public API(TryInteract 포함)를 경유하므로 VLM 연동 시 이 블록만 꺼지면 되고,
+        /// 텔레옵 레코더의 F키도 추론(a3)과 동일한 TryInteract 경로를 지난다.
         /// </summary>
         private void HandleDebugInput()
         {
@@ -287,14 +339,7 @@ namespace Scripts
 
             if (Input.GetKeyDown(_debugInteractKey))
             {
-                if (_heldItem == null)
-                {
-                    TryPickup();
-                }
-                else
-                {
-                    TryPlace();
-                }
+                TryInteract();
             }
         }
 

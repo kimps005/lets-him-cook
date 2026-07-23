@@ -4,6 +4,11 @@ using UnityEngine;
 namespace Scripts
 {
     /// <summary>
+    /// ⚠ 레거시 데모 전용 (ai_prd.md §4.5 격리 규칙): move_to가 엔진 내부 Transform 해석으로
+    /// 이동하므로 VLA의 관측 순수성(카메라·언어·로컬 상태 외 차단)과 양립할 수 없다.
+    /// - VLA 평가 씬과 출시 빌드에서는 이 컴포넌트(및 브리지)를 반드시 비활성화한다.
+    /// - 서버 장애 시 이 경로로 대체(fallback)하는 것을 금지한다 — 안전 정지가 유일한 장애 거동.
+    ///
     /// AI 직원의 명령 실행기 — 서버(VLM)에서 온 (action, objectId) 명령을 InteractionSystem의
     /// 공용 함수 호출로 번역한다. AI 경로에는 조준·시선 성공 조건이 없으며,
     /// 시선(FaceTarget)은 액션 성공이 확정된 뒤의 연출로만 재생되어 학습 데이터에 영향을 주지 않는다.

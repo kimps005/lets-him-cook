@@ -221,14 +221,20 @@ namespace Scripts
 
         /// <summary>
         /// 행위자(이 트레이를 든 사람)의 서빙 반경 안에서 음식을 기다리는 손님 중, 주문의 모든
-        /// 품목이 트레이 위에 있는 가장 가까운 손님에게 트레이째 전달한다 — F키/AI 공용 진입점.
+        /// 품목이 트레이 위에 있고 트레이 번호표(TrayOrderTag)와 주문 번호가 일치하는 가장 가까운
+        /// 손님에게 트레이째 전달한다 — F키/AI 공용 진입점 (번호 일치는 팀 결정, ai_prd.md §13-2).
+        /// 번호표가 없는 트레이(태그 시스템 밖 — ServeMode 등)는 번호 검사를 생략하고,
+        /// 번호 미배정(NUMBER_NONE)은 어떤 주문 번호와도 불일치로 본다 (번호 지정이 서빙의 전제).
         /// 트레이는 손에서 떠나 손님 앞 테이블 위에 놓이고, 식사가 끝나면 음식만 사라지고
         /// 트레이만 남는다 (Customer.FinishMeal이 콜라이더를 되살린다).
-        /// 실패 사유: no_customer(반경 내 주문 전 품목 일치 대기 손님 없음).
+        /// 실패 사유: no_customer(반경 내 품목·번호 일치 대기 손님 없음) / wrong_item(오답 서빙).
         /// (호출 시에만 탐색하므로 매 프레임 비용 없음)
         /// </summary>
         public ActionResult TryServeFrom(Actor actor)
         {
+            // 번호 대조 기준 — TrayStation이 런타임 부착하므로 본편 트레이는 항상 갖고 있다
+            TrayOrderTag orderTag = GetComponent<TrayOrderTag>();
+
             Customer target = null;
             int[] targetSlots = null;
             float bestSqrDistance = _serveRange * _serveRange;
@@ -251,7 +257,10 @@ namespace Scripts
                     nearestSqrDistance = delta.sqrMagnitude;
                     nearestWaiting = customer;
                 }
-                if (delta.sqrMagnitude <= bestSqrDistance && TryMatchOrderSlots(customer.CurrentOrder, out int[] slots))
+                // 번호표가 있으면 주문 번호까지 일치해야 서빙 대상이다 (구성 일치만으로는 불충분)
+                if (delta.sqrMagnitude <= bestSqrDistance
+                    && (orderTag == null || orderTag.Number == customer.CurrentOrder.Number)
+                    && TryMatchOrderSlots(customer.CurrentOrder, out int[] slots))
                 {
                     bestSqrDistance = delta.sqrMagnitude;
                     target = customer;
@@ -265,13 +274,19 @@ namespace Scripts
                 // (인내심 차감 + 화남 리액션 — 트레이와 음식은 손에 그대로 유지된다)
                 if (nearestWaiting != null && HasAnyLoadedItem())
                 {
+                    // 실패 원인 구분(구성/번호)을 로그에 남긴다 — 번호 미배정도 불일치로 표기된다
+                    string numberInfo = orderTag == null
+                        ? ""
+                        : " [트레이 번호=" + (orderTag.Number == TrayOrderTag.NUMBER_NONE ? "미배정" : orderTag.Number.ToString())
+                          + ", 손님 번호=" + nearestWaiting.CurrentOrder.Number + "]";
                     nearestWaiting.OnWrongOrderServed();
                     return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
-                        nearestWaiting.name + "의 주문(" + nearestWaiting.CurrentOrder.GetSummary() + ")과 트레이 구성이 다름 — 손님이 화남");
+                        nearestWaiting.name + "의 주문(" + nearestWaiting.CurrentOrder.GetSummary() + ")과 트레이 구성 또는 번호가 다름"
+                        + numberInfo + " — 손님이 화남");
                 }
 
                 return ActionResult.Fail(ActionResult.REASON_NO_CUSTOMER,
-                    "반경 " + _serveRange + "m 내에 주문 전 품목(세트면 3개)이 트레이에 갖춰진 대기 손님 없음");
+                    "반경 " + _serveRange + "m 내에 주문 전 품목(세트면 3개)과 번호가 트레이와 일치하는 대기 손님 없음");
             }
 
             // 트레이를 손에서 내려놓고 통째로 손님 앞 테이블에 배치한다 — 음식은 슬롯 앵커의

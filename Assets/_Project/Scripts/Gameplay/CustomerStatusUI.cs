@@ -26,7 +26,6 @@ namespace Gameplay
         private static Sprite _angerMarkSprite;
 
         private Customer _customer;
-        private UnityEngine.Camera _mainCamera;
         private Transform _canvasRoot;
         private GameObject _numberBadgeRoot;
         private Image _numberBadgeBackground;
@@ -41,10 +40,18 @@ namespace Gameplay
             BuildCanvas();
         }
 
-        private void Start()
+        private void OnEnable()
         {
-            // 매 프레임 Camera.main 탐색을 피하기 위해 1회 캐싱한다
-            _mainCamera = UnityEngine.Camera.main;
+            // 멀티 카메라 빌보드: 각 카메라의 렌더링 직전에 그 카메라 기준으로 회전시킨다.
+            // Camera.main 1회 캐싱 방식은 AI 관측 카메라(AICamera, Untagged)에서 배지가
+            // 비스듬히 찍히는 문제가 있어(ai_prd.md §13-1) 카메라별 콜백으로 교체했다.
+            UnityEngine.Camera.onPreCull += OrientToCamera;
+        }
+
+        private void OnDisable()
+        {
+            // 손님 파괴·비활성 시 정적 이벤트 구독을 반드시 해제한다 (파괴된 인스턴스 호출 방지)
+            UnityEngine.Camera.onPreCull -= OrientToCamera;
         }
 
         private void Update()
@@ -78,14 +85,20 @@ namespace Gameplay
             _gaugeFill.fillAmount = 1f - _customer.PatienceNormalized;
         }
 
-        private void LateUpdate()
+        /// <summary>
+        /// 렌더링 직전 카메라별로 호출되는 빌보드 처리 — 지금 렌더링하려는 카메라와 같은
+        /// 방향을 바라보게 회전시켜, 메인 카메라·AI 관측 카메라·씬뷰 모두 정면으로 보이게 한다.
+        /// 컬링 전에 회전해야 하므로 onPreRender가 아닌 onPreCull을 사용한다.
+        /// </summary>
+        private void OrientToCamera(UnityEngine.Camera renderCamera)
         {
-            // 어느 각도에서든 정면으로 보이도록 카메라와 같은 방향을 바라보는 빌보드 처리
-            if (_mainCamera == null || _canvasRoot == null)
+            // 게임·씬뷰 카메라만 처리한다 (머티리얼 프리뷰 등 부수 카메라 제외)
+            if (_canvasRoot == null
+                || (renderCamera.cameraType != CameraType.Game && renderCamera.cameraType != CameraType.SceneView))
             {
                 return;
             }
-            _canvasRoot.rotation = _mainCamera.transform.rotation;
+            _canvasRoot.rotation = renderCamera.transform.rotation;
         }
 
         /// <summary>월드 스페이스 캔버스(배지 + 원형 게이지 + 번호 + 화남 표시)를 코드로 조립한다.</summary>

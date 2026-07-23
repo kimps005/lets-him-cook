@@ -372,3 +372,40 @@
   - FR-7: 방안 B를 상위층 대조(VLM 시각 대조 또는 엔진 상태 조회) + 목표 좌표 주입 이동으로 재정의
   - §6: M0 게이트에 배지 판독 확인 추가, M3 과제를 고정 지점 이동으로 변경, M7·전환 비용 문구 갱신
   - §7·§9·§10: 배지 판독 리스크 격상, 미결 사항 7번(대조 수단 선택) 추가, 선행 작업 2번을 랜드마크 배치→배지 관측 정비(빌보드 수정·가독성 점검)로 교체
+
+---
+
+## 📌 12단계: 0단계 선행 작업 착수 — 배지 빌보드 멀티 카메라 수정 및 판독성 실측
+
+### 사용자 지시 프롬프트
+> 그럼 이제 뭐부터 해야할까 → a부터 하자 씬 AI_Maps에서 진행해줘 → 일단 해줘
+
+### 기술적 해결책 및 ADR 요약
+- 진단: AI_Maps 씬에는 Main Camera(tag=MainCamera)와 AICamera(Untagged, AI 관측용) 두 대가 공존하는데, CustomerStatusUI가 Camera.main을 Start에서 1회 캐싱해 그 방향으로만 배지를 회전 → AI 관측 프레임에서 배지가 비스듬히 찍힘 (ai_prd.md §13-1 문제 재현 확인).
+- 해결: 빌트인 파이프라인의 Camera.onPreCull 정적 이벤트 구독으로 교체 — 각 카메라의 렌더링(컬링) 직전에 해당 카메라 기준으로 캔버스를 회전시키는 멀티 카메라 표준 빌보드 패턴. Main Camera·AICamera·씬뷰가 각자 정면으로 보게 되어 특정 카메라 참조·씬별 분기 없이 플레이어 씬(Maps)과 코드 공유. OnEnable/OnDisable에서 구독/해제로 파괴된 인스턴스 호출 방지, Game/SceneView 타입 외 카메라(프리뷰 등)는 제외.
+- 판독성 실측(AICamera, 512px 다운샘플): 정면·45도 측면 모두 배지 정면 표시 확인(빌보드 수정 검증 통과). 숫자 판독은 8m 가능 / 12m 경계 / 19.4m(홀 반대편) 불가 — 학습 해상도 후보(§15-4) 결정과 배지 크기·대비 상향(§10 리스크 대응) 논의의 입력 데이터로 보고.
+
+### 🕒 [2026-07-23 15:59] - CustomerStatusUI 배지 빌보드 멀티 카메라 수정 (0단계 선행 작업 1번)
+- **변경 목적**: AI 관측 카메라(AICamera)에서 손님 배지가 비스듬히 찍히는 문제 해결 — 배지는 서빙 탐색의 유일한 시각 근거이므로 VLA 학습 데이터 품질에 직결 (ai_prd.md §13-1)
+- **수정/추가된 파일**:
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정)
+- **세부 변경점**:
+  - Start의 Camera.main 1회 캐싱 및 _mainCamera 필드 제거
+  - LateUpdate 단일 카메라 빌보드 → Camera.onPreCull 구독 기반 카메라별 빌보드(OrientToCamera)로 교체
+  - OnEnable/OnDisable 구독·해제 추가, Game/SceneView 카메라 타입만 처리
+  - 플레이 모드 검증: 정면 5m·대각 45도·원거리 19.4m에서 AICamera 프레임 캡처로 배지 정면 표시 확인, 컴파일 에러·콘솔 에러 0건
+  - 판독성 실측 결과(512px): 8m 판독 가능 / 12m 경계 / 19.4m 불가 → 카메라 해상도(§15-4)·배지 크기 상향 논의 필요
+
+### 🕒 [2026-07-23 16:10] - 0단계 선행 작업 2~4번: 서빙 번호 일치·interact 통합 진입점·AIExecutor 격리 표기
+- **변경 목적**: ai_prd.md §13 선행 작업 잔여 3건 이행 — 서빙 성공 판정에 번호 대조 추가(팀 결정 §13-2), VLA a3 채널·디버그 F키·텔레옵 레코더가 공유할 상호작용 단일 진입점 신설(§4.4), 레거시 경로 격리 표기(§4.5)
+- **수정/추가된 파일**:
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정)
+  - [AI_Movement.cs](file:///C:/mainproject/Assets/Scripts/AI_Movement.cs) (수정)
+  - [ActionResult.cs](file:///C:/mainproject/Assets/Scripts/ActionResult.cs) (수정)
+  - [AIExecutor.cs](file:///C:/mainproject/Assets/Scripts/AIExecutor.cs) (수정 — 주석만)
+- **세부 변경점**:
+  - ServingTray.TryServeFrom: 손님 매칭 조건에 TrayOrderTag.Number == Customer.CurrentOrder.Number 대조 추가. 태그 없는 트레이는 검사 생략(ServeMode 회귀 방지 — TryServeFrom 호출자는 플레이어 F키와 InteractionSystem.Serve뿐임을 확인), 번호 미배정(NUMBER_NONE)은 불일치 처리. 오답 서빙 메시지에 트레이/손님 번호 병기
+  - AI_Movement.TryInteract 신설: 빈손→TryPickup / 서빙 트레이→TryServeFrom(AIActor) / 일반 아이템→TryPlace 분기 + 발화 후 쿨다운(직렬화 0.3초) 내장. HandleDebugInput의 F키를 TryInteract 경유로 교체(학습-추론 경로 일치). ActionResult에 REASON_COOLDOWN 상수 추가
+  - AIExecutor: 클래스 주석에 레거시 데모 전용·VLA 평가 씬/출시 빌드 비활성 대상·fallback 금지 명시 (씬 컴포넌트 비활성화는 VLA 평가 씬 분리 시점에 적용 예정)
+  - 검증: 컴파일·콘솔 에러 0건. 플레이 모드 스모크 — 빈손 발화 not_found, 즉시 재발화 cooldown, 트레이 보유 발화 시 TryServeFrom 위임·신규 실패 메시지(no_customer, 품목+번호 기준) 확인. 번호 불일치 오답 서빙의 엔드투엔드 검증(조리 음식 필요)은 FR-6 파이프라인 테스트에서 수행 예정
+- **팀 공지 필요**: 번호 일치 규칙은 플레이어 서빙에도 적용됨 — 트레이 번호 미지정 시 서빙 불가로 게임 난이도 상승

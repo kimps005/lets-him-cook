@@ -28,6 +28,9 @@ namespace Scripts.ServeMode
         [Tooltip("서빙 모드에서 필요한 총 트레이 수 — 씬 스택이 부족하면 시작 시 복제해 채운다 (큐 4 + 순환분)")]
         [SerializeField] private int _targetTrayCount = 8;
 
+        [Tooltip("깔개(빨간 매트)가 빈 뒤 다음 트레이가 깔개로 올라가기까지의 지연(초)")]
+        [SerializeField] private float _matAdvanceDelay = 5f;
+
         private TrayStation _station;
         private ServingMat _mat;
         private CustomerSpawner _menuSource; // 오배식 케이스에서 '다른 메뉴'를 고를 때 쓰는 메뉴 목록의 출처
@@ -50,6 +53,9 @@ namespace Scripts.ServeMode
         // 주방 배식 대기열 — 주문 접수 순서를 그대로 보존한다 (단일 디스패처가 순서대로 처리)
         private readonly Queue<Order> _pendingServeOrders = new Queue<Order>();
         private Coroutine _dispatcher;
+
+        // 깔개 이동 지연 타이머 — '깔개 비어 있음 + 맨 앞 트레이 대기'가 시작된 시각 (미충족이면 -1)
+        private float _matReadySince = -1f;
 
         private void Start()
         {
@@ -234,19 +240,33 @@ namespace Scripts.ServeMode
         /// </summary>
         private void AdvanceQueue()
         {
-            // 1) 깔개가 비었고 맨 앞자리에 트레이가 있으면 깔개로 이동 (선입선출의 '출구')
+            // 1) 깔개가 비었고 맨 앞자리에 트레이가 있으면 깔개로 이동 (선입선출의 '출구').
+            //    단, 조건 충족 시점부터 지연 시간(_matAdvanceDelay)이 지나야 올라간다 —
+            //    메뉴가 깔개(빨간 매트)에 너무 빨리 올라오지 않게 하는 요구사항
             if (_mat.CurrentTray == null && _placedTrays.Length > 0 && _placedTrays[0] != null)
             {
-                PickupableItem front = _placedTrays[0];
-                _placedTrays[0] = null;
-                try
+                if (_matReadySince < 0f)
                 {
-                    PlaceTrayOnMat(front);
+                    _matReadySince = Time.time; // 지연 카운트 시작
                 }
-                catch (System.Exception e)
+                else if (Time.time - _matReadySince >= _matAdvanceDelay)
                 {
-                    Debug.LogError($"[ServingCounterManager] 깔개 이동 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+                    _matReadySince = -1f;
+                    PickupableItem front = _placedTrays[0];
+                    _placedTrays[0] = null;
+                    try
+                    {
+                        PlaceTrayOnMat(front);
+                    }
+                    catch (System.Exception e)
+                    {
+                        Debug.LogError($"[ServingCounterManager] 깔개 이동 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
+                    }
                 }
+            }
+            else
+            {
+                _matReadySince = -1f; // 조건이 깨지면(깔개 사용 중/대기 트레이 없음) 타이머 리셋
             }
 
             // 2) 빈 자리를 앞으로 당겨 압축한다 — 순서(먼저 주문한 트레이가 앞)는 그대로 유지된다
@@ -433,6 +453,15 @@ namespace Scripts.ServeMode
             List<MenuItemData> menus = BuildServeMenus(order, serveCase.isWrongFood);
             LoadFoods(trayPickup.GetComponent<ServingTray>(), menus);
 
+            // 6) 대기줄(배치 자리) 트레이 잠금 — 콜라이더를 꺼서 플레이어 조준(레이캐스트)과
+            //    AI 탐색(HasEnabledCollider 검사) 양쪽에서 집기 대상에서 제외한다.
+            //    깔개(빨간 매트)로 올라갈 때 PlaceTrayOnMat이 콜라이더를 되살리므로,
+            //    결과적으로 깔개 위 트레이만 집을 수 있다 (요구사항: 빨간 부분만 AI 접근 허용)
+            foreach (Collider trayCollider in trayPickup.GetComponentsInChildren<Collider>())
+            {
+                trayCollider.enabled = false;
+            }
+
             Debug.Log($"[ServingCounterManager] 배식 완료: 주문 #{order.Number} → 자리 {spotIndex + 1}번, " +
                       $"표시 번호 {serveCase.displayedNumber}" +
                       (serveCase.IsWrongNumber ? " (오입력!)" : "") +
@@ -522,6 +551,7 @@ namespace Scripts.ServeMode
                     if (burger != null)
                     {
                         burger.transform.SetParent(anchor, true); // 적층 정렬(월드 기준)을 유지한 채 부착
+                        RemoveFoodColliders(burger);
                         loadedItems[slotIndex] = burger.GetComponent<PickupableItem>();
                         continue;
                     }
@@ -556,6 +586,7 @@ namespace Scripts.ServeMode
                 food.name = foodName;
                 food.transform.localPosition = Vector3.zero;
                 food.transform.localRotation = Quaternion.identity;
+                RemoveFoodColliders(food);
 
                 PickupableItem foodPickup = food.GetComponent<PickupableItem>();
                 if (foodPickup == null)
@@ -563,6 +594,19 @@ namespace Scripts.ServeMode
                     foodPickup = food.AddComponent<PickupableItem>();
                 }
                 loadedItems[slotIndex] = foodPickup;
+            }
+        }
+
+        /// <summary>
+        /// 자동 배식 음식의 콜라이더를 제거한다 — 음식이 조준(레이캐스트) 대상이 되면
+        /// 트레이 대신 음식만 따로 집히는 문제(예: 감자튀김)가 생기므로, 트레이+음식이
+        /// 항상 한 덩어리로 들리도록 조준은 트레이 자신의 콜라이더에만 맞게 한다.
+        /// </summary>
+        private static void RemoveFoodColliders(GameObject food)
+        {
+            foreach (Collider foodCollider in food.GetComponentsInChildren<Collider>(true))
+            {
+                Destroy(foodCollider);
             }
         }
 
@@ -626,10 +670,7 @@ namespace Scripts.ServeMode
                     stackTopY = layerRenderer.bounds.max.y;
                 }
 
-                foreach (Collider layerCollider in layer.GetComponentsInChildren<Collider>())
-                {
-                    layerCollider.enabled = true;
-                }
+                // 층 콜라이더는 켜지 않는다 — 적재 직후 RemoveFoodColliders가 제거한다 (트레이째 픽업 규약)
             }
 
             PickupableItem burgerPickup = burger.AddComponent<PickupableItem>();

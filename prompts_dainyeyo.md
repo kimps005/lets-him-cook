@@ -325,3 +325,39 @@
 - **변경 목적**: 같은 세트 메뉴가 트레이에 따라 겹치기도 안 겹치기도 하는 간헐 문제. 씬 트레이 9개 슬롯 앵커 전수 조사 결과 전부 팀원 최종값(-0.34/-0.06/0.28)으로 정상 — 씬 데이터 문제 아님. 남은 용의자: 버거 조립 층 정렬 or 슬롯 오배정.
 - **수정/추가된 파일**: [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
 - **세부 변경점**: 적재 시 트레이 이름·배정 슬롯·앵커 로컬 x를 콘솔에 남기는 진단 로그 추가 — 겹침 재현 시 슬롯 오배정 여부를 즉시 판별 가능.
+
+## 📌 3단계: 서빙 모드 조작 단순화 및 배식·오배식 규칙 개편
+
+**사용자 지시 프롬프트 원문:**
+> servemode 씬에서 작업 할 거야. 수정 사항은
+> 1. 댄스 모드 뻬기
+> 2. 스태미너 없애기, 달리기, 점프
+> 3. 배선대에 자동으로 메뉴 순차적으로 올라가는 거 3초?? 정도 늦게 올라가게 하기
+> 4. 배선대 위 트레이에 있는 메뉴는 합쳐져서 들 수 있게 (콜라는 안그러는 것 같은데 감자튀김이 따로 들어짐)
+> 4-1 감자튀김이랑 햄버거 겹치는 거
+> 5. 빨간색 표시된 부분만 ai가 건드릴 수 있도록 설정
+> 잘못된 메뉴를 전달했을 때: 손님에게 잘못된 메뉴를 줌 → 잘못된 메뉴주면 먹고 화내면서 바로 나감(빈 트레이 남기고)
+
+(후속 확인: 2번은 달리기·점프까지 제거, 3번은 "깔개로 트레이가 밀려 올라가는 이동"을 5초 지연, 5번의 빨간 부분 = 배선대 깔개(ServingMat) 스크린샷 확인)
+
+**에이전트의 기술적 해결책 및 ADR 요약:**
+- 기존 코드 무수정 원칙 유지 — 전부 ServeMode 전용 파일(신규 2, 수정 2)로 처리.
+- 조작 단순화: 신규 ServeModePlayerTweaks가 본편 Player_Movement의 직렬화 필드(_danceKey/_dashKey/_jumpHeight/_jumpStaminaCost)를 리플렉션으로 주입해 댄스·대쉬·점프를 비활성화 (필드는 매 프레임 재독되므로 시작 시 1회 주입으로 충분). 스태미너 UI는 오브젝트 비활성화로 숨김.
+- 깔개 이동 지연: AdvanceQueue에 "깔개 빔 + 맨 앞 트레이 존재" 조건 충족 시점부터 5초(인스펙터 조절) 타이머를 두는 방식 — 조건이 깨지면 리셋되는 단순 상태 기계.
+- 트레이째 픽업: 오배식 원인은 자동 적재 음식(Packed_Fries 등)의 콜라이더가 조준 레이를 가로채는 것 — 자동 적재 음식의 콜라이더를 제거해 조준이 항상 트레이에 맞게 함 (본편의 "트레이 위 음식 개별 집기"는 서빙 모드에서 불필요).
+- 깔개 전용 접근(빨간 부분): 본편 AI 탐색(InteractionSystem)과 플레이어 조준 모두 "켜진 콜라이더 없는 아이템 제외" 규약을 공유하는 점을 이용 — 배치 자리 트레이는 콜라이더를 꺼서 잠그고, 깔개로 올라갈 때(PlaceTrayOnMat) 되살려 깔개 위 트레이만 집을 수 있게 함. 기존 코드 수정 0건.
+- 오배식 전달: 본편은 주문 불일치 트레이를 거절(TryServeFrom 실패 + IsGrumbling 점화)하므로, 신규 ServeModeWrongServeHandler가 IsGrumbling 상승 에지를 0.1초 폴링으로 감지 → 근처에서 음식 실린 트레이를 든 행위자를 찾아 본편 규약(PlaceTrayOnTable/ReceiveMeal 리플렉션 재사용)으로 강제 전달 → 3초 식사(State=Eating 강제, 타이머 봉인으로 본편 결제 경로 차단) → 주문 취소(결제 없음) + BecomeAngry/BeginLeaving 호출로 화내며 즉시 퇴장, FinishMeal 규약에 따라 빈 트레이만 테이블에 남음. 사람 서빙(F)과 AI 서빙(InteractionSystem.Serve)이 같은 판정을 지나므로 양쪽 모두 적용.
+- 4-1(감튀·버거 겹침)은 원인 미확정 — 기존 진단 로그 유지, 음식 개별 집기 차단으로 유력 경로 하나 제거. 재현 시 로그로 슬롯 오배정 판별 예정.
+
+### 🕒 [2026-07-23 12:48] - 서빙 모드 조작 단순화·깔개 규칙·오배식 퇴장 구현
+- **변경 목적**: 데이터 수집 환경 정리 — 불필요 동작(댄스/대쉬/점프) 제거, 깔개(빨간 매트) 중심의 트레이 접근 규칙 확립, 오배식 시 손님 반응(먹고 화내며 퇴장) 추가.
+- **수정/추가된 파일**:
+  - [ServeModePlayerTweaks.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModePlayerTweaks.cs) (신규) — 댄스/대쉬/점프 비활성화(리플렉션 주입) + 스태미너 UI 숨김
+  - [ServeModeWrongServeHandler.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeWrongServeHandler.cs) (신규) — 오배식 트레이 강제 전달 → 3초 식사 → 주문 취소 + 화내며 퇴장(빈 트레이 남김)
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정) — 깔개 이동 5초 지연(_matAdvanceDelay), 자동 적재 음식 콜라이더 제거(트레이째 픽업), 배치 자리 트레이 콜라이더 잠금(깔개 위만 집기 가능)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정) — 신규 컴포넌트 2종 자동 부착
+- **세부 변경점**:
+  - AdvanceQueue: 깔개가 비고 다음 트레이가 준비된 시점부터 5초 경과 후에만 깔개로 이동 (조건 깨지면 타이머 리셋)
+  - LoadFoods/BuildAssembledBurger: 적재 음식 콜라이더 전부 제거 — 조준 레이가 항상 트레이에 맞아 세트가 한 덩어리로 들림 (감튀만 따로 집히던 문제 해결)
+  - SpawnCompletedTray: 배치 자리 트레이 콜라이더 비활성화 — 플레이어 조준·AI 탐색 양쪽에서 대기줄 트레이 집기 차단, PlaceTrayOnMat이 복원
+  - 오배식 판정 신호(IsGrumbling)를 이용해 기존 코드 수정 없이 사람/AI 서빙 양쪽에 새 반응 적용

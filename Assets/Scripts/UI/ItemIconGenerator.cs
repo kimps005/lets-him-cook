@@ -105,7 +105,44 @@ namespace Scripts.UI
             RenderTexture renderTexture = RenderTexture.GetTemporary(
                 ICON_SIZE, ICON_SIZE, 16, RenderTextureFormat.ARGB32);
             iconCamera.targetTexture = renderTexture;
+
+            // 씬의 시간대(저녁의 어두운 태양광/주변광)와 무관하게 아이콘 색이 항상 같도록,
+            // 촬영하는 동안만 씬 라이트를 전부 끄고 고정 스튜디오 조명·주변광으로 교체한다.
+            // Render()는 동기 호출이라 이 교체는 게임 화면에 전혀 보이지 않는다.
+            List<Light> disabledLights = new List<Light>();
+            foreach (Light sceneLight in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
+            {
+                if (sceneLight.enabled)
+                {
+                    sceneLight.enabled = false;
+                    disabledLights.Add(sceneLight);
+                }
+            }
+
+            GameObject lightObject = new GameObject("ItemIconLight");
+            Light studioLight = lightObject.AddComponent<Light>();
+            studioLight.type = LightType.Directional;
+            studioLight.color = Color.white;
+            studioLight.intensity = 1f;
+            studioLight.shadows = LightShadows.None;
+            lightObject.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+
+            float previousAmbientIntensity = RenderSettings.ambientIntensity;
+            RenderSettings.ambientIntensity = 1f;
+
             iconCamera.Render();
+
+            // 촬영 직후 조명 상태를 원상복구한다 — 지연 파괴(Destroy)를 쓰면 이 프레임의
+            // 본 화면 렌더링에 스튜디오 조명이 새어 들어가므로 즉시 파괴한다.
+            RenderSettings.ambientIntensity = previousAmbientIntensity;
+            foreach (Light disabledLight in disabledLights)
+            {
+                if (disabledLight != null)
+                {
+                    disabledLight.enabled = true;
+                }
+            }
+            Object.DestroyImmediate(lightObject);
 
             // RenderTexture의 픽셀을 CPU 측 Texture2D로 복사한다(ReadPixels는 활성 RT 기준으로 동작).
             RenderTexture previousActive = RenderTexture.active;

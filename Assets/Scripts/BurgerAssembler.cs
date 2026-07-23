@@ -409,23 +409,20 @@ namespace Scripts
         {
             // 새 재료의 바닥이 현재 스택 꼭대기(비었으면 슬롯 앵커 높이)에 오도록 기준 높이를 잡는다
             float baseY = anchor.y;
-            if (state.Items.Count > 0)
+            if (state.Items.Count > 0 &&
+                PickupableItem.TryGetCombinedBounds(state.Items[state.Items.Count - 1].transform, out Bounds topBounds))
             {
-                Renderer topRenderer = state.Items[state.Items.Count - 1].GetComponentInChildren<Renderer>();
-                if (topRenderer != null)
-                {
-                    baseY = topRenderer.bounds.max.y;
-                }
+                baseY = topBounds.max.y;
             }
 
             item.transform.position = new Vector3(anchor.x, baseY, anchor.z);
 
-            Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
-            if (itemRenderer != null)
+            // 베이컨(스트립 2개)처럼 메시가 여러 개인 재료도 "전체 중심"이 앵커에 오도록 합산 바운드로 정렬한다
+            if (PickupableItem.TryGetCombinedBounds(item.transform, out Bounds itemBounds))
             {
-                Vector3 boundsOffset = itemRenderer.bounds.center - item.transform.position;
+                Vector3 boundsOffset = itemBounds.center - item.transform.position;
                 item.transform.position -= new Vector3(boundsOffset.x, 0f, boundsOffset.z);
-                item.transform.position += Vector3.up * (baseY + 0.002f - itemRenderer.bounds.min.y);
+                item.transform.position += Vector3.up * (baseY + 0.002f - itemBounds.min.y);
             }
         }
 

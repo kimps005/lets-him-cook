@@ -28,6 +28,7 @@ namespace Gameplay
         private const float OPEN_HOUR = 10f;
         private const float LAST_ORDER_HOUR = 17.5f;
         private const float CLOSE_HOUR = 18f;
+        private const float MIDNIGHT_HOUR = 24f;
 
         [Header("단계별 현실 소요 시간(분)")]
         [Tooltip("준비 시간(08~10시)이 현실에서 걸리는 분")]
@@ -35,6 +36,9 @@ namespace Gameplay
 
         [Tooltip("영업 시간(10~18시)이 현실에서 걸리는 분")]
         [SerializeField] private float _openRealMinutes = 10f;
+
+        [Tooltip("마감 후 시간(18~24시)이 현실에서 걸리는 분 — 24시까지 귀가하지 않으면 길에서 쓰러진다")]
+        [SerializeField] private float _closedRealMinutes = 5f;
 
         [Header("테스트 키")]
         [Tooltip("준비 단계에서 누르면 즉시 10:00 오픈으로 점프 (테스트용)")]
@@ -83,7 +87,11 @@ namespace Gameplay
         /// <summary>취침 후 새로운 날(08:00)이 시작될 때 발행 — 택배 배달 등이 구독한다.</summary>
         public event Action DayStarted;
 
+        /// <summary>자정(24:00) 도달 시 1회 발행 — 귀가 실패(노숙 쓰러짐) 연출이 구독한다.</summary>
+        public event Action MidnightReached;
+
         private bool _lastOrderNotified;
+        private bool _midnightNotified;
 
         private void Awake()
         {
@@ -153,9 +161,11 @@ namespace Gameplay
                 Time.timeScale = targetTimeScale;
             }
 
-            // 마감 단계에서는 시계가 멈춘다 — 취침(SleepToNextDay)으로만 다음날로 넘어간다
+            // 마감 단계: 자정까지 시계가 계속 흐른다 — 24시 전에 취침(SleepToNextDay)하지 않으면
+            // MidnightReached가 발행되어 노숙 쓰러짐 연출로 이어진다
             if (Phase == DayPhase.Closed)
             {
+                UpdateClosedClock();
                 return;
             }
 
@@ -207,12 +217,40 @@ namespace Gameplay
         }
 
         /// <summary>
+        /// 마감(18~24시) 동안 시계를 진행시킨다. 자정에 도달하면 시계를 24:00에 고정하고
+        /// MidnightReached를 1회 발행한다 — 이후 취침 처리로만 다음날로 넘어간다.
+        /// </summary>
+        private void UpdateClosedClock()
+        {
+            if (_midnightNotified)
+            {
+                return; // 자정 도달 후에는 쓰러짐 연출(강제 취침)을 기다린다
+            }
+
+            float hoursPerSecond = (MIDNIGHT_HOUR - CLOSE_HOUR) / (Mathf.Max(0.1f, _closedRealMinutes) * 60f);
+            if (Input.GetKey(_debugClockFastKey))
+            {
+                hoursPerSecond *= Mathf.Max(1f, _debugClockFastMultiplier); // F7 시계 배속은 마감 시간대에도 동작
+            }
+            CurrentHour += hoursPerSecond * Time.deltaTime;
+
+            if (CurrentHour >= MIDNIGHT_HOUR)
+            {
+                CurrentHour = MIDNIGHT_HOUR;
+                _midnightNotified = true;
+                Debug.Log("[TimeManager] 자정(24:00) — 플레이어 귀가 실패, 노숙 쓰러짐");
+                MidnightReached?.Invoke();
+            }
+        }
+
+        /// <summary>
         /// 취침 처리: 다음날 08:00으로 넘어간다 (Home_Entrance의 암전 중에 호출된다).
         /// 마감 전이거나 처리 안 된 주문이 남아 있으면 무시한다 — 받은 주문은 다 처리해야 퇴근할 수 있다.
+        /// 단, 자정 강제 취침(force)은 이 조건을 건너뛴다 — 남은 주문은 호출부가 미리 취소한다.
         /// </summary>
-        public void SleepToNextDay()
+        public void SleepToNextDay(bool force = false)
         {
-            if (!CanSleep)
+            if (!force && !CanSleep)
             {
                 if (Phase == DayPhase.Closed)
                 {
@@ -225,6 +263,7 @@ namespace Gameplay
             CurrentHour = DAY_START_HOUR;
             Phase = DayPhase.Preparation;
             _lastOrderNotified = false;
+            _midnightNotified = false;
 
             // 하루 통계 리셋 — 취침 정산서(Home_Entrance)는 이 호출 "전"에 오늘 값을 읽어 표시한다
             DailyStats.ResetDay();

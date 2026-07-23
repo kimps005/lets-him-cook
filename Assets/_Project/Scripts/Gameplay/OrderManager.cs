@@ -46,12 +46,32 @@ namespace Gameplay
             Instance = this;
         }
 
+        private void Start()
+        {
+            // 주문 번호는 날짜별로 독립 — 새 아침이 시작될 때마다 1번부터 다시 발급한다
+            if (TimeManager.Instance != null)
+            {
+                TimeManager.Instance.DayStarted += HandleDayStarted;
+            }
+        }
+
         private void OnDestroy()
         {
             if (Instance == this)
             {
                 Instance = null;
             }
+
+            if (TimeManager.Instance != null)
+            {
+                TimeManager.Instance.DayStarted -= HandleDayStarted;
+            }
+        }
+
+        /// <summary>새 아침: 번호표 발급기를 1번으로 되돌린다.</summary>
+        private void HandleDayStarted()
+        {
+            _nextOrderNumber = 1;
         }
 
         /// <summary>손님의 단품 주문을 접수하고 번호표를 발급해 큐에 넣는다.</summary>

@@ -670,7 +670,10 @@ namespace Gameplay
             }
             _passedApproach = _seat == null || _hasSeatEntry; // 좌석이 없으면 접근점 경유 없이 바로 정문으로 나간다
             _passedSeatEntry = false; // 좌석 진입 지점도 역방향으로 재사용
-            _doorIndex = _doorPath.Length - 1; // 정문 경유지를 역방향(매장 안→길가)으로 재사용
+            // 정문 경유지를 역방향(매장 안→길가)으로 재사용한다. 아직 입장 중이던 손님
+            // (마감 강제 퇴장 등)은 지나온 경유지까지만 되짚는다 — 매장 안까지 들어갔다
+            // 나오는 동선(마감 후 입장처럼 보이는 문제)을 만들지 않는다.
+            _doorIndex = Mathf.Min(_doorIndex, _doorPath.Length) - 1;
             State = CustomerState.Leaving;
         }
 

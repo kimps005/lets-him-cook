@@ -498,3 +498,103 @@
 - **변경 목적**: 차량 충돌로 플레이어가 위로 튕겨 경계 벽(높이 12m)을 넘어가 맵 밖으로 떨어지면 복귀 불가 — 벽을 넘지 못하게 높이 상향
 - **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — Boundaries/Wall_North·South·East·West)
 - **세부 변경점**: 경계 벽 4면의 BoxCollider를 바닥(y=0)은 유지한 채 높이 40m로 확장 (기존 y 0~12 → 0~40, 보이지 않는 콜라이더라 시각/성능 영향 없음)
+
+## 📌 9단계: 아이콘 조명 고정 + 일자별 주문번호 + 마감 손님 동선 + 자정 노숙 쓰러짐
+
+**사용자 지시 프롬프트 원문:**
+> 저녁에 재료 보관함에서 재료 꺼낼 때 재료에 그림자 져서 보이는 색이 짙어지면, 인벤토리에도 재료 색이 어둡게 뜸. 보일땐 어둡게 보여도 인벤토리에 들어와서는 항상 재료 색이 같도록 수정. / 다음날 주문이 1부터 시작하는게 아니라 6부터 시작함. 주문 번호는 날끼리 독립적으로 되게 수정. / 주문 마감 시간 이후 들어온 손님은 자동으로 나가게 수정. / 18시 이후로도 시간 흐르게 하고, 24시까지 플레이어가 집에 들어가지 않으면 길가에서 쓰러지며 화면 페이드아웃, 그리고 주문전표 뜨게하기. (18→24시는 현실 5분)
+
+**기술적 해결책 및 ADR 요약:**
+1. **아이콘 조명 정규화**: ItemIconGenerator가 씬 조명 그대로 촬영해 저녁(태양광·ambientIntensity 감쇠) 픽업 아이콘이 어둡게 캐싱되던 문제. Render() 동기 호출 특성을 이용해 촬영 순간만 씬 라이트 전체 off + 전용 Directional Light(고정 각도, intensity 1) + ambientIntensity 1로 교체 후 즉시 원상복구(DestroyImmediate) — 시간대와 무관한 결정적 촬영 환경.
+2. **주문번호 일자 독립**: OrderManager가 TimeManager.DayStarted 구독 → _nextOrderNumber=1 리셋 (관찰자 패턴, 기존 이벤트 재사용).
+3. **마감 손님 동선**: 17:30 ForceLeave 자체는 정상이나 BeginLeaving이 퇴장 경로를 항상 정문 경유지 맨 안쪽부터 역주행시켜, 아직 길가에 있던 손님이 매장 안까지 들어갔다 나오는 것처럼 보였음 → `_doorIndex = Min(진입 진행도, Length) - 1`로 지나온 경유지까지만 되짚게 수정.
+4. **자정 노숙 쓰러짐**: TimeManager Closed 단계에서 시계 정지를 해제하고 18→24시 진행(_closedRealMinutes, 기본 5분), 24:00에 MidnightReached 1회 발행. Home_Entrance가 구독해 쓰러짐 연출(CameraRig 일시 off + 카메라 롤 75° 가속 기울기 + 페이드아웃) 후 잔여 주문 취소(오늘 실패 집계에 포함되도록 정산서 조립 전 취소) → SleepToNextDay(force)로 CanSleep 검사 우회 → 기존 정산서 인쇄 연출 그대로 재사용.
+
+### 🕒 [2026-07-23 14:15] - 아이콘 조명 고정 + 일자별 주문번호 + 마감 손님 동선 + 자정 노숙 쓰러짐
+- **변경 목적**: 저녁 픽업 시 인벤토리 아이콘이 어둡게 찍히는 문제, 다음날 주문번호 이월, 마감 후 손님이 매장에 들어왔다 나가는 동선, 18시 이후 시간 정지(자정 귀가 실패 페널티 부재) 수정
+- **수정/추가된 파일**:
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정)
+  - [OrderManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderManager.cs) (수정)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+- **세부 변경점**:
+  - ItemIconGenerator.RenderIcon: 촬영 구간에서 씬 라이트 비활성화→스튜디오 조명/주변광 고정→촬영→원상복구
+  - OrderManager: Start/OnDestroy에서 DayStarted 구독/해제, 새 아침마다 번호표 1번 리셋
+  - Customer.BeginLeaving: 퇴장 시 정문 경유지 역주행 시작점을 "지나온 곳까지"로 제한
+  - TimeManager: MIDNIGHT_HOUR(24)·_closedRealMinutes(5분)·MidnightReached 이벤트·UpdateClosedClock 추가, SleepToNextDay(bool force) 오버로드(자정 강제 취침), 취침 시 _midnightNotified 리셋
+  - Home_Entrance: EnterHomeRoutine을 공통 루틴(SleepAndSummaryRoutine)으로 분리, CollapseRoutine/CollapseFadeRoutine(카메라 기울기+페이드) 추가, 강제 취침 시 잔여 주문 취소 후 정산서 표시
+
+### 🕒 [2026-07-23 14:25] - 트레이 슬롯 앵커(TraySlot_1/2) x +0.05 이동
+- **변경 목적**: 트레이 위 사이드(감튀/콜라)와 버거 간 겹침 완화를 위한 슬롯 간격 조정 (사용자 지시값)
+- **수정/추가된 파일**:
+  - [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정 — TraySlot_1 x -0.34→-0.29, TraySlot_2 x -0.06→-0.01)
+  - [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (수정 — 트레이 3개 동일 조정)
+  - Maps.unity (에디터에 열린 채 미저장 변경이 있어 파일 직접 수정 대신 에디터 내 오브젝트 값 변경으로 적용 — 씬 저장 필요, 트레이 11개 전부 TraySlot_1/2 x +0.05)
+- **세부 변경점**:
+  - Maps 씬 트레이 중 일부(ServingTray_1/4/5/7/8)는 기준값(-0.34/-0.06)과 다른 값이었음(수동 조정 추정) — 요청대로 현재 값 기준 일괄 +0.05 적용
+  - 3번(감튀 F 되돌려놓기) 버그의 실제 대상은 튀김기가 아닌 히터로 확인 — 포장 완료 감튀가 놓이는 앵커는 SI_Prop_FriesHeater_01 (1)의 자식 ResultSlot_1(x 0.52)/ResultSlot_2(x 0.26), 코드상 _resultAnchors 배열이 단일 ResultAnchor보다 우선 사용됨
+
+### 🕒 [2026-07-23 14:35] - 트레이 슬롯 방향 정정: TraySlot_1/2 x -0.1 (버거 반대쪽으로)
+- **변경 목적**: 직전 +0.05 조정이 버거 지정석(TraySlot_3, x=+0.28) 쪽으로 사이드를 이동시켜 겹침이 오히려 심해짐 — 방향을 정정해 버거↔콜라 간격을 벌림 (기준 트레이 최종값: TraySlot_1 = -0.39, TraySlot_2 = -0.11)
+- **수정/추가된 파일**:
+  - [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정)
+  - [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (수정 — 트레이 3개)
+  - Maps.unity (에디터 내 변경 — 트레이 11개 전부 x -0.1, 씬 저장 필요)
+- **세부 변경점**:
+  - 버거↔가운데 칸 간격: 기존 0.34 → 0.39 (로컬), 월드 기준 약 0.31m
+  - 수동 조정된 트레이(ServingTray_1/4/5/7/8)는 각자 현재 값 기준 -0.1 일괄 적용 — 개별 확인 권장
+
+### 🕒 [2026-07-23 14:42] - TrayStation 스택 트레이 11개 슬롯 x 표준값 통일
+- **변경 목적**: ServingTray_1/4/5/7/8의 슬롯 x가 제각각(과거 실험/버그 잔재, Tray_8은 (0.47,-0.11,-0.53)로 뒤틀림)이라 일괄 이동 시 감튀가 트레이 밖으로 나갈 위험 — 전 트레이를 표준값으로 통일
+- **수정/추가된 파일**: Maps.unity (에디터 내 변경 — 씬 저장 필요)
+- **세부 변경점**:
+  - TrayStation 자식 ServingTray_1~11 전부 TraySlot_1=-0.39 / TraySlot_2=-0.11 / TraySlot_3=+0.28로 설정 (교정된 슬롯 8개)
+  - 프리팹·ServeMode.unity는 직전 커밋 값과 동일 규격이므로 추가 변경 없음
+
+### 🕒 [2026-07-23 14:55] - 다중 메시 재료(베이컨) 정렬 버그 수정 — 합산 바운드 정렬로 통일
+- **변경 목적**: 베이컨 버거에서 베이컨이 왼쪽으로 삐져나오는 문제 — 배치/적층 정렬이 GetComponentInChildren<Renderer>(첫 렌더러 1개)의 바운드로 중심을 잡아, 스트립 2개로 구성된 베이컨은 한쪽 스트립만 중앙에 오고 나머지가 삐져나갔음
+- **수정/추가된 파일**:
+  - [PickupableItem.cs](file:///C:/mainproject/Assets/Scripts/PickupableItem.cs) (수정 — 공용 정적 헬퍼 TryGetCombinedBounds 추가)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — AlignToStackTop)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — AlignToAnchor)
+  - [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — AlignPlacedItemToSurface / PlaceResultBack / FinishProcessing 조각 적층)
+- **세부 변경점**:
+  - 모든 배치·적층 정렬 지점을 "모든 렌더러 합산 바운드(Encapsulate)" 기준으로 통일 (DRY — PickupableItem.TryGetCombinedBounds 재사용)
+  - 조립 스택 꼭대기 높이(baseY) 판정도 합산 바운드의 max.y로 교체 — 다중 메시 층 위에 쌓을 때 높이 오차 방지
+
+### 🕒 [2026-07-23 15:00] - 식탁 트레이 배치 거리 _tableDistance 0.75 → 0.82
+- **변경 목적**: 서빙 시 트레이가 식탁 가장자리에 걸쳐 삐져나오는 문제 — 손님 기준 배치 거리를 늘려 식탁 안쪽으로 이동
+- **수정/추가된 파일**:
+  - [ServingTray.prefab](file:///C:/mainproject/Assets/Assets_Used/ServingTray.prefab) (수정)
+  - [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (수정 — 트레이 3개)
+  - Maps.unity (에디터 내 SerializedObject로 트레이 11개 적용 — 씬 저장 필요)
+- **세부 변경점**: ServingTray._tableDistance 0.75 → 0.82 (PlaceTrayOnTable이 손님 위치 + forward × 이 값 지점에 트레이 중심을 놓음)
+
+### 🕒 [2026-07-23 15:10] - IngredientProcessor 합산 바운드 정렬 롤백
+- **변경 목적**: 도마에서 감자 하나로 썰은감자가 두 개 나오는 듯한 현상 제보 — 직전 다중 메시 정렬 변경 중 가공대(IngredientProcessor) 3곳(배치/되돌려놓기/산출 적층)을 원래 첫 렌더러 기준 코드로 롤백 (베이컨 버거 조립 수정은 BurgerAssembler 소관이라 유지)
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정 — 원복)
+- **세부 변경점**: AlignPlacedItemToSurface / PlaceResultBack / FinishProcessing 조각 적층을 GetComponentInChildren<Renderer> 기준 원래 코드로 복원. PickupableItem.TryGetCombinedBounds와 BurgerAssembler/ServingTray 적용처는 유지
+
+### 🕒 [2026-07-23 15:20] - 완성품 되돌려놓기 조준 판정 개선 (빈 자리 조준 허용)
+- **변경 목적**: 감튀를 F로 꺼낸 뒤 같은 자리(빈 슬롯)를 조준하고 F를 눌러도 되돌아가지 않고, 에임을 내려 기계 본체를 맞춰야만 되돌아가는 문제 — 빈 자리를 조준하면 레이가 기계 뒤 카운터에 맞아 "기계 조준" 판정이 실패했음
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정)
+- **세부 변경점**:
+  - IsPlayerAimingAtThis → IsAimedForRestore로 교체: 기계 본체 조준 외에 "조준 지점이 슬롯/산출 앵커 수평 0.5m 이내"도 되돌려놓기로 인정
+  - 서빙 트레이를 조준 중이면 거짓 반환 — 트레이 적재 F를 가로채지 않음, AI 경로(조준 없음)도 거짓
+
+### 🕒 [2026-07-23 15:35] - 되돌려놓기 보조 판정을 히터 전용으로 축소 + 진단 로그
+- **변경 목적**: "빈 자리 조준 허용" 보조 판정이 모든 가공대에 적용되던 것을 사용자 요청으로 결과 선반(_resultAnchors) 보유 기계(감튀 히터)로만 한정 — 도마/그릴/튀김기는 기존 "본체 직접 조준" 동작 유지. 여전히 재현된다는 제보에 대비해 실패 시 조준 지점을 남기는 진단 로그 추가
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정)
+- **세부 변경점**:
+  - IsAimedForRestore: 슬롯 앵커(바스켓) 거리 판정 제거, 결과 선반 앵커 수평 0.35m 이내만 보조 인정
+  - TryPlaceFrom: 완성품을 든 채 되돌려놓기 판정 실패 시 aimPoint/아이템명 Debug.Log (원인 추적용)
+- **참고**: 씬 확인 결과 히터 ResultSlot이 5개로 확장되어 있음(사용자 직접 수정 반영) — 코드는 배열 크기를 따르므로 그대로 동작
+
+### 🕒 [2026-07-23 15:55] - 가공대 F 이중 처리 수정 (실행 순서 200 + 줍기 양보)
+- **변경 목적**: 히터 되돌려놓기가 "실행은 되지만 같은 F로 줍기 시스템이 방금 놓은 감튀를 즉시 도로 집어" 제자리(깜빡임)처럼 보이던 문제 + "포장 감튀 조준 F에 손의 튀긴 감튀 투입과 포장 감튀 줍기가 동시 실행"되던 이중 처리 버그 — 근본 원인은 IngredientProcessor가 실행 순서 0(기본)이라 Player_ItemPickup(150)보다 먼저 같은 프레임의 F를 처리하는 것
+- **수정/추가된 파일**: [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs) (수정)
+- **세부 변경점**:
+  - [DefaultExecutionOrder(200)] 부여 — Player_ItemPickup(150)이 F를 먼저 처리한 뒤 동작 (ServingTray/BurgerAssembler와 동일 규약)
+  - F 키다운 처리부에 CurrentPickupCandidate 양보 가드 추가 — 같은 F가 줍기로 소비됐으면 투입/되돌려놓기/포장을 수행하지 않음
+  - 콘솔 진단으로 되돌려놓기 조준 판정(IsAimedForRestore)은 정상 통과 확인 — 범위 확장 불필요

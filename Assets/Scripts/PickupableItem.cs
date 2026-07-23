@@ -59,6 +59,28 @@ namespace Scripts
         }
 
         /// <summary>
+        /// 루트 아래 모든 렌더러를 합산한 월드 바운드를 계산한다. 렌더러가 없으면 false.
+        /// 베이컨(스트립 2개)처럼 여러 메시로 구성된 아이템도 "전체 중심" 기준으로 정렬되도록,
+        /// 배치/적층 정렬은 첫 렌더러만 반환하는 GetComponentInChildren 대신 이 함수를 쓴다.
+        /// </summary>
+        public static bool TryGetCombinedBounds(Transform root, out Bounds bounds)
+        {
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>();
+            if (renderers.Length == 0)
+            {
+                bounds = default;
+                return false;
+            }
+
+            bounds = renderers[0].bounds;
+            for (int i = 1; i < renderers.Length; i++)
+            {
+                bounds.Encapsulate(renderers[i].bounds);
+            }
+            return true;
+        }
+
+        /// <summary>
         /// 낱개를 지정한 수만큼 소모한다(재료통에 넣을 때 사용). 묶음이면 위쪽 조각부터 시각적으로 제거된다.
         /// 남은 낱개 수를 반환한다 — 0이면 호출자가 이 아이템 자체를 정리해야 한다.
         /// </summary>

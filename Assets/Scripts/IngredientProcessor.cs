@@ -12,7 +12,11 @@ namespace Scripts
     /// - 자동 모드(_autoProcess): 올려놓기만 하면 연출과 함께 자동으로 진행되어 완료 (그릴/튀김기)
     /// - 재입력 모드(_processOnPress): 올린 뒤 빈손으로 F를 다시 누르면 가장 먼저 올린 것부터 즉시 완료 (히터 포장)
     /// 가공이 끝나면 원물이 결과 프리팹(썰린/구운 재료)으로 교체되고, 결과물은 다시 주울 수 있다.
+    /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작해
+    /// "되돌려놓은 완성품을 같은 F로 곧바로 도로 집는" 이중 처리를 방지한다.
+    /// (ServingTray / BurgerAssembler와 동일 규약)
     /// </summary>
+    [DefaultExecutionOrder(200)]
     public class IngredientProcessor : MonoBehaviour
     {
         /// <summary>원물 이름 접두사와 가공 결과 프리팹의 매핑 한 쌍.</summary>
@@ -147,6 +151,13 @@ namespace Scripts
             // 재입력 모드에서는 올릴 것이 없을 때(빈손 등) 가장 오래된 재료를 즉시 가공한다.
             if (Input.GetKeyDown(_interactKey))
             {
+                // 같은 프레임의 F가 이미 "조준한 아이템 줍기"로 소비됐다면 관여하지 않는다 —
+                // 줍기와 투입/되돌려놓기가 F 한 번에 동시 실행되는 이중 처리를 막는다
+                if (_itemPickup.CurrentPickupCandidate != null)
+                {
+                    return;
+                }
+
                 bool placed = _playerActor != null && TryPlaceFrom(_playerActor, GetPlayerAimPoint()).Success;
                 if (!placed && _processOnPress && _slots.Count > 0 && !IsAimingAtPickupable())
                 {
@@ -210,11 +221,18 @@ namespace Scripts
                 return ActionResult.Fail(ActionResult.REASON_HAND_EMPTY);
             }
 
-            // 이 가공대의 완성품을 든 채 가공대를 직접 조준한 F: 가공 투입이 아니라
-            // "원래 있던 산출 자리(빈 곳)에 되돌려놓기"로 동작한다 (집었다가 다시 놓기)
-            if (IsResultName(actor.HeldItem.name) && IsPlayerAimingAtThis())
+            // 이 가공대의 완성품을 든 채 가공대(또는 완성품을 빼낸 빈 자리)를 조준한 F:
+            // 가공 투입이 아니라 "원래 있던 산출 자리(빈 곳)에 되돌려놓기"로 동작한다
+            if (IsResultName(actor.HeldItem.name))
             {
-                return TryRestoreResult(actor, actor.HeldItem, aimPoint);
+                if (IsAimedForRestore(aimPoint))
+                {
+                    return TryRestoreResult(actor, actor.HeldItem, aimPoint);
+                }
+
+                // 되돌려놓기 실패 원인 추적용 진단 로그 — 재현 시 이 로그로 조준 대상/거리를 판별한다
+                Debug.Log($"[IngredientProcessor] {name}: 되돌려놓기 조준 실패 — aimPoint={(aimPoint.HasValue ? aimPoint.Value.ToString("F2") : "없음")}, " +
+                          $"held={actor.HeldItem.name}");
             }
 
             if (_slots.Count >= Mathf.Max(1, _capacity))
@@ -341,11 +359,14 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 화면 중앙 레이가 이 가공대(자식 콜라이더 포함)를 조준 중인지 판정한다.
-        /// 되돌려놓기는 명시적으로 가공대를 조준했을 때만 동작해, 근처 트레이 적재 등
-        /// 다른 F 상호작용을 가로채지 않는다. (AI 경로는 카메라가 없어 항상 false)
+        /// 되돌려놓기 F의 조준 판정.
+        /// ① 이 가공대(자식 콜라이더 포함)를 직접 조준했으면 참 — 모든 가공대 공통 (기존 동작).
+        /// ② 결과 선반(_resultAnchors)이 있는 가공대(감튀 히터)에 한해: 완성품을 빼낸 빈 자리를
+        ///    조준하면 레이가 가공대가 아닌 주변 메시에 맞아 ①이 실패하므로,
+        ///    "조준 지점이 결과 선반 자리에서 수평 0.35m 이내"면 참으로 보조 판정한다.
+        /// 단, 서빙 트레이를 조준 중이면 트레이 적재 F에 양보하고, AI 경로(조준 없음)는 거짓이다.
         /// </summary>
-        private bool IsPlayerAimingAtThis()
+        private bool IsAimedForRestore(Vector3? aimPoint)
         {
             if (_camera == null)
             {
@@ -353,8 +374,42 @@ namespace Scripts
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            return Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore)
-                && hit.collider.transform.IsChildOf(transform);
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return false;
+            }
+
+            if (hit.collider.transform.IsChildOf(transform))
+            {
+                return true; // 가공대 본체를 직접 조준 (기존 판정)
+            }
+
+            // 보조 판정은 결과 선반이 있는 가공대(히터)에만 — 도마/그릴/튀김기는 기존 동작 유지
+            if (_resultAnchors == null || _resultAnchors.Length == 0 || !aimPoint.HasValue)
+            {
+                return false;
+            }
+
+            if (hit.collider.GetComponentInParent<ServingTray>() != null)
+            {
+                return false; // 트레이를 조준 중 — 트레이 적재가 우선
+            }
+
+            const float NEAR_RESULT_RADIUS_SQR = 0.35f * 0.35f;
+            foreach (Transform resultAnchor in _resultAnchors)
+            {
+                if (resultAnchor == null)
+                {
+                    continue;
+                }
+                Vector3 delta = resultAnchor.position - aimPoint.Value;
+                delta.y = 0f;
+                if (delta.sqrMagnitude <= NEAR_RESULT_RADIUS_SQR)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>

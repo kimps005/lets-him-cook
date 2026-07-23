@@ -45,7 +45,7 @@ namespace Scripts
         [SerializeField] private float _serveRange = 2.5f;
 
         [Tooltip("손님 앞 테이블 중심까지의 거리 — 음식이 놓일 지점 (팁 생성 규칙과 동일한 방식)")]
-        [SerializeField] private float _tableDistance = 0.75f;
+        [SerializeField] private float _tableDistance = 0.82f;
 
         [Tooltip("테이블 상판 감지(레이캐스트) 실패 시 손님 발밑 기준으로 사용할 폴백 높이")]
         [SerializeField] private float _fallbackTableHeight = 0.75f;
@@ -566,14 +566,13 @@ namespace Scripts
         /// </summary>
         private void AlignToAnchor(PickupableItem item, Vector3 anchor)
         {
-            Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
-            if (itemRenderer == null)
+            // 여러 메시로 구성된 음식(버거 묶음 등)도 전체 중심 기준으로 정렬되도록 합산 바운드를 쓴다
+            item.transform.position = anchor;
+            if (!PickupableItem.TryGetCombinedBounds(item.transform, out Bounds bounds))
             {
                 return;
             }
 
-            item.transform.position = anchor;
-            Bounds bounds = itemRenderer.bounds;
             item.transform.position += new Vector3(
                 anchor.x - bounds.center.x,
                 anchor.y - bounds.min.y,

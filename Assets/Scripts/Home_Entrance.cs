@@ -36,6 +36,7 @@ namespace Scripts
 
         private CharacterController _controller;
         private Player_Movement _movement;
+        private Scripts.Camera.CameraRig _cameraRig; // 쓰러짐 연출 동안 시점 제어(LateUpdate 덮어쓰기)를 잠시 끈다
         private bool _isTransitioning;
         private Canvas _summaryCanvas;
         private Text _savingText;
@@ -54,6 +55,33 @@ namespace Scripts
                 _controller = _player.GetComponent<CharacterController>();
                 _movement = _player.GetComponent<Player_Movement>();
             }
+
+            _cameraRig = FindFirstObjectByType<Scripts.Camera.CameraRig>();
+
+            // 자정(24:00)까지 귀가하지 않으면 길가에서 쓰러지는 강제 취침 연출로 이어진다
+            if (Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.MidnightReached += HandleMidnightReached;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.MidnightReached -= HandleMidnightReached;
+            }
+        }
+
+        /// <summary>자정 도달: 정산(귀가) 연출이 진행 중이 아니면 노숙 쓰러짐 시퀀스를 시작한다.</summary>
+        private void HandleMidnightReached()
+        {
+            if (_isTransitioning || _player == null || _fadeCanvasGroup == null || _exitPoint == null)
+            {
+                return;
+            }
+
+            StartCoroutine(CollapseRoutine());
         }
 
         private void Update()
@@ -101,7 +129,32 @@ namespace Scripts
             }
 
             yield return Fade(0f, 1f);
+            yield return SleepAndSummaryRoutine(false);
+        }
 
+        /// <summary>
+        /// 자정 귀가 실패 시퀀스: 그 자리에서 쓰러지는 연출(카메라 기울기 + 페이드아웃) 뒤,
+        /// 남은 주문을 실패 처리하고 정규 귀가와 같은 정산서 시퀀스로 이어진다.
+        /// </summary>
+        private IEnumerator CollapseRoutine()
+        {
+            _isTransitioning = true;
+
+            if (_movement != null)
+            {
+                _movement.enabled = false;
+            }
+
+            yield return CollapseFadeRoutine();
+            yield return SleepAndSummaryRoutine(true);
+        }
+
+        /// <summary>
+        /// 암전 이후의 공통 시퀀스: 플레이어 재배치 → (강제 취침이면 잔여 주문 취소) →
+        /// 정산서 인쇄 연출 + 취침(자동 저장) → F/좌클릭 대기 → 페이드인(아침).
+        /// </summary>
+        private IEnumerator SleepAndSummaryRoutine(bool forcedByMidnight)
+        {
             // 화면이 완전히 검은 동안 플레이어를 출구 지점으로 옮기고, 집에서 나온 방향(출구의 정면)을 보게 한다.
             // CharacterController는 내부에 위치를 캐싱하므로, 껐다 켜야 텔레포트가 정상 반영된다.
             if (_controller != null)
@@ -118,14 +171,25 @@ namespace Scripts
                 _controller.enabled = true;
             }
 
+            // 자정 강제 취침: 처리하지 못한 주문을 실패로 확정한다 — 정산서 조립 전에
+            // 취소해야 오늘의 "실패한 주문" 집계에 포함된다 (취침 후 취소되면 다음날 통계가 오염된다)
+            if (forcedByMidnight && OrderManager.Instance != null)
+            {
+                var unfinishedOrders = new List<Order>(OrderManager.Instance.ActiveOrders);
+                foreach (Order unfinished in unfinishedOrders)
+                {
+                    unfinished.Cancel();
+                }
+            }
+
             // 정산서는 취침 처리(SleepToNextDay)가 오늘 통계를 리셋하기 "전"에 조립해야 한다.
             BuildSummaryCanvas();
 
             // 취침 처리 — 다음날 아침(08:00)으로 넘어가며, 내 슬롯 자동 저장까지 함께 수행된다.
-            // (입장 자체가 CanSleep일 때만 허용되므로, 여기 도달했다면 항상 취침이다)
+            // (정규 귀가는 CanSleep일 때만 진입하고, 자정 쓰러짐은 force로 잔여 주문 검사를 건너뛴다)
             if (Gameplay.TimeManager.Instance != null)
             {
-                Gameplay.TimeManager.Instance.SleepToNextDay();
+                Gameplay.TimeManager.Instance.SleepToNextDay(forcedByMidnight);
             }
 
             // 영수증 인쇄 연출: 위에서부터 한 줄씩 나타나고 매출은 카운트업된다.
@@ -174,6 +238,55 @@ namespace Scripts
             }
 
             _fadeCanvasGroup.alpha = to;
+        }
+
+        /// <summary>
+        /// 노숙 쓰러짐 연출: 카메라가 옆으로 기울어지며(롤 회전) 화면이 어두워진다.
+        /// CameraRig가 매 프레임(LateUpdate) 카메라 포즈를 덮어쓰므로 연출 동안만 꺼두고,
+        /// 암전이 끝나면 자세·시점 제어를 원상복구한다 (아침은 정상 시점으로 페이드인).
+        /// </summary>
+        private IEnumerator CollapseFadeRoutine()
+        {
+            if (_cameraRig != null)
+            {
+                _cameraRig.enabled = false;
+            }
+
+            Transform cameraTransform = null;
+            Quaternion uprightRotation = Quaternion.identity;
+            if (UnityEngine.Camera.main != null)
+            {
+                cameraTransform = UnityEngine.Camera.main.transform;
+                uprightRotation = cameraTransform.localRotation;
+            }
+
+            float duration = Mathf.Max(_fadeDuration, 0.8f); // 쓰러지는 모습이 보이도록 최소 시간을 확보한다
+            float elapsed = 0f;
+
+            while (elapsed < duration)
+            {
+                elapsed += Time.deltaTime;
+                float progress = Mathf.Clamp01(elapsed / duration);
+
+                if (cameraTransform != null)
+                {
+                    // 진행도를 제곱해 뒤로 갈수록 빨라지는 낙하감(힘이 풀리는 느낌)을 준다
+                    cameraTransform.localRotation = uprightRotation * Quaternion.Euler(0f, 0f, 75f * progress * progress);
+                }
+                _fadeCanvasGroup.alpha = progress;
+                yield return null;
+            }
+
+            _fadeCanvasGroup.alpha = 1f;
+
+            if (cameraTransform != null)
+            {
+                cameraTransform.localRotation = uprightRotation;
+            }
+            if (_cameraRig != null)
+            {
+                _cameraRig.enabled = true;
+            }
         }
 
         // ─────────────────────── 정산서 UI 조립 (코드 조립 — 프로젝트 UI 공통 규약) ───────────────────────

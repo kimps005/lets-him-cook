@@ -50,7 +50,7 @@ namespace AI.Teleop.Core
     /// </summary>
     public static class TeleopDatasetSchema
     {
-        public const int SCHEMA_VERSION = 2;
+        public const int SCHEMA_VERSION = 3;
         public const int STATE_DIM = 5;
         public const int ACTION_DIM = TeleopAction.ACTION_DIM;
         public const int CONTROL_HZ = 10;
@@ -65,6 +65,9 @@ namespace AI.Teleop.Core
         public const string IMAGE_ROW_ORIGIN_BOTTOM_LEFT = "bottom_left";
         public const string COLOR_SPACE_SRGB = "sRGB";
         public const string INPUT_DEVICE_KEYBOARD_MOUSE = "keyboard_mouse";
+        public const float STEP_REWARD = 0f;
+        public const float SUCCESS_REWARD = 1f;
+        public const float FAILURE_REWARD = -1f;
 
         public const string TASK_SERVE = "serve";
         public const string TASK_COLLECT_AND_RETURN_TRAY = "collect_and_return_tray";
@@ -374,6 +377,54 @@ namespace AI.Teleop.Core
     }
 
     /// <summary>
+    /// RGB 관측과 같은 논리 시점에 기록한 카메라의 월드 좌표계 자세다.
+    /// 위치 3축과 단위 사원수 회전 4축을 함께 저장한다.
+    /// </summary>
+    [Serializable]
+    public sealed class TeleopCameraPose
+    {
+        public float positionX;
+        public float positionY;
+        public float positionZ;
+        public float rotationX;
+        public float rotationY;
+        public float rotationZ;
+        public float rotationW = 1f;
+
+        /// <summary>
+        /// 위치·회전이 유한수이고 회전 사원수가 단위 길이인지 검사한다.
+        /// </summary>
+        public bool IsValid(out string error)
+        {
+            if (!TeleopAction.IsFinite(positionX) ||
+                !TeleopAction.IsFinite(positionY) ||
+                !TeleopAction.IsFinite(positionZ) ||
+                !TeleopAction.IsFinite(rotationX) ||
+                !TeleopAction.IsFinite(rotationY) ||
+                !TeleopAction.IsFinite(rotationZ) ||
+                !TeleopAction.IsFinite(rotationW))
+            {
+                error = "카메라 자세에 NaN 또는 Infinity가 포함되어 있습니다.";
+                return false;
+            }
+
+            float rotationMagnitudeSquared =
+                (rotationX * rotationX) +
+                (rotationY * rotationY) +
+                (rotationZ * rotationZ) +
+                (rotationW * rotationW);
+            if (Math.Abs(rotationMagnitudeSquared - 1f) > 1e-3f)
+            {
+                error = "카메라 회전 사원수는 단위 길이여야 합니다.";
+                return false;
+            }
+
+            error = string.Empty;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// 한 제어 틱에서 시도한 상호작용과 실제 게임 판정 결과다.
     /// </summary>
     [Serializable]
@@ -451,9 +502,12 @@ namespace AI.Teleop.Core
 
         public int observationFrameIndex;
         public TeleopObservation observation = new TeleopObservation();
+        public TeleopCameraPose cameraPose = new TeleopCameraPose();
         public int actionFrameIndex;
         public TeleopAction action = TeleopAction.Zero;
+        public TeleopAction appliedAction = TeleopAction.Zero;
         public bool hasAction = true;
+        public float reward = TeleopDatasetSchema.STEP_REWARD;
         public int rawInputFrameIndex;
         public TeleopRawInputSample rawInput = new TeleopRawInputSample();
         public bool isTerminalObservation;
@@ -602,7 +656,7 @@ namespace AI.Teleop.Core
     }
 
     /// <summary>
-    /// schema v2 manifest와 스텝 묶음의 시간 정렬·차원·필수 필드를 검증한다.
+    /// schema v3 manifest와 스텝 묶음의 시간 정렬·차원·필수 필드를 검증한다.
     /// </summary>
     public static class TeleopDatasetValidator
     {
@@ -728,7 +782,7 @@ namespace AI.Teleop.Core
 
             if (manifest.actionRegistryVersion != TeleopDatasetSchema.ACTION_REGISTRY_VERSION)
             {
-                errors.Add("X-VLA action registry 버전이 schema v2와 일치하지 않습니다.");
+                errors.Add("X-VLA 5채널 action registry 버전이 일치하지 않습니다.");
             }
 
             RequireText(manifest.sessionId, "manifest.sessionId", errors);
@@ -829,7 +883,7 @@ namespace AI.Teleop.Core
 
             if (manifest.terminalAlignmentPolicy != TeleopDatasetSchema.TERMINAL_ALIGNMENT_POLICY)
             {
-                errors.Add("terminal observation 정렬 정책이 schema v2와 일치하지 않습니다.");
+                errors.Add("terminal observation 정렬 정책이 schema v3와 일치하지 않습니다.");
             }
 
             ValidateStringArray(
@@ -1002,6 +1056,43 @@ namespace AI.Teleop.Core
                 errors.Add($"{prefix}: {actionError}");
             }
 
+            if (step.hasAction &&
+                !step.appliedAction.IsValid(out string appliedActionError))
+            {
+                errors.Add($"{prefix}: 적용 행동이 유효하지 않습니다. {appliedActionError}");
+            }
+
+            if (step.cameraPose == null)
+            {
+                errors.Add($"{prefix}: 카메라 자세가 없습니다.");
+            }
+            else if (!step.cameraPose.IsValid(out string cameraPoseError))
+            {
+                errors.Add($"{prefix}: {cameraPoseError}");
+            }
+
+            if (!TeleopAction.IsFinite(step.reward))
+            {
+                errors.Add($"{prefix}: reward에 NaN 또는 Infinity가 포함되어 있습니다.");
+            }
+            else if (!step.isTerminalObservation &&
+                     !Approximately(step.reward, TeleopDatasetSchema.STEP_REWARD))
+            {
+                errors.Add($"{prefix}: 일반 스텝 reward는 0이어야 합니다.");
+            }
+            else if (step.isTerminalObservation && manifest != null)
+            {
+                float expectedReward = manifest.success
+                    ? TeleopDatasetSchema.SUCCESS_REWARD
+                    : TeleopDatasetSchema.FAILURE_REWARD;
+                if (!Approximately(step.reward, expectedReward))
+                {
+                    errors.Add(
+                        $"{prefix}: terminal reward({step.reward})가 " +
+                        $"에피소드 결과의 기대값({expectedReward})과 다릅니다.");
+                }
+            }
+
             if (step.rawInput == null)
             {
                 errors.Add($"{prefix}: 원시 입력 표본이 없습니다.");
@@ -1043,7 +1134,7 @@ namespace AI.Teleop.Core
 
             if (rotationApplicationMode != TeleopDatasetSchema.ROTATION_APPLICATION_MODE)
             {
-                errors.Add($"{prefix}: yaw/pitch 적용 규약이 schema v2와 다릅니다.");
+                errors.Add($"{prefix}: yaw/pitch 적용 규약이 schema v3와 다릅니다.");
             }
         }
 

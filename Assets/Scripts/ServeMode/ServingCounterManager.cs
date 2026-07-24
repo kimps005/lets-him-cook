@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using Data;
 using Gameplay;
@@ -124,6 +124,42 @@ namespace Scripts.ServeMode
             {
                 OrderManager.Instance.OrderCreated -= HandleOrderCreated;
             }
+        }
+
+        /// <summary>
+        /// 배선대 모니터가 표시하는 현재 음식 트레이의 주문 번호를 반환한다.
+        /// UI 문자열을 역으로 읽지 않고, 모니터와 동일한 원본인 TrayOrderTag를 조회한다.
+        /// </summary>
+        /// <param name="orderNumber">배선대 위 트레이에 잠긴 주문 번호.</param>
+        /// <param name="error">번호를 가져올 수 없을 때 운영자에게 표시할 원인.</param>
+        /// <returns>유효한 주문 번호를 가져왔으면 true.</returns>
+        public bool TryGetCurrentTrayOrderNumber(out int orderNumber, out string error)
+        {
+            orderNumber = TrayOrderTag.NUMBER_NONE;
+
+            if (_mat == null)
+            {
+                error = "배선대가 준비되지 않았습니다.";
+                return false;
+            }
+
+            ServingTray currentTray = _mat.CurrentTray;
+            if (currentTray == null)
+            {
+                error = "배선대 위에 음식 트레이가 없습니다.";
+                return false;
+            }
+
+            TrayOrderTag orderTag = currentTray.GetComponent<TrayOrderTag>();
+            if (orderTag == null || orderTag.Number <= 0)
+            {
+                error = "배선대 트레이에 유효한 번호가 없습니다.";
+                return false;
+            }
+
+            orderNumber = orderTag.Number;
+            error = string.Empty;
+            return true;
         }
 
         private void Update()

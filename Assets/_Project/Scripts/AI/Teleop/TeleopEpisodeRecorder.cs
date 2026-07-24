@@ -891,6 +891,7 @@ namespace AI.Teleop
 
                 ApplyNormalizedActionToRawInput(step.rawInput, appliedAction);
                 step.action = appliedAction;
+                step.appliedAction = appliedAction;
                 step.actionFrameIndex = frameIndex;
                 step.hasAction = true;
                 step.interaction = ConvertInteraction(interaction);
@@ -918,6 +919,7 @@ namespace AI.Teleop
                     TeleopAction safeAction = TeleopAction.Zero;
                     ApplyNormalizedActionToRawInput(step.rawInput, safeAction);
                     step.action = safeAction;
+                    step.appliedAction = safeAction;
                     step.actionFrameIndex = frameIndex;
                     step.hasAction = true;
                     step.interaction = new TeleopInteractionSample
@@ -988,8 +990,10 @@ namespace AI.Teleop
                 imageHeight = _config.CaptureHeight,
                 observationFrameIndex = frameIndex,
                 observation = observation,
+                cameraPose = CaptureCameraPose(),
                 rawInputFrameIndex = frameIndex,
                 rawInput = rawInput,
+                reward = TeleopDatasetSchema.STEP_REWARD,
                 taskType = TeleopDatasetSchema.ToWireValue(_taskType),
                 normalizedInstruction = _normalizedInstruction,
                 instructionLanguage = TeleopDatasetSchema.INSTRUCTION_LANGUAGE,
@@ -1022,6 +1026,23 @@ namespace AI.Teleop
                 yawAngularVelocity = yawRate,
                 handOccupied = _recordedActor.IsHoldingItem ? 1f : 0f,
                 cameraPitch = _recordingCameraRig.PitchDegrees,
+            };
+        }
+
+        private TeleopCameraPose CaptureCameraPose()
+        {
+            Transform cameraTransform = _recordingCamera.transform;
+            Vector3 position = cameraTransform.position;
+            Quaternion rotation = cameraTransform.rotation;
+            return new TeleopCameraPose
+            {
+                positionX = position.x,
+                positionY = position.y,
+                positionZ = position.z,
+                rotationX = rotation.x,
+                rotationY = rotation.y,
+                rotationZ = rotation.z,
+                rotationW = rotation.w,
             };
         }
 
@@ -1241,6 +1262,10 @@ namespace AI.Teleop
             terminal.hasAction = false;
             terminal.actionFrameIndex = -1;
             terminal.action = TeleopAction.Zero;
+            terminal.appliedAction = TeleopAction.Zero;
+            terminal.reward = _finalTerminationReason == TeleopTerminationReason.Success
+                ? TeleopDatasetSchema.SUCCESS_REWARD
+                : TeleopDatasetSchema.FAILURE_REWARD;
             terminal.isTerminalObservation = true;
             terminal.interaction = ConvertInteraction(_taskTracker.LastInteraction);
             terminal.targetLocked = _taskTracker.TargetLocked;

@@ -820,7 +820,7 @@ namespace AI.Teleop
                     tickTimestamp,
                     out TeleopAction appliedAction);
             _lastActualInteraction = interaction;
-            if (!ActionsEqual(_lastProvidedStep.action, appliedAction))
+            if (!ActionsEqual(_lastProvidedStep.appliedAction, appliedAction))
             {
                 _appliedActionMismatchCount++;
             }

@@ -7,7 +7,7 @@ namespace AI.Teleop.Tests
     public sealed class TeleopDatasetIntegrityTests
     {
         [Test]
-        public void SchemaV2_정상_에피소드는_무결성_검사를_통과한다()
+        public void SchemaV3_정상_에피소드는_무결성_검사를_통과한다()
         {
             TeleopEpisodeManifest manifest = CreateValidManifest();
             List<TeleopStepRecord> steps = CreateValidSteps();
@@ -43,6 +43,77 @@ namespace AI.Teleop.Tests
 
             Assert.That(result.isValid, Is.False);
             Assert.That(string.Join("\n", result.errors), Does.Contain("원시 입력"));
+        }
+
+        [Test]
+        public void 적용_행동에_NaN이_있으면_무결성_검사가_실패한다()
+        {
+            TeleopEpisodeManifest manifest = CreateValidManifest();
+            List<TeleopStepRecord> steps = CreateValidSteps();
+            steps[0].appliedAction.yaw = float.NaN;
+
+            TeleopIntegrityResult result = TeleopDatasetValidator.ValidateEpisode(manifest, steps);
+
+            Assert.That(result.isValid, Is.False);
+            Assert.That(string.Join("\n", result.errors), Does.Contain("적용 행동"));
+        }
+
+        [Test]
+        public void 카메라_회전이_단위_사원수가_아니면_무결성_검사가_실패한다()
+        {
+            TeleopEpisodeManifest manifest = CreateValidManifest();
+            List<TeleopStepRecord> steps = CreateValidSteps();
+            steps[1].cameraPose.rotationW = 0f;
+
+            TeleopIntegrityResult result = TeleopDatasetValidator.ValidateEpisode(manifest, steps);
+
+            Assert.That(result.isValid, Is.False);
+            Assert.That(string.Join("\n", result.errors), Does.Contain("단위 길이"));
+        }
+
+        [Test]
+        public void 성공_terminal_reward가_1이_아니면_무결성_검사가_실패한다()
+        {
+            TeleopEpisodeManifest manifest = CreateValidManifest();
+            List<TeleopStepRecord> steps = CreateValidSteps();
+            steps[2].reward = TeleopDatasetSchema.STEP_REWARD;
+
+            TeleopIntegrityResult result = TeleopDatasetValidator.ValidateEpisode(manifest, steps);
+
+            Assert.That(result.isValid, Is.False);
+            Assert.That(string.Join("\n", result.errors), Does.Contain("terminal reward"));
+        }
+
+        [Test]
+        public void 실패_terminal_reward는_마이너스_1로_검증한다()
+        {
+            TeleopEpisodeManifest manifest = CreateValidManifest();
+            manifest.success = false;
+            manifest.terminationReason = TeleopDatasetSchema.TERMINATION_WRONG_SERVE;
+            manifest.validForBc = false;
+            List<TeleopStepRecord> steps = CreateValidSteps();
+            steps[2].reward = TeleopDatasetSchema.FAILURE_REWARD;
+
+            TeleopIntegrityResult result = TeleopDatasetValidator.ValidateEpisode(manifest, steps);
+
+            Assert.That(result.isValid, Is.True, string.Join("\n", result.errors));
+        }
+
+        [Test]
+        public void SchemaV2_에피소드는_무결성_검사가_거부한다()
+        {
+            TeleopEpisodeManifest manifest = CreateValidManifest();
+            manifest.schemaVersion = 2;
+            List<TeleopStepRecord> steps = CreateValidSteps();
+            for (int index = 0; index < steps.Count; index++)
+            {
+                steps[index].schemaVersion = 2;
+            }
+
+            TeleopIntegrityResult result = TeleopDatasetValidator.ValidateEpisode(manifest, steps);
+
+            Assert.That(result.isValid, Is.False);
+            Assert.That(string.Join("\n", result.errors), Does.Contain("지원하지 않는 schemaVersion"));
         }
 
         [Test]
@@ -185,7 +256,18 @@ namespace AI.Teleop.Tests
                 },
                 actionFrameIndex = hasAction ? frameIndex : -1,
                 action = new TeleopAction(0.5f, 0f, 0.25f, -0.1f, 0f),
+                appliedAction = new TeleopAction(0.5f, 0f, 0.25f, -0.1f, 0f),
                 hasAction = hasAction,
+                reward = hasAction
+                    ? TeleopDatasetSchema.STEP_REWARD
+                    : TeleopDatasetSchema.SUCCESS_REWARD,
+                cameraPose = new TeleopCameraPose
+                {
+                    positionX = 1f,
+                    positionY = 2f,
+                    positionZ = 3f,
+                    rotationW = 1f,
+                },
                 rawInputFrameIndex = frameIndex,
                 rawInput = new TeleopRawInputSample
                 {

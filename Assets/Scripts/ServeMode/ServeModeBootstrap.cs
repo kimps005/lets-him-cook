@@ -34,7 +34,7 @@ namespace Scripts.ServeMode
         private Button _recordButton;
         private Text _recordButtonLabel;
         private Text _recordingStatusLabel;
-        private string _recorderStatusMessage = "상태: 대기";
+        private string _recorderStatusMessage = "수집: 대기";
         private InputField _replayDirectoryInput;
         private Button _replayButton;
         private Text _replayButtonLabel;
@@ -137,7 +137,7 @@ namespace Scripts.ServeMode
             }
         }
 
-        /// <summary>운영자 전용 캔버스와 텔레옵 작업 선택 UI를 코드로 조립한다.</summary>
+        /// <summary>운영자 전용 캔버스에 핵심 수집 조작만 압축해 표시한다.</summary>
         private void BuildOperatorCanvas()
         {
             // 캔버스 루트(Overlay)는 실제 플레이 카메라의 RenderTexture에 합성되지 않는다.
@@ -150,8 +150,7 @@ namespace Scripts.ServeMode
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             canvasGo.AddComponent<GraphicRaycaster>();
 
-            // 버튼·Dropdown·InputField 클릭에 필요한 EventSystem이 씬에 없으면 만들어준다.
-            // EventSystem.current는 Awake 시점에 미등록일 수 있어 씬 검색으로 확인한다.
+            // Dropdown과 InputField를 조작할 EventSystem이 씬에 없을 때만 생성한다.
             if (Object.FindFirstObjectByType<EventSystem>() == null)
             {
                 var eventSystemGo = new GameObject("EventSystem");
@@ -161,65 +160,32 @@ namespace Scripts.ServeMode
 
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
-            // 반투명 배경 위에 기능을 묶어 월드 배경의 명암과 무관하게 읽을 수 있게 한다.
+            // 설명문을 제거하고 핵심 조작 요소만 일정한 간격으로 배치한다.
             Transform panel = CreateOperatorPanel(canvasGo.transform);
-            Text title = CreateLabel(
-                panel,
-                font,
-                "OperatorTitle",
-                "ServeMode 데이터 수집",
-                new Vector2(24f, 420f),
-                new Vector2(422f, 42f),
-                TextAnchor.MiddleLeft,
-                24);
-            title.fontStyle = FontStyle.Bold;
-            title.color = new Color(0.78f, 0.9f, 1f);
-
-            Text captureNotice = CreateLabel(
-                panel,
-                font,
-                "CaptureNotice",
-                "● 저장되는 RGB에는 이 운영자 패널이 포함되지 않습니다.",
-                new Vector2(24f, 375f),
-                new Vector2(422f, 44f),
-                TextAnchor.UpperLeft,
-                15);
-            captureNotice.color = new Color(0.5f, 1f, 0.72f);
-            captureNotice.horizontalOverflow = HorizontalWrapMode.Wrap;
 
             CreateButton(
                 panel,
                 font,
                 "손님 생성 [F2]",
-                new Vector2(24f, 320f),
+                new Vector2(16f, 180f),
                 _spawner.SpawnCustomer);
-            CreateDescription(
-                panel,
-                font,
-                "한 명을 즉시 입장시킵니다. 자동 손님 생성은 계속 꺼져 있습니다.",
-                new Vector2(24f, 268f));
 
             CreateButton(
                 panel,
                 font,
-                "다음날 [F3] (18시 이후)",
-                new Vector2(24f, 225f),
+                "다음 날 [F3]",
+                new Vector2(16f, 140f),
                 AdvanceToNextDay);
-            CreateDescription(
-                panel,
-                font,
-                "영업 종료 후 10시로 전환하고 남아 있는 트레이를 회수합니다.",
-                new Vector2(24f, 173f));
 
             Text collectionSection = CreateLabel(
                 panel,
                 font,
                 "CollectionSectionLabel",
                 "에피소드 수집",
-                new Vector2(24f, 130f),
-                new Vector2(422f, 34f),
+                new Vector2(16f, 98f),
+                new Vector2(328f, 22f),
                 TextAnchor.MiddleLeft,
-                19);
+                16);
             collectionSection.fontStyle = FontStyle.Bold;
             collectionSection.color = new Color(0.4f, 0.76f, 1f);
 
@@ -228,137 +194,119 @@ namespace Scripts.ServeMode
                 font,
                 "TaskTypeLabel",
                 "작업 종류",
-                new Vector2(24f, 88f),
-                new Vector2(100f, 45f),
+                new Vector2(16f, 70f),
+                new Vector2(88f, 30f),
                 TextAnchor.MiddleLeft,
-                18);
+                15);
             _taskDropdown = CreateTaskDropdown(
                 panel,
                 font,
-                new Vector2(137f, 88f));
+                new Vector2(112f, 70f));
 
             CreateLabel(
                 panel,
                 font,
                 "OrderNumberLabel",
                 "주문 번호",
-                new Vector2(24f, 33f),
-                new Vector2(100f, 45f),
+                new Vector2(16f, 34f),
+                new Vector2(88f, 30f),
                 TextAnchor.MiddleLeft,
-                18);
+                15);
             _orderNumberInput = CreateOrderNumberInput(
                 panel,
                 font,
-                new Vector2(137f, 33f));
+                new Vector2(112f, 34f));
 
             _recordButtonLabel = CreateButton(
                 panel,
                 font,
                 "수집 시작 [F4]",
-                new Vector2(24f, -22f),
+                new Vector2(16f, -4f),
                 ToggleRecording);
             _recordButton = _recordButtonLabel.GetComponentInParent<Button>();
-            CreateDescription(
-                panel,
-                font,
-                "플레이어 시점 RGB와 WASD·마우스·F, 상태·판정 데이터를 10Hz로 기록합니다.",
-                new Vector2(24f, -74f));
 
             _recordingStatusLabel = CreateLabel(
                 panel,
                 font,
                 "RecordingStatusLabel",
                 _recorderStatusMessage,
-                new Vector2(24f, -112f),
-                new Vector2(422f, 56f),
-                TextAnchor.UpperLeft,
-                16);
-            _recordingStatusLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
-            _recordingStatusLabel.verticalOverflow = VerticalWrapMode.Overflow;
-
-            Text replaySection = CreateLabel(
-                panel,
-                font,
-                "ReplayDirectoryLabel",
-                "리플레이 에피소드 디렉터리",
-                new Vector2(24f, -178f),
-                new Vector2(422f, 34f),
+                new Vector2(16f, -42f),
+                new Vector2(328f, 20f),
                 TextAnchor.MiddleLeft,
-                19);
-            replaySection.fontStyle = FontStyle.Bold;
-            replaySection.color = new Color(0.4f, 0.76f, 1f);
+                14);
 
-            CreateLabel(
-                panel,
-                font,
-                "ReplayPathHelpLabel",
-                "완료된 에피소드 폴더 경로",
-                new Vector2(24f, -215f),
-                new Vector2(422f, 30f),
-                TextAnchor.MiddleLeft,
-                15);
             _replayDirectoryInput = CreateReplayDirectoryInput(
                 panel,
                 font,
-                new Vector2(24f, -250f));
+                new Vector2(16f, -70f));
             _replayButtonLabel = CreateButton(
                 panel,
                 font,
                 "리플레이 시작",
-                new Vector2(24f, -305f),
+                new Vector2(16f, -106f),
                 ToggleReplay);
             _replayButton = _replayButtonLabel.GetComponentInParent<Button>();
-            CreateDescription(
-                panel,
-                font,
-                "저장된 행동을 TeleopWorkerRig로 재생해 위치·상태 일치 여부를 검사합니다.",
-                new Vector2(24f, -357f));
 
             _replayStatusLabel = CreateLabel(
                 panel,
                 font,
                 "ReplayStatusLabel",
                 _replayStatusMessage,
-                new Vector2(24f, -397f),
-                new Vector2(422f, 60f),
-                TextAnchor.UpperLeft,
-                16);
-            _replayStatusLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
-            _replayStatusLabel.verticalOverflow = VerticalWrapMode.Overflow;
+                new Vector2(16f, -144f),
+                new Vector2(328f, 20f),
+                TextAnchor.MiddleLeft,
+                14);
 
             _taskDropdown.onValueChanged.AddListener(HandleTaskSelectionChanged);
             HandleTaskSelectionChanged(_taskDropdown.value);
         }
 
-        /// <summary>F4와 운영자 버튼이 공유하는 단일 에피소드 토글 진입점이다.</summary>
+        /// <summary>F4로 에피소드 수집을 시작하거나 종료한다.</summary>
         private void ToggleRecording()
         {
             if (_recorder == null)
             {
-                SetRecorderStatus("상태: 시작 실패 - TeleopEpisodeRecorder가 없습니다.");
+                SetRecorderStatus("수집: 오류");
                 return;
             }
 
             if (_recorder.IsFinalizing)
             {
-                SetRecorderStatus("상태: 저장 및 무결성 검사가 끝날 때까지 기다려 주세요.");
+                SetRecorderStatus("수집: 저장 중");
                 return;
             }
 
             if (_recorder.IsRecording)
             {
                 _recorder.RequestManualStop();
-                SetRecorderStatus("상태: 수동 종료 요청을 처리 중입니다.");
+                SetRecorderStatus("수집: 종료 중");
                 return;
             }
 
             TeleopTaskType taskType = GetSelectedTaskType();
             int orderNumber = -1;
-            if (taskType == TeleopTaskType.Serve &&
-                (!int.TryParse(_orderNumberInput.text, out orderNumber) || orderNumber <= 0))
+            if (taskType == TeleopTaskType.Serve)
             {
-                SetRecorderStatus("상태: 시작 실패 - 서빙 주문 번호는 1 이상의 정수여야 합니다.");
-                return;
+                // 사람이 입력한 값이 아니라 배선대 모니터와 같은 TrayOrderTag 원본을 사용한다.
+                // 따라서 화면에 보이는 음식 번호와 에피소드 manifest의 목표 번호가 항상 일치한다.
+                string trayError = "배선대 관리자를 찾을 수 없습니다.";
+                if (_counter == null ||
+                    !_counter.TryGetCurrentTrayOrderNumber(out orderNumber, out trayError))
+                {
+                    string reason = string.IsNullOrWhiteSpace(trayError)
+                        ? "배선대 번호를 확인할 수 없습니다."
+                        : trayError;
+                    SetRecorderStatus("수집: 배선대 번호 오류");
+                    Debug.LogWarning(
+                        "[ServeModeBootstrap] 텔레옵 에피소드 시작 거부: " + reason,
+                        this);
+                    return;
+                }
+
+                if (_orderNumberInput != null)
+                {
+                    _orderNumberInput.text = orderNumber.ToString();
+                }
             }
 
             if (!_recorder.TryBeginEpisode(taskType, orderNumber, out string error))
@@ -366,7 +314,7 @@ namespace Scripts.ServeMode
                 string reason = string.IsNullOrWhiteSpace(error)
                     ? "알 수 없는 오류"
                     : error;
-                SetRecorderStatus("상태: 시작 실패 - " + reason);
+                SetRecorderStatus("수집: 오류");
                 Debug.LogError(
                     "[ServeModeBootstrap] 텔레옵 에피소드 시작 실패: " + reason,
                     this);
@@ -377,15 +325,11 @@ namespace Scripts.ServeMode
         {
             if (isRecording)
             {
-                SetRecorderStatus(string.IsNullOrWhiteSpace(detail)
-                    ? "상태: 녹화 중"
-                    : "상태: 녹화 중 - " + detail);
+                SetRecorderStatus("수집: 진행 중");
                 return;
             }
 
-            SetRecorderStatus(string.IsNullOrWhiteSpace(detail)
-                ? "상태: 대기"
-                : "상태: 마지막 종료 결과 - " + detail);
+            SetRecorderStatus("수집: 대기");
 
             if (_replayDirectoryInput != null &&
                 string.IsNullOrWhiteSpace(_replayDirectoryInput.text) &&
@@ -396,40 +340,39 @@ namespace Scripts.ServeMode
             }
         }
 
-        /// <summary>운영자 UI에서 완료 에피소드 리플레이를 시작하거나 현재 리플레이를 중단한다.</summary>
+        /// <summary>완료 에피소드 리플레이를 시작하거나 현재 리플레이를 중단한다.</summary>
         private void ToggleReplay()
         {
             if (_replay == null)
             {
-                SetReplayStatus("리플레이: 시작 실패 - TeleopReplayPlayer가 없습니다.");
+                SetReplayStatus("리플레이: 오류");
                 return;
             }
 
             if (_replay.IsReplaying)
             {
                 _replay.RequestStop();
-                SetReplayStatus("리플레이: 운영자 중단 요청을 처리했습니다.");
+                SetReplayStatus("리플레이: 중단 중");
                 return;
             }
 
             if (_recorder != null && (_recorder.IsRecording || _recorder.IsFinalizing))
             {
-                SetReplayStatus("리플레이: 수집 또는 저장이 끝난 뒤 시작해 주세요.");
+                SetReplayStatus("리플레이: 수집 종료 필요");
                 return;
             }
 
             string episodeDirectory = _replayDirectoryInput != null
                 ? _replayDirectoryInput.text.Trim()
                 : string.Empty;
-            if (string.IsNullOrWhiteSpace(episodeDirectory) &&
-                _recorder != null)
+            if (string.IsNullOrWhiteSpace(episodeDirectory) && _recorder != null)
             {
                 episodeDirectory = _recorder.CompletedEpisodeDirectory;
             }
 
             if (string.IsNullOrWhiteSpace(episodeDirectory))
             {
-                SetReplayStatus("리플레이: 완료 에피소드 디렉터리를 입력해 주세요.");
+                SetReplayStatus("리플레이: 경로 필요");
                 return;
             }
 
@@ -438,21 +381,21 @@ namespace Scripts.ServeMode
                 string reason = string.IsNullOrWhiteSpace(error)
                     ? "알 수 없는 오류"
                     : error;
-                SetReplayStatus("리플레이: 시작 실패 - " + reason);
+                SetReplayStatus("리플레이: 오류");
                 Debug.LogError(
                     "[ServeModeBootstrap] 텔레옵 리플레이 시작 실패: " + reason,
                     this);
                 return;
             }
 
-            SetReplayStatus("리플레이: 실행 중 - " + episodeDirectory);
+            SetReplayStatus("리플레이: 진행 중");
         }
 
         private void HandleReplayCompleted(TeleopReplayResult result)
         {
             SetReplayStatus(result.passed
-                ? $"리플레이: 통과 - 위치 오차 {result.positionErrorMeters:F3}m"
-                : "리플레이: 실패 - " + result.failureReason);
+                ? "리플레이: 완료"
+                : "리플레이: 실패");
         }
 
         private void HandleTaskSelectionChanged(int selectedIndex)
@@ -489,7 +432,7 @@ namespace Scripts.ServeMode
             if (_recordButtonLabel != null)
             {
                 string buttonLabel = isFinalizing
-                    ? "저장 중..."
+                    ? "저장 중"
                     : isRecording ? "수집 종료 [F4]" : "수집 시작 [F4]";
                 if (_recordButtonLabel.text != buttonLabel)
                 {
@@ -516,7 +459,7 @@ namespace Scripts.ServeMode
             if (_recordingStatusLabel != null)
             {
                 string status = isFinalizing
-                    ? "상태: 저장 큐 flush 및 무결성 검사 중"
+                    ? "수집: 저장 중"
                     : _recorderStatusMessage;
                 if (_recordingStatusLabel.text != status)
                 {
@@ -563,11 +506,11 @@ namespace Scripts.ServeMode
             var panel = new GameObject("Panel_Operator");
             panel.transform.SetParent(parent, false);
             var rect = panel.AddComponent<RectTransform>();
-            rect.anchorMin = new Vector2(1f, 0.5f);
-            rect.anchorMax = new Vector2(1f, 0.5f);
-            rect.pivot = new Vector2(1f, 1f);
-            rect.anchoredPosition = new Vector2(-12f, 480f);
-            rect.sizeDelta = new Vector2(470f, 920f);
+            rect.anchorMin = new Vector2(0f, 0.5f);
+            rect.anchorMax = new Vector2(0f, 0.5f);
+            rect.pivot = new Vector2(0f, 1f);
+            rect.anchoredPosition = new Vector2(12f, 380f);
+            rect.sizeDelta = new Vector2(360f, 390f);
 
             var image = panel.AddComponent<Image>();
             image.color = new Color(0.035f, 0.055f, 0.09f, 0.94f);
@@ -579,29 +522,7 @@ namespace Scripts.ServeMode
             return panel.transform;
         }
 
-        /// <summary>버튼 아래에 표시할 보조 설명을 생성한다.</summary>
-        private Text CreateDescription(
-            Transform parent,
-            Font font,
-            string description,
-            Vector2 anchoredPosition)
-        {
-            Text text = CreateLabel(
-                parent,
-                font,
-                "Description",
-                description,
-                anchoredPosition,
-                new Vector2(422f, 38f),
-                TextAnchor.UpperLeft,
-                14);
-            text.color = new Color(0.74f, 0.8f, 0.88f);
-            text.horizontalOverflow = HorizontalWrapMode.Wrap;
-            text.verticalOverflow = VerticalWrapMode.Overflow;
-            return text;
-        }
-
-        /// <summary>왼쪽 중앙 앵커 기준의 버튼을 만들고 클릭 동작을 연결한다. 라벨 Text를 반환.</summary>
+        /// <summary>압축형 운영 버튼을 만들고 클릭 동작을 연결한다.</summary>
         private Text CreateButton(
             Transform parent,
             Font font,
@@ -612,7 +533,7 @@ namespace Scripts.ServeMode
             var go = new GameObject("Button_" + label);
             go.transform.SetParent(parent, false);
             var rect = go.AddComponent<RectTransform>();
-            SetLeftMiddle(rect, anchoredPosition, new Vector2(422f, 45f));
+            SetLeftMiddle(rect, anchoredPosition, new Vector2(328f, 34f));
 
             var image = go.AddComponent<Image>();
             image.color = new Color(0.12f, 0.28f, 0.43f, 1f);
@@ -626,7 +547,7 @@ namespace Scripts.ServeMode
             button.colors = colors;
             button.onClick.AddListener(onClick);
 
-            Text text = CreateStretchText(go.transform, font, "Label", 20, TextAnchor.MiddleCenter);
+            Text text = CreateStretchText(go.transform, font, "Label", 16, TextAnchor.MiddleCenter);
             text.fontStyle = FontStyle.Bold;
             text.text = label;
             return text;
@@ -667,7 +588,7 @@ namespace Scripts.ServeMode
             root.name = "Dropdown_TaskType";
             root.transform.SetParent(parent, false);
             var rootRect = root.GetComponent<RectTransform>();
-            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(309f, 45f));
+            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(232f, 30f));
 
             var rootImage = root.GetComponent<Image>();
             rootImage.type = Image.Type.Simple;
@@ -685,10 +606,53 @@ namespace Scripts.ServeMode
             for (int index = 0; index < texts.Length; index++)
             {
                 texts[index].font = font;
-                texts[index].fontSize = 17;
+                texts[index].fontSize = 14;
             }
             dropdown.captionText.color = Color.white;
-            dropdown.itemText.color = Color.black;
+            dropdown.itemText.color = Color.white;
+
+            // 기본 Dropdown Template의 흰 배경은 운영자 패널과 대비가 낮다.
+            // 실제 항목을 복제하는 원본 Template에 색을 지정해 펼친 목록에도 동일하게 반영한다.
+            Transform template = root.transform.Find("Template");
+            if (template != null)
+            {
+                Image templateImage = template.GetComponent<Image>();
+                if (templateImage != null)
+                {
+                    templateImage.color = new Color(0.06f, 0.1f, 0.16f, 0.98f);
+                }
+
+                Transform item = template.Find("Viewport/Content/Item");
+                if (item != null)
+                {
+                    Transform itemBackground = item.Find("Item Background");
+                    Image itemBackgroundImage = itemBackground != null
+                        ? itemBackground.GetComponent<Image>()
+                        : null;
+                    if (itemBackgroundImage != null)
+                    {
+                        itemBackgroundImage.color = new Color(0.12f, 0.28f, 0.43f, 1f);
+                    }
+
+                    Text itemLabel = item.GetComponentInChildren<Text>(true);
+                    if (itemLabel != null)
+                    {
+                        itemLabel.color = Color.white;
+                    }
+
+                    Toggle itemToggle = item.GetComponent<Toggle>();
+                    if (itemToggle != null)
+                    {
+                        ColorBlock colors = itemToggle.colors;
+                        colors.normalColor = Color.white;
+                        colors.highlightedColor = new Color(1.3f, 1.3f, 1.3f, 1f);
+                        colors.pressedColor = new Color(0.72f, 0.82f, 0.92f, 1f);
+                        colors.selectedColor = colors.highlightedColor;
+                        colors.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.7f);
+                        itemToggle.colors = colors;
+                    }
+                }
+            }
 
             // null Sprite로 만든 기본 Arrow 대신 항상 표시되는 문자 화살표를 사용한다.
             Transform arrowTransform = root.transform.Find("Arrow");
@@ -733,7 +697,7 @@ namespace Scripts.ServeMode
             root.name = "InputField_OrderNumber";
             root.transform.SetParent(parent, false);
             var rootRect = root.GetComponent<RectTransform>();
-            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(309f, 45f));
+            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(232f, 30f));
 
             var image = root.GetComponent<Image>();
             image.type = Image.Type.Simple;
@@ -742,20 +706,21 @@ namespace Scripts.ServeMode
             input.targetGraphic = image;
             input.contentType = InputField.ContentType.IntegerNumber;
             input.characterLimit = 3;
+            input.readOnly = true;
 
             input.textComponent.font = font;
-            input.textComponent.fontSize = 18;
+            input.textComponent.fontSize = 15;
             input.textComponent.color = Color.white;
             var placeholder = input.placeholder as Text;
             if (placeholder != null)
             {
                 placeholder.font = font;
-                placeholder.fontSize = 17;
+                placeholder.fontSize = 14;
                 placeholder.color = new Color(1f, 1f, 1f, 0.45f);
-                placeholder.text = "1 이상의 번호";
+                placeholder.text = "자동";
             }
 
-            input.text = "1";
+            input.text = string.Empty;
             return input;
         }
 
@@ -768,7 +733,7 @@ namespace Scripts.ServeMode
             root.name = "InputField_ReplayEpisodeDirectory";
             root.transform.SetParent(parent, false);
             var rootRect = root.GetComponent<RectTransform>();
-            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(422f, 45f));
+            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(328f, 30f));
 
             var image = root.GetComponent<Image>();
             image.type = Image.Type.Simple;
@@ -779,15 +744,15 @@ namespace Scripts.ServeMode
             input.lineType = InputField.LineType.SingleLine;
 
             input.textComponent.font = font;
-            input.textComponent.fontSize = 15;
+            input.textComponent.fontSize = 13;
             input.textComponent.color = Color.white;
             var placeholder = input.placeholder as Text;
             if (placeholder != null)
             {
                 placeholder.font = font;
-                placeholder.fontSize = 15;
+                placeholder.fontSize = 13;
                 placeholder.color = new Color(1f, 1f, 1f, 0.45f);
-                placeholder.text = "완료 에피소드 절대 경로";
+                placeholder.text = "리플레이 에피소드 경로";
             }
 
             input.text = string.Empty;

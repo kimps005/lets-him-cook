@@ -1369,3 +1369,48 @@
   - 오배식 이벤트 순서가 `interaction_serve → wrong_serve → episode_termination`이고, 실패 에피소드가 `valid_for_bc=false`이며 terminal observation을 포함하는지 확인했다.
   - timeout 6 step/RGB와 오배식 2 step/RGB 모두 `dropped_frames=0`, manifest 무결성, 파일 길이 및 SHA-256 전수 검사를 통과했다. 실패 검증 데이터는 [격리 디렉터리](file:///C:/tmp/ServeModeTeleopFailureValidationFinal_20260723_104107_628)에 보존했다.
   - 최종 이벤트 보정 후 Unity EditMode 테스트 25/25를 다시 통과했다.
+
+## 📌 8단계: 플레이어 시점 수집 전환 및 운영자 UI 가독성 개선
+
+**사용자의 지시 프롬프트 원문**:
+
+> ServeMode 씬에서 데이터셋 모으려고 코드 짠 걸 UI로 만들어 놓은 건데 각 버튼마다 설명하고 UI 글자가 하얀색이라 잘 안 보이니 UI 좀 다듬고 데이터를 모을 때 카메라에 저 UI들이 안 보이게 녹화되는지 체크
+>
+> AI 카메라가 데이터셋에 쓰이는 이미지를 찍는 카메라인데 지금 내가 플레이 하는 카메라 위치랑 똑같아?
+>
+> 지금 녹화 카메라가 바뀌는데 서브모드 씬에서 게임을 시작하면 플레이되는 카메라로 찍게 바꿔 직원으로 갑자기 시점 변경되지 말고
+>
+> 맞아 녹화할 때 직원은 없애도 돼 플레이 하는 내가 직원처럼 움직이고 그 데이터를 데이터셋으로 만드는 거니까
+>
+> 어 서브모드 씬에서는 직원 에셋은 없어도 돼 주방에서 요리하는 사람은 냅두고
+>
+> 어 시점만 그냥 내가 플레이하는 시점으로 하고 나머지 데이터 기록하는 건 그대로
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 최종 범위를 “기존 데이터 스키마·10Hz 입력/상태/판정·writer·리플레이는 유지하고, 실시간 수집 주체만 `Player + Main Camera`로 전환”으로 확정했다.
+- F4 수집 시작 시 `TeleopInputOwnership`, `TeleopCameraOwnership`, `TeleopActionApplier`의 제어권 획득을 호출하지 않아 플레이어 조작과 메인 카메라가 계속 활성 상태를 유지하게 했다.
+- 플레이어의 기존 F 상호작용을 중복 실행하지 않고 실행 순서가 늦은 관찰 컴포넌트가 손 상태 전후를 비교해 기존 `TeleopInteractionResult` 형식으로 변환하도록 했다.
+- `TeleopWorkerRig`과 `AICamera`는 수집에서 제외하되 기존 에피소드 리플레이 호환을 위해 씬과 리플레이 경로에는 유지했다. 주방 `CookRig`은 변경하지 않았다.
+- 운영자 UI는 고대비 우측 패널로 재배치하고 네 버튼에 기능 설명을 추가했다. `Screen Space - Overlay`와 카메라 직접 렌더의 분리를 실제 전체 화면/메인 카메라 캡처로 비교했다.
+
+---
+
+### 🕒 [2026-07-24 10:22] - 플레이어·Main Camera 데이터 수집 전환 및 UI 개선
+
+- **변경 목적**: ServeMode에서 F4 수집을 시작해도 직원/AICamera 시점으로 전환되지 않게 하고, 실제 플레이어 시점과 행동을 기존 데이터 형식으로 기록하며 운영자 UI 가독성과 캡처 제외 여부를 보장한다.
+- **수정/추가된 파일**:
+  - [CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) (수정)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [TeleopPlayerInteractionObserver.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopPlayerInteractionObserver.cs) (신규)
+  - [TeleopPlayerInteractionObserver.cs.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopPlayerInteractionObserver.cs.meta) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 레코더의 RGB 소스를 `Main Camera`, 위치·속도·yaw·손 상태 소스를 `Player`로 연결하고 카메라 pitch 범위를 `CameraRig`에서 읽게 했다.
+  - 녹화 루프를 늦은 `LateUpdate`에 배치해 실제 플레이 카메라의 최종 프레임 자세를 캡처하고, Player 입력·카메라를 끄던 소유권 전환과 TeleopWorker 행동 재적용을 수집 경로에서 제거했다.
+  - 플레이어 F 상호작용의 프레임 전후 상태를 관찰해 pickup/serve/return/place 결과를 기존 DTO와 작업 추적기에 전달했다.
+  - 운영 패널을 불투명 남색 배경·파란 섹션/버튼·보조 설명 구조로 바꾸고 기존 HUD와 겹치지 않도록 화면 오른쪽에 배치했다.
+  - Unity 컴파일 오류 0건, `AI.Teleop.Tests` EditMode 25/25 통과를 확인했다.
+  - PlayMode 런타임 결합 검사에서 `actor=Player`, `camera=Main Camera`, `mainCamera=True`, 입력/카메라 소유권 `False`, `AICamera=False`를 확인했다.
+  - 전체 화면에는 운영 패널이 표시되지만 `Main Camera` 직접 렌더 이미지에는 패널과 HUD가 포함되지 않는 것을 캡처 비교로 확인했다.

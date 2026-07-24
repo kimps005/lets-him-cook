@@ -15,7 +15,7 @@ namespace AI.Teleop
     /// ServeMode의 F4 에피소드 생명주기, 10Hz 시간 정렬, RGB/상태/행동 기록과
     /// 모든 종료 경로의 flush·입력·카메라 복원을 단일 소유자로 관리한다.
     /// </summary>
-    [DefaultExecutionOrder(-100)]
+    [DefaultExecutionOrder(1100)]
     [DisallowMultipleComponent]
     public sealed class TeleopEpisodeRecorder : MonoBehaviour
     {
@@ -46,10 +46,15 @@ namespace AI.Teleop
         private ITeleopActionSource _activeActionSource;
         private TeleopFixedRateClock _clock;
         private TeleopFirstPersonCameraRig _teleopCameraRig;
-        private CharacterController _teleopCharacterController;
         private AI_Movement _teleopMovement;
         private AIActor _teleopActor;
         private UnityEngine.Camera _teleopCamera;
+        private Transform _recordedPlayerTransform;
+        private CharacterController _recordedCharacterController;
+        private Actor _recordedActor;
+        private CameraRig _recordingCameraRig;
+        private UnityEngine.Camera _recordingCamera;
+        private TeleopPlayerInteractionObserver _playerInteractionObserver;
 
         private string _sessionId;
         private string _episodeId;
@@ -124,7 +129,7 @@ namespace AI.Teleop
             SubscribeTaskTracker();
         }
 
-        private void Update()
+        private void LateUpdate()
         {
             if (!_isRecording)
             {
@@ -217,7 +222,7 @@ namespace AI.Teleop
 
         /// <summary>
         /// 운영자 UI가 선택한 작업으로 새 사람 시연 에피소드를 시작한다.
-        /// 역할·카메라·입력·홀드아웃·레거시 레코더 불변조건이 하나라도 깨지면 시작하지 않는다.
+        /// 플레이어·메인 카메라·홀드아웃·레거시 레코더 불변조건이 하나라도 깨지면 시작하지 않는다.
         /// </summary>
         public bool TryBeginEpisode(
             TeleopTaskType taskType,
@@ -252,21 +257,8 @@ namespace AI.Teleop
                 return false;
             }
 
-            if (!_inputOwnership.TryAcquire(out error))
-            {
-                _taskTracker.End();
-                return false;
-            }
-
-            if (!_cameraOwnership.TryAcquire(out error))
-            {
-                _inputOwnership.Restore();
-                _taskTracker.End();
-                return false;
-            }
-
             if (!_rgbCapture.Initialize(
-                    _teleopCamera,
+                    _recordingCamera,
                     _config.CaptureWidth,
                     _config.CaptureHeight,
                     _config.MaxPendingCaptures,
@@ -277,7 +269,11 @@ namespace AI.Teleop
                 return false;
             }
 
-            if (!_actionApplier.TryBeginControl(out error))
+            if (!_playerInteractionObserver.TryBegin(
+                    _recordedActor,
+                    _servingMat,
+                    _trayStation,
+                    out error))
             {
                 RestoreRuntimeOwnership();
                 _taskTracker.End();
@@ -289,7 +285,6 @@ namespace AI.Teleop
                 ReferenceEquals(_activeActionSource, _bufferedActionSource);
             if (usesHumanBuffer && !_bufferedActionSource.TryBegin(out error))
             {
-                _actionApplier.EndControl();
                 RestoreRuntimeOwnership();
                 _taskTracker.End();
                 return false;
@@ -305,7 +300,6 @@ namespace AI.Teleop
                     out error))
             {
                 _bufferedActionSource.End();
-                _actionApplier.EndControl();
                 RestoreRuntimeOwnership();
                 _taskTracker.End();
                 return false;
@@ -457,14 +451,6 @@ namespace AI.Teleop
                 return false;
             }
 
-            _teleopCharacterController =
-                _teleopMovement.GetComponent<CharacterController>();
-            if (_teleopCharacterController == null)
-            {
-                error = "TeleopWorkerRig에 CharacterController가 없습니다.";
-                return false;
-            }
-
             InteractionSystem interactionSystem = InteractionSystem.Instance;
             if (interactionSystem == null)
             {
@@ -486,9 +472,46 @@ namespace AI.Teleop
                 _interactionExecutor);
             _bufferedActionSource.Initialize(_humanInputSource, _actionApplier);
 
-            if (!ConfigureInputOwnership(out error) ||
-                !ConfigureCameraOwnership(out error))
+            Player_Movement[] playerMovements = FindObjectsByType<Player_Movement>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            Player_ItemPickup[] playerPickups = FindObjectsByType<Player_ItemPickup>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            CameraRig[] playerCameraRigs = FindObjectsByType<CameraRig>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None);
+            if (playerMovements.Length != 1 ||
+                playerPickups.Length != 1 ||
+                playerCameraRigs.Length != 1)
             {
+                error =
+                    $"플레이어 녹화 구성요소 수가 유일하지 않습니다: " +
+                    $"movement={playerMovements.Length}, pickup={playerPickups.Length}, " +
+                    $"cameraRig={playerCameraRigs.Length}";
+                return false;
+            }
+
+            _recordedPlayerTransform = playerMovements[0].transform;
+            _recordedCharacterController =
+                playerMovements[0].GetComponent<CharacterController>();
+            _recordedActor = PlayerActor.GetOrAttach(playerPickups[0]);
+            _recordingCameraRig = playerCameraRigs[0];
+            _recordingCamera =
+                _recordingCameraRig.GetComponent<UnityEngine.Camera>();
+            _playerInteractionObserver =
+                playerMovements[0].GetComponent<TeleopPlayerInteractionObserver>();
+            if (_playerInteractionObserver == null)
+            {
+                _playerInteractionObserver =
+                    playerMovements[0].gameObject.AddComponent<TeleopPlayerInteractionObserver>();
+            }
+
+            if (_recordedCharacterController == null ||
+                _recordedActor == null ||
+                _recordingCamera == null)
+            {
+                error = "Player의 CharacterController, Actor 또는 Main Camera 참조가 누락되었습니다.";
                 return false;
             }
 
@@ -499,7 +522,7 @@ namespace AI.Teleop
                 _config,
                 seatGuard,
                 wrongServeHandler,
-                _teleopCamera);
+                _recordingCamera);
 
             _servingMat = FindFirstObjectByType<ServingMat>();
             _trayStation = FindFirstObjectByType<TrayStation>();
@@ -773,8 +796,6 @@ namespace AI.Teleop
                 return false;
             }
 
-            _teleopCameraRig.SnapToAnchor();
-
             string stageBeforeAction = _taskTracker.CurrentStage;
             TeleopObservation observation = CaptureObservation(observedAt);
 
@@ -800,6 +821,18 @@ namespace AI.Teleop
                 {
                     rawSnapshot = _bufferedActionSource.LastRawInput;
                 }
+            }
+
+            bool hasObservedInteraction =
+                _playerInteractionObserver.TryConsume(
+                    out TeleopInteractionResult observedInteraction,
+                    out PickupableItem observedHeldBefore,
+                    out PickupableItem observedHeldAfter);
+            if (hasObservedInteraction && requestedAction.interact < 0.5f)
+            {
+                // 렌더 프레임의 F edge가 10Hz 입력 소비 경계에 걸친 경우에도
+                // 실제 게임플레이에서 처리된 상호작용과 행동 레코드를 같은 틱에 정렬한다.
+                requestedAction.interact = 1f;
             }
 
             // 외부 행동 소스가 예외를 던진 경우 frame_index를 소비하지 않는다.
@@ -844,13 +877,16 @@ namespace AI.Teleop
 
             try
             {
-                PickupableItem heldBefore = _teleopActor.HeldItem;
-                TeleopInteractionResult interaction =
-                    _actionApplier.Apply(
-                        requestedAction,
-                        tickTimestamp,
-                        out TeleopAction appliedAction);
-                PickupableItem heldAfter = _teleopActor.HeldItem;
+                TeleopAction appliedAction = requestedAction;
+                PickupableItem heldBefore = hasObservedInteraction
+                    ? observedHeldBefore
+                    : _recordedActor.HeldItem;
+                PickupableItem heldAfter = hasObservedInteraction
+                    ? observedHeldAfter
+                    : _recordedActor.HeldItem;
+                TeleopInteractionResult interaction = hasObservedInteraction
+                    ? observedInteraction
+                    : CreateUnobservedInteraction(requestedAction);
                 _taskTracker.ObserveInteraction(interaction, heldBefore, heldAfter);
 
                 ApplyNormalizedActionToRawInput(step.rawInput, appliedAction);
@@ -905,6 +941,22 @@ namespace AI.Teleop
             return true;
         }
 
+        private static TeleopInteractionResult CreateUnobservedInteraction(
+            TeleopAction requestedAction)
+        {
+            bool requested = requestedAction.interact >= 0.5f;
+            return new TeleopInteractionResult
+            {
+                requested = requested,
+                fired = false,
+                success = false,
+                kind = TeleopInteractionKind.None,
+                failReason = requested
+                    ? "player_interaction_not_observed"
+                    : string.Empty,
+            };
+        }
+
         private TeleopStepRecord CreateBaseStep(
             int frameIndex,
             long tickIndex,
@@ -945,21 +997,16 @@ namespace AI.Teleop
                 actorBindingVersion = _config.ActorBindingVersion,
                 rigsAreSeparated =
                     _roleBindings.CookRig != _roleBindings.TeleopWorkerRig,
-                cameraIsBoundToTeleopWorker =
-                    _roleBindings.TeleopFirstPersonAnchor ==
-                        _roleBindings.TeleopWorkerRig.transform ||
-                    _roleBindings.TeleopFirstPersonAnchor.IsChildOf(
-                        _roleBindings.TeleopWorkerRig.transform),
-                recorderTargetsTeleopWorker =
-                    _teleopMovement == _roleBindings.TeleopWorkerRig,
+                cameraIsBoundToTeleopWorker = false,
+                recorderTargetsTeleopWorker = false,
             };
         }
 
         private TeleopObservation CaptureObservation(double observedAt)
         {
-            Vector3 localVelocity = _teleopMovement.transform.InverseTransformDirection(
-                _teleopCharacterController.velocity);
-            float yaw = _teleopMovement.transform.eulerAngles.y;
+            Vector3 localVelocity = _recordedPlayerTransform.InverseTransformDirection(
+                _recordedCharacterController.velocity);
+            float yaw = _recordedPlayerTransform.eulerAngles.y;
             double elapsed = Math.Max(
                 1e-6d,
                 observedAt - _lastObservationTimestamp);
@@ -973,8 +1020,8 @@ namespace AI.Teleop
                 localForwardVelocity = localVelocity.z,
                 localStrafeVelocity = localVelocity.x,
                 yawAngularVelocity = yawRate,
-                handOccupied = _teleopActor.IsHoldingItem ? 1f : 0f,
-                cameraPitch = _teleopCameraRig.PitchDegrees,
+                handOccupied = _recordedActor.IsHoldingItem ? 1f : 0f,
+                cameraPitch = _recordingCameraRig.PitchDegrees,
             };
         }
 
@@ -1340,7 +1387,7 @@ namespace AI.Teleop
                 imageRowOrigin =
                     TeleopDatasetSchema.IMAGE_ROW_ORIGIN_BOTTOM_LEFT,
                 colorSpace = TeleopDatasetSchema.COLOR_SPACE_SRGB,
-                cameraFieldOfViewDegrees = _teleopCamera.fieldOfView,
+                cameraFieldOfViewDegrees = _recordingCamera.fieldOfView,
                 controlHz = _config.ControlHz,
                 nominalControlDtSeconds = 1f / _config.ControlHz,
                 zeroOrderHold = true,
@@ -1353,8 +1400,8 @@ namespace AI.Teleop
                     _actionApplier.MaxPitchDeltaPerTick,
                 yawPositiveDirection = "right_clockwise",
                 pitchPositiveDirection = "up",
-                minimumCameraPitchDegrees = _actionApplier.MinPitch,
-                maximumCameraPitchDegrees = _actionApplier.MaxPitch,
+                minimumCameraPitchDegrees = _recordingCameraRig.MinPitchDegrees,
+                maximumCameraPitchDegrees = _recordingCameraRig.MaxPitchDegrees,
                 randomSeed = _randomStateFingerprint,
                 startWorldPositionX = startPosition.x,
                 startWorldPositionY = startPosition.y,
@@ -1418,7 +1465,7 @@ namespace AI.Teleop
             _pendingDroppedTicksBeforeStep = 0;
             _lastTickIndex = -1L;
             _lastRequestedAction = TeleopAction.Zero;
-            _lastObservedYaw = _teleopMovement.transform.eulerAngles.y;
+            _lastObservedYaw = _recordedPlayerTransform.eulerAngles.y;
             _lastObservationTimestamp = startedAt;
             _pendingTerminationReason = TeleopTerminationReason.None;
             _pendingTerminationDetail = string.Empty;
@@ -1426,9 +1473,9 @@ namespace AI.Teleop
             _finalTerminationDetail = string.Empty;
             _asynchronousRecorderError = string.Empty;
             _randomStateFingerprint = CaptureRandomStateFingerprint();
-            _episodeStartPosition = _teleopMovement.transform.position;
-            _episodeStartYaw = _teleopMovement.transform.eulerAngles.y;
-            _episodeStartPitch = _teleopCameraRig.PitchDegrees;
+            _episodeStartPosition = _recordedPlayerTransform.position;
+            _episodeStartYaw = _recordedPlayerTransform.eulerAngles.y;
+            _episodeStartPitch = _recordingCameraRig.PitchDegrees;
         }
 
         private void RefreshCollectHoldoutIfResolved()
@@ -1455,14 +1502,14 @@ namespace AI.Teleop
                 step.targetVisible = false;
                 step.debugTargetDistance = target == null
                     ? -1f
-                    : Vector3.Distance(_teleopCamera.transform.position, target.position);
+                    : Vector3.Distance(_recordingCamera.transform.position, target.position);
                 return;
             }
 
             step.hint = hint;
             step.targetVisible = true;
             step.debugTargetDistance =
-                Vector3.Distance(_teleopCamera.transform.position, target.position);
+                Vector3.Distance(_recordingCamera.transform.position, target.position);
         }
 
         private Transform ResolveCurrentHintTarget()
@@ -1495,7 +1542,7 @@ namespace AI.Teleop
             out string direction)
         {
             Vector3 targetPosition = target.position;
-            Vector3 viewport = _teleopCamera.WorldToViewportPoint(targetPosition);
+            Vector3 viewport = _recordingCamera.WorldToViewportPoint(targetPosition);
             if (viewport.z <= 0f ||
                 viewport.x < 0f || viewport.x > 1f ||
                 viewport.y < 0f || viewport.y > 1f)
@@ -1504,7 +1551,7 @@ namespace AI.Teleop
                 return false;
             }
 
-            Vector3 origin = _teleopCamera.transform.position;
+            Vector3 origin = _recordingCamera.transform.position;
             Vector3 ray = targetPosition - origin;
             if (Physics.Raycast(
                     origin,
@@ -1529,13 +1576,13 @@ namespace AI.Teleop
 
         private void FillDebugState(TeleopStepRecord step)
         {
-            Vector3 position = _teleopMovement.transform.position;
+            Vector3 position = _recordedPlayerTransform.position;
             step.debugWorldPositionX = position.x;
             step.debugWorldPositionY = position.y;
             step.debugWorldPositionZ = position.z;
-            step.debugWorldYaw = _teleopMovement.transform.eulerAngles.y;
-            step.debugHeldItemType = _teleopActor.HeldItem != null
-                ? _teleopActor.HeldItem.name
+            step.debugWorldYaw = _recordedPlayerTransform.eulerAngles.y;
+            step.debugHeldItemType = _recordedActor.HeldItem != null
+                ? _recordedActor.HeldItem.name
                 : string.Empty;
             step.debugTrayState = DescribeHeldTrayState();
             step.captureQueueLength =
@@ -1571,8 +1618,8 @@ namespace AI.Teleop
 
         private ServingTray GetHeldServingTray()
         {
-            PickupableItem heldItem = _teleopActor != null
-                ? _teleopActor.HeldItem
+            PickupableItem heldItem = _recordedActor != null
+                ? _recordedActor.HeldItem
                 : null;
             if (ReferenceEquals(heldItem, _cachedHeldItemForTray))
             {
@@ -1744,6 +1791,7 @@ namespace AI.Teleop
 
         private void RestoreRuntimeOwnership()
         {
+            _playerInteractionObserver?.End();
             _bufferedActionSource?.End();
             _actionApplier?.EndControl();
             _cameraOwnership?.Restore();

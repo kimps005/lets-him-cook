@@ -14,7 +14,7 @@ namespace Scripts.ServeMode
     /// 매니저들(손님 생성/배선대/주문번호/텔레옵 녹화)을 자동 구성하고,
     /// 운영자 전용 UI(Canvas_Operator)를 코드로 조립한다.
     /// 시간은 본편 TimeManager를 그대로 사용하며(중복 시계 없음), 시작 시 10:00 영업으로 점프한다.
-    /// Canvas_Operator는 Screen Space - Overlay이므로 TeleopWorkerRig 카메라의 RGB 원본에 포함되지 않는다.
+    /// Canvas_Operator는 Screen Space - Overlay이므로 Main Camera의 RGB 원본에 포함되지 않는다.
     /// (런타임 UI 조립은 CustomerStatusUI/MonitorOrderDisplay와 동일한 프로젝트 규약)
     /// </summary>
     public class ServeModeBootstrap : MonoBehaviour
@@ -140,7 +140,7 @@ namespace Scripts.ServeMode
         /// <summary>운영자 전용 캔버스와 텔레옵 작업 선택 UI를 코드로 조립한다.</summary>
         private void BuildOperatorCanvas()
         {
-            // 캔버스 루트 (Overlay → 텔레옵 카메라 RenderTexture에는 찍히지 않음)
+            // 캔버스 루트(Overlay)는 실제 플레이 카메라의 RenderTexture에 합성되지 않는다.
             var canvasGo = new GameObject("Canvas_Operator");
             canvasGo.transform.SetParent(transform, false);
             var canvas = canvasGo.AddComponent<Canvas>();
@@ -161,96 +161,166 @@ namespace Scripts.ServeMode
 
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
-            // 왼쪽 중앙 세로 배치 — 기존 게임 HUD(왼쪽 위 시간/돈)와 겹치지 않는 위치.
-            // 시간 표시는 본편 HUD가 이미 하므로 별도 시계는 두지 않는다.
+            // 반투명 배경 위에 기능을 묶어 월드 배경의 명암과 무관하게 읽을 수 있게 한다.
+            Transform panel = CreateOperatorPanel(canvasGo.transform);
+            Text title = CreateLabel(
+                panel,
+                font,
+                "OperatorTitle",
+                "ServeMode 데이터 수집",
+                new Vector2(24f, 420f),
+                new Vector2(422f, 42f),
+                TextAnchor.MiddleLeft,
+                24);
+            title.fontStyle = FontStyle.Bold;
+            title.color = new Color(0.78f, 0.9f, 1f);
+
+            Text captureNotice = CreateLabel(
+                panel,
+                font,
+                "CaptureNotice",
+                "● 저장되는 RGB에는 이 운영자 패널이 포함되지 않습니다.",
+                new Vector2(24f, 375f),
+                new Vector2(422f, 44f),
+                TextAnchor.UpperLeft,
+                15);
+            captureNotice.color = new Color(0.5f, 1f, 0.72f);
+            captureNotice.horizontalOverflow = HorizontalWrapMode.Wrap;
+
             CreateButton(
-                canvasGo.transform,
+                panel,
                 font,
                 "손님 생성 [F2]",
-                new Vector2(20f, 115f),
+                new Vector2(24f, 320f),
                 _spawner.SpawnCustomer);
+            CreateDescription(
+                panel,
+                font,
+                "한 명을 즉시 입장시킵니다. 자동 손님 생성은 계속 꺼져 있습니다.",
+                new Vector2(24f, 268f));
+
             CreateButton(
-                canvasGo.transform,
+                panel,
                 font,
                 "다음날 [F3] (18시 이후)",
-                new Vector2(20f, 60f),
+                new Vector2(24f, 225f),
                 AdvanceToNextDay);
+            CreateDescription(
+                panel,
+                font,
+                "영업 종료 후 10시로 전환하고 남아 있는 트레이를 회수합니다.",
+                new Vector2(24f, 173f));
+
+            Text collectionSection = CreateLabel(
+                panel,
+                font,
+                "CollectionSectionLabel",
+                "에피소드 수집",
+                new Vector2(24f, 130f),
+                new Vector2(422f, 34f),
+                TextAnchor.MiddleLeft,
+                19);
+            collectionSection.fontStyle = FontStyle.Bold;
+            collectionSection.color = new Color(0.4f, 0.76f, 1f);
 
             CreateLabel(
-                canvasGo.transform,
+                panel,
                 font,
                 "TaskTypeLabel",
                 "작업 종류",
-                new Vector2(20f, 5f),
+                new Vector2(24f, 88f),
                 new Vector2(100f, 45f),
                 TextAnchor.MiddleLeft,
                 18);
             _taskDropdown = CreateTaskDropdown(
-                canvasGo.transform,
+                panel,
                 font,
-                new Vector2(125f, 5f));
+                new Vector2(137f, 88f));
 
             CreateLabel(
-                canvasGo.transform,
+                panel,
                 font,
                 "OrderNumberLabel",
                 "주문 번호",
-                new Vector2(20f, -50f),
+                new Vector2(24f, 33f),
                 new Vector2(100f, 45f),
                 TextAnchor.MiddleLeft,
                 18);
             _orderNumberInput = CreateOrderNumberInput(
-                canvasGo.transform,
+                panel,
                 font,
-                new Vector2(125f, -50f));
+                new Vector2(137f, 33f));
 
             _recordButtonLabel = CreateButton(
-                canvasGo.transform,
+                panel,
                 font,
                 "수집 시작 [F4]",
-                new Vector2(20f, -105f),
+                new Vector2(24f, -22f),
                 ToggleRecording);
             _recordButton = _recordButtonLabel.GetComponentInParent<Button>();
+            CreateDescription(
+                panel,
+                font,
+                "플레이어 시점 RGB와 WASD·마우스·F, 상태·판정 데이터를 10Hz로 기록합니다.",
+                new Vector2(24f, -74f));
 
             _recordingStatusLabel = CreateLabel(
-                canvasGo.transform,
+                panel,
                 font,
                 "RecordingStatusLabel",
                 _recorderStatusMessage,
-                new Vector2(20f, -160f),
-                new Vector2(420f, 75f),
+                new Vector2(24f, -112f),
+                new Vector2(422f, 56f),
                 TextAnchor.UpperLeft,
                 16);
             _recordingStatusLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
             _recordingStatusLabel.verticalOverflow = VerticalWrapMode.Overflow;
 
-            CreateLabel(
-                canvasGo.transform,
+            Text replaySection = CreateLabel(
+                panel,
                 font,
                 "ReplayDirectoryLabel",
                 "리플레이 에피소드 디렉터리",
-                new Vector2(20f, -250f),
-                new Vector2(420f, 35f),
+                new Vector2(24f, -178f),
+                new Vector2(422f, 34f),
                 TextAnchor.MiddleLeft,
-                17);
-            _replayDirectoryInput = CreateReplayDirectoryInput(
-                canvasGo.transform,
+                19);
+            replaySection.fontStyle = FontStyle.Bold;
+            replaySection.color = new Color(0.4f, 0.76f, 1f);
+
+            CreateLabel(
+                panel,
                 font,
-                new Vector2(20f, -285f));
+                "ReplayPathHelpLabel",
+                "완료된 에피소드 폴더 경로",
+                new Vector2(24f, -215f),
+                new Vector2(422f, 30f),
+                TextAnchor.MiddleLeft,
+                15);
+            _replayDirectoryInput = CreateReplayDirectoryInput(
+                panel,
+                font,
+                new Vector2(24f, -250f));
             _replayButtonLabel = CreateButton(
-                canvasGo.transform,
+                panel,
                 font,
                 "리플레이 시작",
-                new Vector2(20f, -340f),
+                new Vector2(24f, -305f),
                 ToggleReplay);
             _replayButton = _replayButtonLabel.GetComponentInParent<Button>();
+            CreateDescription(
+                panel,
+                font,
+                "저장된 행동을 TeleopWorkerRig로 재생해 위치·상태 일치 여부를 검사합니다.",
+                new Vector2(24f, -357f));
+
             _replayStatusLabel = CreateLabel(
-                canvasGo.transform,
+                panel,
                 font,
                 "ReplayStatusLabel",
                 _replayStatusMessage,
-                new Vector2(20f, -395f),
-                new Vector2(420f, 90f),
+                new Vector2(24f, -397f),
+                new Vector2(422f, 60f),
                 TextAnchor.UpperLeft,
                 16);
             _replayStatusLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -487,6 +557,50 @@ namespace Scripts.ServeMode
             }
         }
 
+        /// <summary>운영 UI의 고대비 배경 패널을 생성한다.</summary>
+        private static Transform CreateOperatorPanel(Transform parent)
+        {
+            var panel = new GameObject("Panel_Operator");
+            panel.transform.SetParent(parent, false);
+            var rect = panel.AddComponent<RectTransform>();
+            rect.anchorMin = new Vector2(1f, 0.5f);
+            rect.anchorMax = new Vector2(1f, 0.5f);
+            rect.pivot = new Vector2(1f, 1f);
+            rect.anchoredPosition = new Vector2(-12f, 480f);
+            rect.sizeDelta = new Vector2(470f, 920f);
+
+            var image = panel.AddComponent<Image>();
+            image.color = new Color(0.035f, 0.055f, 0.09f, 0.94f);
+            image.raycastTarget = false;
+
+            var outline = panel.AddComponent<Outline>();
+            outline.effectColor = new Color(0.22f, 0.52f, 0.75f, 0.75f);
+            outline.effectDistance = new Vector2(2f, -2f);
+            return panel.transform;
+        }
+
+        /// <summary>버튼 아래에 표시할 보조 설명을 생성한다.</summary>
+        private Text CreateDescription(
+            Transform parent,
+            Font font,
+            string description,
+            Vector2 anchoredPosition)
+        {
+            Text text = CreateLabel(
+                parent,
+                font,
+                "Description",
+                description,
+                anchoredPosition,
+                new Vector2(422f, 38f),
+                TextAnchor.UpperLeft,
+                14);
+            text.color = new Color(0.74f, 0.8f, 0.88f);
+            text.horizontalOverflow = HorizontalWrapMode.Wrap;
+            text.verticalOverflow = VerticalWrapMode.Overflow;
+            return text;
+        }
+
         /// <summary>왼쪽 중앙 앵커 기준의 버튼을 만들고 클릭 동작을 연결한다. 라벨 Text를 반환.</summary>
         private Text CreateButton(
             Transform parent,
@@ -498,14 +612,22 @@ namespace Scripts.ServeMode
             var go = new GameObject("Button_" + label);
             go.transform.SetParent(parent, false);
             var rect = go.AddComponent<RectTransform>();
-            SetLeftMiddle(rect, anchoredPosition, new Vector2(260f, 45f));
+            SetLeftMiddle(rect, anchoredPosition, new Vector2(422f, 45f));
 
             var image = go.AddComponent<Image>();
-            image.color = new Color(0.15f, 0.15f, 0.18f, 0.9f);
+            image.color = new Color(0.12f, 0.28f, 0.43f, 1f);
             var button = go.AddComponent<Button>();
+            var colors = button.colors;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
+            colors.pressedColor = new Color(0.72f, 0.82f, 0.92f, 1f);
+            colors.selectedColor = colors.highlightedColor;
+            colors.disabledColor = new Color(0.42f, 0.46f, 0.52f, 0.7f);
+            button.colors = colors;
             button.onClick.AddListener(onClick);
 
             Text text = CreateStretchText(go.transform, font, "Label", 20, TextAnchor.MiddleCenter);
+            text.fontStyle = FontStyle.Bold;
             text.text = label;
             return text;
         }
@@ -545,7 +667,7 @@ namespace Scripts.ServeMode
             root.name = "Dropdown_TaskType";
             root.transform.SetParent(parent, false);
             var rootRect = root.GetComponent<RectTransform>();
-            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(155f, 45f));
+            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(309f, 45f));
 
             var rootImage = root.GetComponent<Image>();
             rootImage.type = Image.Type.Simple;
@@ -611,7 +733,7 @@ namespace Scripts.ServeMode
             root.name = "InputField_OrderNumber";
             root.transform.SetParent(parent, false);
             var rootRect = root.GetComponent<RectTransform>();
-            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(155f, 45f));
+            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(309f, 45f));
 
             var image = root.GetComponent<Image>();
             image.type = Image.Type.Simple;
@@ -646,7 +768,7 @@ namespace Scripts.ServeMode
             root.name = "InputField_ReplayEpisodeDirectory";
             root.transform.SetParent(parent, false);
             var rootRect = root.GetComponent<RectTransform>();
-            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(420f, 45f));
+            SetLeftMiddle(rootRect, anchoredPosition, new Vector2(422f, 45f));
 
             var image = root.GetComponent<Image>();
             image.type = Image.Type.Simple;

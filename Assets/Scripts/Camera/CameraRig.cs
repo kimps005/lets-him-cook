@@ -1,4 +1,4 @@
-using Scripts;
+﻿using Scripts;
 using UnityEngine;
 
 namespace Scripts.Camera
@@ -50,6 +50,15 @@ namespace Scripts.Camera
         /// 1인칭 전용 연출(들고 있는 손 표시 등)을 하는 외부 시스템이 구독한다.
         /// </summary>
         public bool IsFirstPersonActive => !_manualThirdPerson && (_playerMovement == null || !_playerMovement.IsPerformingEmotion);
+
+        /// <summary>현재 플레이 카메라에 적용된 상하 회전각이다.</summary>
+        public float PitchDegrees => _pitch;
+
+        /// <summary>플레이 카메라가 허용하는 최소 상하 회전각이다.</summary>
+        public float MinPitchDegrees => _minPitch;
+
+        /// <summary>플레이 카메라가 허용하는 최대 상하 회전각이다.</summary>
+        public float MaxPitchDegrees => _maxPitch;
 
         private void Reset()
         {

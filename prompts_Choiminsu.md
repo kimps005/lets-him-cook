@@ -1414,3 +1414,243 @@
   - Unity 컴파일 오류 0건, `AI.Teleop.Tests` EditMode 25/25 통과를 확인했다.
   - PlayMode 런타임 결합 검사에서 `actor=Player`, `camera=Main Camera`, `mainCamera=True`, 입력/카메라 소유권 `False`, `AICamera=False`를 확인했다.
   - 전체 화면에는 운영 패널이 표시되지만 `Main Camera` 직접 렌더 이미지에는 패널과 HUD가 포함되지 않는 것을 캡처 비교로 확인했다.
+
+## 📌 9단계: 데이터 수집 운영자 UI 최소화
+
+**사용자의 지시 프롬프트 원문**:
+
+> 데이터 수집 ui인데 쓸 때없는 ui 빼고 ui 크기 더 줄여 손님 생성F2, 다음 날 F3, 에피소드 수집에서 작업 종류랑 주문번호, 수집 시작, 리플레이 시작 이런 거 빼고 설명하는 글은 다 빼서 ui 최소한으로 만들어
+>
+> 아니 화면에 ui로 표시는 되어야지 전 처럼 표시는 되도록 하되 최대한 간소화 시키라는 거야
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 핵심 조작 UI는 기존처럼 화면에 유지하고, 버튼별 설명문과 RGB 안내문만 제거하는 것으로 요구사항을 정정했다.
+- 손님 생성, 다음 날, 작업 종류, 주문 번호, 수집 시작, 리플레이 경로·시작, 두 상태 라벨을 `360×390` 패널에 압축 배치했다.
+- 작업 종류와 주문 번호가 실제 `TryBeginEpisode` 인자로 다시 전달되도록 선택 기반 수집 흐름을 복원했다.
+- 리플레이 입력·시작/중단 및 완료 이벤트 처리도 복원하되 상태 문구는 짧게 축약했다.
+
+---
+
+### 🕒 [2026-07-24 13:52] - 데이터 수집 운영자 UI 최소화
+
+- **변경 목적**: 데이터 수집 화면에서 사용하지 않는 조작 요소와 설명문을 제거해 플레이 영역을 가리지 않는 최소 상태 패널만 제공한다.
+- **수정/추가된 파일**:
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 손님 생성, 다음 날, 작업 종류, 주문 번호, 수집 시작, 리플레이 입력·시작 UI와 모든 설명문을 제거했다.
+  - 패널 크기를 `470×920`에서 `260×44`로 줄이고 `대기/수집 중/종료 중/저장 중/오류` 상태만 한 줄로 표시한다.
+  - F2/F3/F4 단축키는 유지했으며, F4는 `Serve / 주문번호 1` 기본값으로 수집한다.
+  - Unity 스크립트 검증 오류 0건, 컴파일 콘솔 오류 0건을 확인했다.
+  - PlayMode 런타임 계층에서 `Panel_Operator`가 `260×44`이고 자식이 상태 라벨 하나뿐임을 확인했다.
+
+### 🕒 [2026-07-24 14:03] - 핵심 조작 UI 복원 및 압축 재배치
+
+- **변경 목적**: 핵심 조작 요소까지 제거한 해석을 정정하고, 기존과 동일한 화면 조작 기능을 유지하면서 설명문과 여백만 제거한다.
+- **수정/추가된 파일**:
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 손님 생성·다음 날·수집 시작 버튼, 작업 종류 Dropdown, 주문 번호 InputField를 다시 화면에 표시했다.
+  - 리플레이 경로 InputField와 시작/중단 버튼 및 수집·리플레이 상태 라벨을 복원했다.
+  - 버튼 설명문과 RGB 안내문은 만들지 않으며, 패널을 `360×390`, 버튼을 `328×34`, 입력 컨트롤을 높이 `30`으로 압축했다.
+  - 작업 종류와 주문 번호 선택값을 실제 수집 시작 인자로 전달하고 리플레이 완료 이벤트 기반 상태 갱신을 복원했다.
+  - Unity 컴파일 및 PlayMode 콘솔 오류 0건을 확인했다.
+  - PlayMode 런타임에서 패널 크기 `360×390`, 핵심 UI 자식 12개, 손님 생성 버튼 활성 상태와 모든 주요 컨트롤 생성을 확인했다.
+
+### 🕒 [2026-07-24 14:07] - 데이터 수집 패널 HUD 겹침 해소
+
+- **변경 목적**: 좌측 상단 날짜·시간 HUD와 데이터 수집 패널이 겹치는 문제를 해결한다.
+- **수정/추가된 파일**:
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 패널의 기준 Y 좌표를 `480`에서 `380`으로 변경해 전체 UI를 100px 아래로 이동했다.
+  - 패널 크기와 내부 컨트롤 배치 및 수집·리플레이 제어 흐름은 변경하지 않았다.
+  - Unity 컴파일 오류 0건을 확인하고, PlayMode에서 실제 `anchoredPosition=(12, 380)`, 화면 상단 좌표 `Y=920` 적용을 검증했다.
+
+## 📌 10단계: 배선대 음식 번호 기반 수집 주문 번호 자동화
+
+**사용자의 지시 프롬프트 원문**:
+
+> 주문 번호 입력 우리가 입력하는 게 아니라 자동으로 맞는 번호가 입력되게 바꾸고 사진 처럼 오류가 뜨는 데 이유 설명해
+>
+> 수집 시작 누르면 배선대 위에 화면이 있는데 거기에 표시된 번호가 그 음식의 번호야 그러니까 그 음식의 번호가 주문 번호가 되는 거지 그 값을 자동으로 가져와서 저장하도록 해
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 주문 목록을 추측하지 않고, 배선대 모니터와 동일한 원본인 `ServingMat.CurrentTray`의 `TrayOrderTag.Number`를 수집 목표 주문 번호의 단일 진실 공급원(SSOT)으로 채택했다.
+- 수집 시작 시 현재 트레이 번호를 조회해 읽기 전용 주문 번호 입력칸에 표시하고, 동일 값을 `TeleopEpisodeRecorder.TryBeginEpisode`에 전달해 기존 manifest 및 작업 문장 저장 경로를 재사용한다.
+- 배선대가 준비되지 않았거나 트레이·유효 번호가 없으면 에피소드 생성을 거부하여 잘못된 라벨이 데이터셋에 유입되지 않게 했다.
+- 리플레이 오류는 기록 첫 관측의 `handOccupied`와 현재 `TeleopWorkerRig` 손 상태가 달라 발생한 초기 상태 불일치로 진단했다. 리플레이는 아이템을 자동 복원하지 않으므로 동일한 초기 ServeMode 상태가 필요하다.
+
+---
+
+### 🕒 [2026-07-24 14:56] - 배선대 음식 번호 자동 저장
+
+- **변경 목적**: 사람이 주문 번호를 입력하지 않고 수집 시작 순간 배선대 모니터에 표시된 음식 트레이 번호를 목표 주문 번호로 자동 저장한다.
+- **수정/추가된 파일**:
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - `ServingCounterManager.TryGetCurrentTrayOrderNumber`를 추가해 배선대 `CurrentTray`의 `TrayOrderTag.Number`를 검증 후 반환한다.
+  - 서빙 수집 시작 시 수동 입력 파싱을 제거하고 배선대 트레이 번호를 자동 표시한 뒤 레코더 인자로 전달한다.
+  - 주문 번호 입력 필드를 읽기 전용으로 변경하고 초기 안내를 `자동`으로 표시한다.
+  - 빈 배선대·번호표 없음·미배정 번호에서는 경고 로그를 남기고 수집 시작을 거부한다.
+  - Unity 스크립트 표준 검증 오류 0건, 컴파일 콘솔 오류 0건을 확인했다.
+  - PlayMode에서 주문 번호 입력 필드 `readOnly=true`와 빈 배선대의 안전한 실패(`orderNumber=-1`)를 확인했다.
+
+## 📌 11단계: ServeMode 텔레옵 데이터 스키마 v3 확장
+
+**사용자의 지시 프롬프트 원문**:
+
+> 넌 시니어 ai엔지니어야, 설정했으니 3개 추가해줘 서브모드 씬에서만 해야하고 다른 건 절대 건드리면 안돼
+>
+> 기존 V2 데이터는 없애도 되고 V3 스키마로 저장하도록 해 이 범위 그대로 수정해
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 변경 범위를 ServeMode 전용 텔레옵 수집·검증·리플레이 코드와 해당 EditMode 테스트로 제한하고 씬·프리팹·셰이더·일반 게임플레이 코드는 수정하지 않았다.
+- 스텝 DTO에 실제 반영 행동 `appliedAction`, RGB와 같은 논리 시점의 카메라 월드 자세 `cameraPose`, 학습 보상 `reward`를 추가했다.
+- 보상 규약은 일반 스텝 `0`, 성공 terminal `+1`, 실패·중단 terminal `-1`로 고정하고 무결성 검증기가 규약 위반을 거부하도록 했다.
+- 데이터 스키마는 v3 전용으로 전환해 v2 manifest/step을 거부한다. 행동 차원은 기존 5채널 그대로이므로 씬 설정 에셋과 결합된 action registry 식별자 `unity_serve_teleop_v2`는 유지했다.
+- 리플레이는 기록된 요청 행동을 적용한 뒤 새 `appliedAction`과 실제 적용 결과를 비교하도록 변경했다.
+
+---
+
+### 🕒 [2026-07-24 15:42] - appliedAction·cameraPose·reward 및 schema v3 추가
+
+- **변경 목적**: ServeMode에서 수집하는 로봇 학습 데이터의 실제 제어 결과, 카메라 공간 정보, 성공·실패 학습 신호를 명시적으로 보존한다.
+- **수정/추가된 파일**:
+  - [TeleopDatasetDtos.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TeleopDatasetDtos.cs) (수정)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [TeleopReplayPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopReplayPlayer.cs) (수정)
+  - [TeleopDatasetIntegrityTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TeleopDatasetIntegrityTests.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - `TeleopStepRecord`에 5채널 `appliedAction`, 위치 3축·단위 사원수 4축의 `cameraPose`, 스칼라 `reward`를 추가했다.
+  - 각 10Hz 스텝에서 RGB 요청 직전의 메인 카메라 자세와 실제 적용 행동을 저장하고 terminal observation에는 종료 사유 기반 보상을 기록한다.
+  - schema 및 manifest를 v3로 저장하고 v2 데이터는 무결성 검사에서 명시적으로 거부한다.
+  - 카메라 유한수·단위 사원수, 적용 행동 범위, 일반/terminal 보상 규약을 데이터 저장 전 검증한다.
+  - 리플레이 적용 결과 비교 기준을 `action`에서 `appliedAction`으로 변경했다.
+  - Unity 컴파일 오류 0건, `AI.Teleop.Tests` EditMode 테스트 30/30 통과를 확인했다.
+  - 실제 ServeMode 단기 수집에서 schema 3, 156개 스텝, 일반 reward 0, 수동 중단 terminal reward -1, `appliedAction`·`cameraPose` 직렬화 및 전체 무결성 통과를 확인했다.
+
+## 📌 12단계: 정상 서빙 데이터 전용 오류 케이스 비활성화
+
+**사용자의 지시 프롬프트 원문**:
+
+> 정상 서빙 데이터만 수집할 거야 방법알려줘 쉽게
+>
+> 응 없애
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 정상 서빙 데이터만 생성하도록 `OrderNumberManager`의 번호 오입력 및 음식 오배식 기본 확률을 모두 `0`으로 고정했다.
+- 기존 주문·트레이 생성 제어 흐름은 유지하고 랜덤 오류 분기만 비활성화하는 최소 변경을 적용했다.
+- 플레이 중 이미 생성된 오류 트레이에는 변경이 소급되지 않으므로 PlayMode 재시작 후 새 주문부터 적용한다.
+
+---
+
+### 🕒 [2026-07-24 16:27] - 정상 서빙 데이터 전용 설정
+
+- **변경 목적**: 텔레옵 학습 데이터에 번호 오입력 및 음식 오배식 사례가 포함되지 않도록 정상 서빙 사례만 생성한다.
+- **수정/추가된 파일**:
+  - [OrderNumberManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/OrderNumberManager.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - `_wrongNumberChance` 기본값을 `0.05f`에서 `0f`로 변경했다.
+  - `_wrongFoodChance` 기본값을 `0.05f`에서 `0f`로 변경했다.
+  - 오류 케이스 생성 알고리즘은 보존하고 기본 진입 확률만 제거했다.
+
+## 📌 13단계: 오서빙 에피소드 자동 폐기
+
+**사용자의 지시 프롬프트 원문**:
+
+> 잘못 서빙했을 때 해당 에피소드 폐기 자동으로 되도록 하자
+>
+> 수정해
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 종료 원인이 `WrongServe`인 에피소드는 manifest 생성 및 완료 디렉터리 승격을 수행하지 않고, 저장 큐 flush 후 `.partial` 디렉터리를 삭제한다.
+- 정상 성공과 오서빙 외 종료 사유는 기존 `CompleteEpisode` 경로를 유지해 변경 범위를 오서빙 정책으로 제한했다.
+- 저장 스레드가 제한 시간 내 종료되지 않거나 디렉터리 삭제가 실패하면 `.partial` 데이터를 보존하고 오류를 출력해 불완전한 동시 삭제를 방지한다.
+- 이미 확정된 정상 에피소드 디렉터리는 폐기 API의 삭제 대상에 포함하지 않는다.
+
+---
+
+### 🕒 [2026-07-24 16:38] - 오서빙 에피소드 자동 폐기
+
+- **변경 목적**: 정상 서빙 행동 복제 데이터셋에 작업자가 잘못 서빙한 실패 에피소드가 물리적으로 누적되지 않게 한다.
+- **수정/추가된 파일**:
+  - [TeleopEpisodeWriter.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeWriter.cs) (수정)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [TeleopEpisodeWriterTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TeleopEpisodeWriterTests.cs) (신규)
+  - [TeleopEpisodeWriterTests.cs.meta](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TeleopEpisodeWriterTests.cs.meta) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - `TeleopEpisodeWriter.DiscardEpisode`를 추가해 저장 스레드 종료 후 작성 중인 `.partial` 디렉터리만 재귀 삭제한다.
+  - `TeleopEpisodeRecorder`가 `WrongServe` 종료에서 `CompleteEpisode` 대신 `DiscardEpisode`를 호출하도록 분기했다.
+  - 새 에피소드 시작 시 이전 성공 디렉터리 캐시를 초기화해 폐기 후 과거 리플레이 경로가 재사용되지 않게 했다.
+  - Unity 컴파일 오류 0건을 확인했다.
+  - 전용 폐기 테스트 1/1 및 `AI.Teleop.Tests` EditMode 전체 테스트 31/31 통과를 확인했다.
+
+## 📌 14단계: F5 수집 작업 종류 전환 및 표시 UI 단순화
+
+**사용자의 지시 프롬프트 원문**:
+
+> f5키를 누르면 녹화 종류가 서빙, 트레이 수거 이 2개를 바꿀 수 있게 하고 UI에는 리스트 펼치게 두지 말고 그냥 지금 종류가 뭐인지만 보이도록 수정
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 기존 `Dropdown` 선택 모델을 `TeleopTaskType` 상태 필드로 교체하고, F5 입력마다 `Serve`와 `CollectAndReturnTray`를 순환 전환하도록 했다.
+- 작업 종류 UI는 상호작용 가능한 목록을 제거하고 현재 상태인 `서빙` 또는 `트레이 수거`만 표시하는 읽기 전용 텍스트로 단순화했다.
+- 녹화·저장·리플레이 도중에는 작업 종류를 변경하지 않아 진행 중인 에피소드의 작업 메타데이터와 UI가 불일치하지 않게 했다.
+- 서빙 선택 시 배선대 트레이 번호를 자동으로 읽어 저장하는 기존 흐름은 유지했다.
+
+---
+
+### 🕒 [2026-07-24 17:04] - F5 수집 작업 종류 전환 및 표시 UI 단순화
+
+- **변경 목적**: 마우스로 목록을 펼치지 않고 F5만으로 서빙·트레이 수거 녹화 종류를 빠르게 전환하며, 화면에는 현재 종류만 간결하게 표시한다.
+- **수정/추가된 파일**:
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - F5 단축키를 추가해 대기 상태에서 `서빙`과 `트레이 수거`를 양방향 전환한다.
+  - 기존 작업 종류 `Dropdown` 및 펼침 화살표·항목 계층을 제거하고, 비상호작용 `Text` 표시 영역으로 교체했다.
+  - 녹화·저장·리플레이 중에는 F5 입력을 무시하도록 상태 가드를 적용했다.
+  - Unity 스크립트 검증과 컴파일 콘솔에서 오류 0건을 확인했다.
+  - PlayMode 런타임에서 `TaskTypeDisplay`와 기본값 `서빙` 생성을 확인하고 `Dropdown_TaskType`이 생성되지 않는 것을 검증했다.
+
+## 📌 15단계: 서빙 대상을 직원 거리순에서 에임 기준으로 변경
+
+**사용자의 지시 프롬프트 원문**:
+
+> 서브모드에서 서빙을 할 때 같은 테이블에 2명이 있을 경우 에임 기준으로 서빙 되는 게 아니라 현재 직원과 가까운 기준으로 서빙이 돼, 그걸 에임 기준으로 바꿔
+
+**에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+
+- 기존 `ServingTray.TryServeFrom`의 최근접 거리 기반 대상 탐색을 제거하고, 행위자의 1인칭 카메라 정면과 손님 모델 중심 사이의 각도가 가장 작은 대기 손님을 선택하도록 변경했다.
+- ServeMode 손님 프리팹에는 콜라이더가 없으므로 물리 레이캐스트나 런타임 콜라이더 추가를 사용하지 않고, 활성 렌더러의 합산 월드 바운드 중심을 에임 기준점으로 사용했다.
+- 카메라 뒤쪽, 서빙 반경 밖, 최대 에임 허용각 밖의 손님은 후보에서 제외하며 가까운 손님으로 자동 폴백하지 않는다.
+- 주문 번호·트레이 구성 검증과 오배식 반응은 선택된 에임 대상 한 명에게만 적용한다.
+
+---
+
+### 🕒 [2026-07-24 17:17] - 서빙 대상 에임 기준 전환
+
+- **변경 목적**: 한 테이블에 손님이 여러 명일 때 직원과 가까운 손님이 아니라 화면 중앙으로 조준한 손님에게 서빙되게 한다.
+- **수정/추가된 파일**:
+  - [AI_Movement.cs](file:///C:/mainproject/Assets/Scripts/AI_Movement.cs) (수정)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - `AI_Movement`가 기존 직렬화된 AI 1인칭 카메라를 읽기 전용 `AimCamera` 프로퍼티로 제공한다.
+  - `ServingTray`가 서빙 입력 시에만 대기 손님을 순회하고, 렌더러 중심과 카메라 정면 사이 각도가 가장 작은 후보를 선택한다.
+  - 서빙 반경 2.5m와 최대 에임 각도 12도를 함께 적용해 화면 중앙에서 벗어난 손님이 선택되지 않게 했다.
+  - 에임 대상의 주문이 다르면 해당 손님에게만 오배식 처리를 적용하고, 다른 가까운 손님으로 대상을 바꾸지 않는다.
+  - 두 수정 스크립트의 Unity 정적 검증에서 컴파일 오류 0건을 확인했다.

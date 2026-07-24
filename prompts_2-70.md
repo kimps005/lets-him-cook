@@ -455,3 +455,68 @@
   - CustomerStatusUI.OrientToCamera: 렌더링 카메라가 ObservationCamera면 기본 스케일×배율, 아니면 기본 스케일 — onPreCull이 카메라별 렌더 직전에 호출되므로 카메라 간 간섭 없음
   - 검증: 동일 시점 비교 캡처 — AICamera 렌더 512px에서 12m 배지 숫자 판독, Main Camera 렌더는 기본 크기 유지(플레이어 화면 불변). 컴파일·콘솔 에러 0건
   - 참고: Main Camera에 CameraRig가 붙어 있어 포즈 고정 검증 시 임시 비활성 사용 (플레이 모드 한정, 씬 무변경)
+
+---
+
+## 📌 14단계: 텔레옵 레코더 골격 구현 (FR-1 착수)
+
+### 사용자 지시 프롬프트
+> 레코더 골격부터 하자 근데 팀원이 지금 servemode 신에서 작업중이라 나랑 같이 작업했을때 혹시 같은 부분이 생기면 깃허브 올릴때 오류가 생길수도 있으니까 그거 생각해서 잘해줘 지금 팀원은 그 servemode 씬에서 데이터 학습하는거 만들고 있어
+
+### 기술적 해결책 및 ADR 요약
+- 충돌 회피 설계: 신규 폴더 Assets/Scripts/VLA/에 새 파일만 생성, ServeMode 씬·Assets/Scripts/ServeMode/*는 무접촉. 기존 파일 수정은 AI_Movement에 읽기 전용 getter 2개 추가뿐. 씬 배치는 AI_Maps.unity 한정(팀 규칙 6-5의 1씬 1작업자 준수 — ServeMode와 별개 파일이라 병합 충돌 없음).
+- 라벨 정렬 규약: 레코드 t = (obs_t, action_t), action_t는 [t, t+1) 구간의 조작 — 틱마다 "직전 레코드 행동 확정 → 새 관측 캡처" 순서. 마지막 관측(행동 미확정)은 폐기.
+- 행동 라벨 소스: a0/a1은 SetMoveInput 명령 스냅샷([-1,1] 규약 그대로), a2는 실측 yaw rate 정규화(추론의 RotateBy(a2×180°/s×0.1s)와 정확히 호환), a3는 구간 내 TryInteract 발화 여부 — 통합 진입점(§4.4) 경유로 학습-추론 경로 일치.
+- 산출물은 Assets 밖 TeleopData/(gitignore 등록)로 저장 — 대량 JPG의 유니티 임포트·저장소 오염 방지. 프레임 캡처는 관측 카메라 수동 Render() — onPreCull이 발화되므로 B안 배지 확대가 관측에 그대로 반영됨.
+
+### 🕒 [2026-07-24 13:50] - TeleopRecorder 골격 구현·씬 배치·엔드투엔드 검증
+- **변경 목적**: FR-1 텔레옵 레코더의 10Hz 기록 파이프라인 골격 확보 (규격 동결 전 착수 가능한 범위)
+- **수정/추가된 파일**:
+  - [TeleopRecorder.cs](file:///C:/mainproject/Assets/Scripts/VLA/TeleopRecorder.cs) (신규 — Assets/Scripts/VLA/ 폴더 신설)
+  - [AI_Movement.cs](file:///C:/mainproject/Assets/Scripts/AI_Movement.cs) (수정 — CurrentMoveInput·LastInteractTime 읽기 전용 getter 추가)
+  - [AI_Maps.unity](file:///C:/mainproject/Assets/Scene/AI_Maps.unity) (수정 — TeleopRecorder 오브젝트 배치·배선)
+  - [.gitignore](file:///C:/mainproject/.gitignore) (수정 — /TeleopData/ 제외 추가)
+- **세부 변경점**:
+  - 10Hz 고정 틱 루프(렌더 FPS 분리, 밀린 틱은 결손 집계 후 재동기화), R키 에피소드 시작/종료 토글
+  - 관측: 512×288 JPG(재사용 RT/텍스처 버퍼), 4차원 상태(로컬 속도 투영·yaw rate·손 점유, vla_spec §1.2 정규화)
+  - 저장: episode_시각/frames/*.jpg + data.jsonl(JsonUtility 라인 직렬화) + meta.json(규격 스냅샷·결손 수·힌트 어노테이션 TODO)
+  - 검증: 플레이 모드에서 API 조작(전진 26초+interact 1회) 녹화 → 262틱·결손 3, 상태 속도 램프(0→0.22→1.0) 물리 정합, interact 틱 action=[0,0,0,1] 확인, 프레임 JPG 내용 정상
+  - 남은 TODO: 시각 힌트 자동 어노테이션(§4.7), 장시간 녹화용 스트리밍 쓰기, a0/a1 틱 내 입력 변화 반영
+
+---
+
+## 📌 15단계: 2단계 배관 검증 준비 — X-VLA 추론 서버·Unity 추론 클라이언트 골격
+
+### 사용자 지시 프롬프트
+> 지금 이상태에서 학습하기 전 ai 모델 넣어서 테스트 가능한건가? → 그래 그 순서로 하자 (① 서버 스크립트+#2619 확인 → ② Unity 클라이언트 골격)
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **#2619 조사 확정**: LeRobot 공식 비동기 서버의 SUPPORTED_POLICIES(act/smolvla/diffusion/tdmpc/vqbet/pi0/pi05/groot)에 xvla 미포함을 현행 소스에서 직접 확인(이슈는 해결 없이 폐쇄) → PRD §4.6의 폴백인 **자체 WebSocket/FastAPI 어댑터 경로로 확정**.
+- 서버(vla_server/serve_xvla.py): XVLAPolicy 로드(버전별 임포트 경로 폴백) → 관측 JSON(JPG b64+4차원 상태+지시문) 수신 → config.input_features 기반 관측 딕셔너리 조립(상태는 max_state_dim 제로 패딩) → 스레드 실행자 추론 → 앞 4차원만 잘라 청크 응답. capture_time을 클라이언트 시계 그대로 반사해 staleness 판정 근거로 제공(§4.6 계측 규약).
+- 클라이언트(VlaInferenceClient.cs): Active/Next 이중 버퍼 + 10Hz 소비 + 잔여 임계값 기반 보충 요청(in-flight 1건) + 스왑 시 경과 틱 스킵(staleness) + 언더플로 정지·집계 + a3 상승 에지→TryInteract + RTT/버퍼/언더플로 주기 로그. 수신은 백그라운드 Task→ConcurrentQueue→메인 스레드 소비로 메인 스레드 서버 대기 0 보장(§7 게이트).
+- 관측 캡처를 ObservationFrameCapture 공용 헬퍼로 추출(DRY) — 레코더와 추론이 픽셀 단위 동일 관측 경로 공유.
+- 프로토콜의 actions를 평탄화 배열(actions_flat+chunk_len+action_dim)로 정의 — Unity JsonUtility의 중첩 배열 미지원 제약 대응.
+- 환경 확인: 로컬 RTX 5060 Laptop 8GB — X-VLA 0.9B 단독 배관 검증은 RunPod 없이 로컬 가능 판정.
+
+### 🕒 [2026-07-24 14:09] - vla_server + VlaInferenceClient 골격 구현·씬 배치
+- **변경 목적**: 파인튜닝 전 X-VLA 기본 체크포인트로 2단계 비동기 왕복 검증(배관)을 수행할 수 있는 최소 구성 확보
+- **수정/추가된 파일**:
+  - [serve_xvla.py](file:///C:/mainproject/vla_server/serve_xvla.py) (신규 — vla_server/ 폴더 신설)
+  - [requirements.txt](file:///C:/mainproject/vla_server/requirements.txt) (신규)
+  - [README.md](file:///C:/mainproject/vla_server/README.md) (신규 — 셋업·프로토콜·기대치 문서)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (신규)
+  - [ObservationFrameCapture.cs](file:///C:/mainproject/Assets/Scripts/VLA/ObservationFrameCapture.cs) (신규 — 캡처 공용 헬퍼)
+  - [TeleopRecorder.cs](file:///C:/mainproject/Assets/Scripts/VLA/TeleopRecorder.cs) (수정 — 캡처 로직을 공용 헬퍼로 교체)
+  - [AI_Maps.unity](file:///C:/mainproject/Assets/Scene/AI_Maps.unity) (수정 — VlaInferenceClient 오브젝트 배치·배선)
+- **세부 변경점**: 위 ADR 참조. 컴파일·콘솔 에러 0건. 충돌 회피 원칙 유지(ServeMode 무접촉, 신규 폴더 중심)
+- **미실행**: 서버 실제 기동은 lerobot/torch 설치(수 GB) 승인 대기 — 팀 룰 2.2
+
+### 🕒 [2026-07-24 15:30] - 2단계 비동기 왕복 검증(배관) 로컬 성공 — X-VLA 기본 체크포인트 실구동
+- **변경 목적**: 파인튜닝 전 배관 검증 — 관측 전송→추론→청크 수신→이중 버퍼 소비의 전 구간이 끊김 없이 도는지 확인 (ai_prd.md §6 2단계)
+- **수정/추가된 파일**:
+  - [serve_xvla.py](file:///C:/mainproject/vla_server/serve_xvla.py) (수정 — 수동 텐서 조립을 lerobot 공식 전·후처리 파이프라인(make_pre_post_processors)으로 교체: 토큰화(observation.language.tokens)·ImageNet 정규화·도메인 ID·비정규화가 공식 경로로 처리됨. bf16 강제 캐스팅 제거(전처리기 출력 dtype과 일치), config.input_features 형상 기반 리사이즈·패딩)
+- **세부 변경점 (환경·실측)**:
+  - 로컬 환경: conda env `vla`(Python 3.11) + torch 2.10.0+cu128(RTX 5060 인식) + lerobot 0.4.4 + transformers. 주의: lerobot 설치가 torch를 CPU판으로 덮어써 cu128판 재설치로 복구함(재현 시 참고)
+  - xvla-base 실측 규격: 카메라 3개(256²×2, 224²×1) + 상태 8차원 + Florence-2 백본, 체크포인트 3.5GB(fp32)
+  - 왕복 실측(로컬 RTX 5060, fp32): RTT ~900ms, 관측 요청 ~1.3초 간격, 워밍업 후 신규 언더플로 0틱(이중 버퍼 정상), staleness 스킵 정상 동작(청크당 ~9틱 — RTT 0.9초에 상응), 기본 체크포인트의 무의미 행동으로 캐릭터 실구동 확인(기대치 부합)
+  - 판정: 2단계 배관 검증 통과(로컬). p99 지연·k·staleness 임계값 동결은 실제 타깃(RunPod A40, 3종 동거)에서 재측정 필요 — 로컬 900ms는 참고치일 뿐 목표 지연이 아님

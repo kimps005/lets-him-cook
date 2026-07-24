@@ -107,3 +107,6 @@ InitTestScene*.unity*
 
 # 작업용 스크린샷 (버전관리 대상 아님, GitHub 연동 시 오류 유발)
 /[Aa]ssets/[Ss]creenshots/
+
+# VLA 텔레옵 녹화 산출물 (프레임 JPG 대량 생성 — 저장소 제외)
+/TeleopData/

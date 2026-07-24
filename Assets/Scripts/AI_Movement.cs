@@ -73,6 +73,12 @@ namespace Scripts
         /// <summary>현재 아이템을 손에 들고 있는지 여부. VLM 브리지·행동 로직이 구독한다.</summary>
         public bool IsHoldingItem => _heldItem != null;
 
+        /// <summary>현재 이동 입력 스냅샷 — 텔레옵 레코더가 행동 라벨(a0/a1)로 읽는다.</summary>
+        public Vector2 CurrentMoveInput => _moveInput;
+
+        /// <summary>마지막 interact 발화 시각(Time.time) — 레코더의 a3 구간 판정용. 발화 이력 없으면 음의 무한대.</summary>
+        public float LastInteractTime => _lastInteractTime;
+
         /// <summary>현재 손에 든 아이템. 없으면 null.</summary>
         public PickupableItem HeldItem => _heldItem;
 

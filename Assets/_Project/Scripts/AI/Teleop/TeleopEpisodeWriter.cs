@@ -341,6 +341,57 @@ namespace AI.Teleop
         }
 
         /// <summary>
+        /// 남은 저장 큐를 비운 뒤 작성 중인 부분 에피소드 디렉터리를 폐기한다.
+        /// 완료 디렉터리는 건드리지 않아 이미 확정된 정상 데이터를 보호한다.
+        /// </summary>
+        /// <param name="writerFlushTimeoutMilliseconds">저장 스레드 종료를 기다릴 최대 시간(ms).</param>
+        /// <param name="error">폐기하지 못했을 때의 원인.</param>
+        /// <returns>부분 에피소드가 없어진 경우 true.</returns>
+        public bool DiscardEpisode(
+            int writerFlushTimeoutMilliseconds,
+            out string error)
+        {
+            lock (_lifecycleLock)
+            {
+                if (!IsWriting)
+                {
+                    error = "폐기할 에피소드가 없습니다.";
+                    return false;
+                }
+
+                RequestCompletionWithoutLock();
+
+                int timeout = Math.Max(1000, writerFlushTimeoutMilliseconds);
+                if (!_workerThread.Join(timeout))
+                {
+                    error =
+                        $"저장 큐 flush가 {timeout}ms 안에 끝나지 않아 부분 데이터를 보존했습니다.";
+                    return false;
+                }
+
+                try
+                {
+                    if (Directory.Exists(_partialEpisodeDirectory))
+                    {
+                        Directory.Delete(_partialEpisodeDirectory, true);
+                    }
+
+                    error = string.Empty;
+                    ResetRuntimeState();
+                    return true;
+                }
+                catch (Exception exception)
+                {
+                    error =
+                        "부분 에피소드 폐기 실패: " + exception.Message +
+                        " 부분 데이터를 보존했습니다.";
+                    ResetRuntimeState();
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
         /// 더 이상 새 요청을 받지 않고 현재 큐를 끝까지 비우도록 작업 스레드에 알린다.
         /// 호출자는 <see cref="IsFlushComplete"/>를 폴링해 메인 스레드 블로킹 없이 기다릴 수 있다.
         /// </summary>

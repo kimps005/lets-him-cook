@@ -1333,30 +1333,56 @@ namespace AI.Teleop
         private void CompleteWriterAndRestore()
         {
             string finalDirectory = string.Empty;
+            string completionDetail = string.Empty;
             string error = string.Empty;
 
             try
             {
-                bool completed = _writer.CompleteEpisode(
-                    Mathf.CeilToInt(_config.WriterFlushTimeoutSeconds * 1000f),
-                    _config.CaptureWidth,
-                    _config.CaptureHeight,
-                    BuildFinalManifest,
-                    out finalDirectory,
-                    out error);
-
-                if (completed)
+                int writerFlushTimeoutMilliseconds =
+                    Mathf.CeilToInt(_config.WriterFlushTimeoutSeconds * 1000f);
+                if (_finalTerminationReason == TeleopTerminationReason.WrongServe)
                 {
-                    _completedEpisodeDirectory = finalDirectory;
-                    Debug.Log(
-                        $"[TeleopEpisodeRecorder] 에피소드 완료: {finalDirectory}",
-                        this);
+                    bool discarded = _writer.DiscardEpisode(
+                        writerFlushTimeoutMilliseconds,
+                        out error);
+                    if (discarded)
+                    {
+                        completionDetail = "오서빙 에피소드를 자동 폐기했습니다.";
+                        Debug.Log(
+                            "[TeleopEpisodeRecorder] " + completionDetail,
+                            this);
+                    }
+                    else
+                    {
+                        Debug.LogError(
+                            "[TeleopEpisodeRecorder] 오서빙 에피소드 폐기 실패: " + error,
+                            this);
+                    }
                 }
                 else
                 {
-                    Debug.LogError(
-                        "[TeleopEpisodeRecorder] 에피소드 부분 데이터 보존: " + error,
-                        this);
+                    bool completed = _writer.CompleteEpisode(
+                        writerFlushTimeoutMilliseconds,
+                        _config.CaptureWidth,
+                        _config.CaptureHeight,
+                        BuildFinalManifest,
+                        out finalDirectory,
+                        out error);
+
+                    if (completed)
+                    {
+                        _completedEpisodeDirectory = finalDirectory;
+                        completionDetail = finalDirectory;
+                        Debug.Log(
+                            $"[TeleopEpisodeRecorder] 에피소드 완료: {finalDirectory}",
+                            this);
+                    }
+                    else
+                    {
+                        Debug.LogError(
+                            "[TeleopEpisodeRecorder] 에피소드 부분 데이터 보존: " + error,
+                            this);
+                    }
                 }
             }
             catch (Exception exception)
@@ -1372,7 +1398,7 @@ namespace AI.Teleop
                 _pendingTerminationDetail = string.Empty;
                 _finalizeCoroutine = null;
                 RecordingStateChanged?.Invoke(false, string.IsNullOrEmpty(error)
-                    ? finalDirectory
+                    ? completionDetail
                     : error);
             }
         }
@@ -1496,6 +1522,7 @@ namespace AI.Teleop
             _pendingTerminationDetail = string.Empty;
             _finalTerminationReason = TeleopTerminationReason.None;
             _finalTerminationDetail = string.Empty;
+            _completedEpisodeDirectory = string.Empty;
             _asynchronousRecorderError = string.Empty;
             _randomStateFingerprint = CaptureRandomStateFingerprint();
             _episodeStartPosition = _recordedPlayerTransform.position;

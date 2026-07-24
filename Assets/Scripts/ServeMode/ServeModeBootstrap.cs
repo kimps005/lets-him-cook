@@ -1,5 +1,4 @@
-﻿using System.Collections.Generic;
-using AI.Teleop;
+﻿using AI.Teleop;
 using AI.Teleop.Core;
 using Gameplay;
 using UnityEngine;
@@ -23,13 +22,15 @@ namespace Scripts.ServeMode
         private const KeyCode KEY_SPAWN_CUSTOMER = KeyCode.F2;
         private const KeyCode KEY_NEXT_DAY = KeyCode.F3;
         private const KeyCode KEY_TOGGLE_RECORDING = KeyCode.F4;
+        private const KeyCode KEY_TOGGLE_TASK_TYPE = KeyCode.F5;
 
         private ManualCustomerSpawner _spawner;
         private ServingCounterManager _counter;
         private TeleopEpisodeRecorder _recorder;
         private TeleopReplayPlayer _replay;
 
-        private Dropdown _taskDropdown;
+        private Text _taskTypeValueText;
+        private TeleopTaskType _selectedTaskType = TeleopTaskType.Serve;
         private InputField _orderNumberInput;
         private Button _recordButton;
         private Text _recordButtonLabel;
@@ -92,6 +93,10 @@ namespace Scripts.ServeMode
             {
                 ToggleRecording();
             }
+            if (Input.GetKeyDown(KEY_TOGGLE_TASK_TYPE))
+            {
+                ToggleTaskType();
+            }
 
             // Recorder는 flush 시작 이벤트를 별도로 발행하지 않으므로 공개 상태도 함께 반영한다.
             RefreshRecordingUi();
@@ -150,7 +155,7 @@ namespace Scripts.ServeMode
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             canvasGo.AddComponent<GraphicRaycaster>();
 
-            // Dropdown과 InputField를 조작할 EventSystem이 씬에 없을 때만 생성한다.
+            // InputField를 조작할 EventSystem이 씬에 없을 때만 생성한다.
             if (Object.FindFirstObjectByType<EventSystem>() == null)
             {
                 var eventSystemGo = new GameObject("EventSystem");
@@ -198,7 +203,7 @@ namespace Scripts.ServeMode
                 new Vector2(88f, 30f),
                 TextAnchor.MiddleLeft,
                 15);
-            _taskDropdown = CreateTaskDropdown(
+            _taskTypeValueText = CreateTaskTypeDisplay(
                 panel,
                 font,
                 new Vector2(112f, 70f));
@@ -257,8 +262,7 @@ namespace Scripts.ServeMode
                 TextAnchor.MiddleLeft,
                 14);
 
-            _taskDropdown.onValueChanged.AddListener(HandleTaskSelectionChanged);
-            HandleTaskSelectionChanged(_taskDropdown.value);
+            RefreshRecordingUi();
         }
 
         /// <summary>F4로 에피소드 수집을 시작하거나 종료한다.</summary>
@@ -398,16 +402,26 @@ namespace Scripts.ServeMode
                 : "리플레이: 실패");
         }
 
-        private void HandleTaskSelectionChanged(int selectedIndex)
+        /// <summary>대기 상태에서 F5를 누르면 수집 작업 종류를 순환 전환한다.</summary>
+        private void ToggleTaskType()
         {
+            bool isRecording = _recorder != null && _recorder.IsRecording;
+            bool isFinalizing = _recorder != null && _recorder.IsFinalizing;
+            bool isReplaying = _replay != null && _replay.IsReplaying;
+            if (isRecording || isFinalizing || isReplaying)
+            {
+                return;
+            }
+
+            _selectedTaskType = _selectedTaskType == TeleopTaskType.Serve
+                ? TeleopTaskType.CollectAndReturnTray
+                : TeleopTaskType.Serve;
             RefreshRecordingUi();
         }
 
         private TeleopTaskType GetSelectedTaskType()
         {
-            return _taskDropdown != null && _taskDropdown.value == 1
-                ? TeleopTaskType.CollectAndReturnTray
-                : TeleopTaskType.Serve;
+            return _selectedTaskType;
         }
 
         private void SetRecorderStatus(string message)
@@ -445,9 +459,15 @@ namespace Scripts.ServeMode
                 _recordButton.interactable = !isFinalizing && !isReplaying;
             }
 
-            if (_taskDropdown != null)
+            if (_taskTypeValueText != null)
             {
-                _taskDropdown.interactable = isIdle;
+                string taskTypeLabel = GetSelectedTaskType() == TeleopTaskType.Serve
+                    ? "서빙"
+                    : "트레이 수거";
+                if (_taskTypeValueText.text != taskTypeLabel)
+                {
+                    _taskTypeValueText.text = taskTypeLabel;
+                }
             }
 
             if (_orderNumberInput != null)
@@ -577,115 +597,37 @@ namespace Scripts.ServeMode
             return text;
         }
 
-        private Dropdown CreateTaskDropdown(
+        private Text CreateTaskTypeDisplay(
             Transform parent,
             Font font,
             Vector2 anchoredPosition)
         {
-            // Unity UI 패키지의 공식 런타임 팩토리를 사용해 펼침 목록의
-            // Template/Viewport/Item 계층과 Toggle 연결을 빠짐없이 구성한다.
-            GameObject root = DefaultControls.CreateDropdown(new DefaultControls.Resources());
-            root.name = "Dropdown_TaskType";
+            // 작업 종류는 F5로만 전환하므로 클릭 가능한 Dropdown 대신 현재 상태만 표시한다.
+            var root = new GameObject("TaskTypeDisplay");
             root.transform.SetParent(parent, false);
-            var rootRect = root.GetComponent<RectTransform>();
+            var rootRect = root.AddComponent<RectTransform>();
             SetLeftMiddle(rootRect, anchoredPosition, new Vector2(232f, 30f));
 
-            var rootImage = root.GetComponent<Image>();
-            rootImage.type = Image.Type.Simple;
-            rootImage.color = new Color(0.15f, 0.15f, 0.18f, 0.95f);
-            var dropdown = root.GetComponent<Dropdown>();
-            dropdown.targetGraphic = rootImage;
-            dropdown.options = new List<Dropdown.OptionData>
-            {
-                new Dropdown.OptionData("서빙"),
-                new Dropdown.OptionData("빈 트레이 회수"),
-            };
-            dropdown.value = 0;
+            var background = root.AddComponent<Image>();
+            background.color = new Color(0.15f, 0.15f, 0.18f, 0.95f);
+            background.raycastTarget = false;
 
-            Text[] texts = root.GetComponentsInChildren<Text>(true);
-            for (int index = 0; index < texts.Length; index++)
-            {
-                texts[index].font = font;
-                texts[index].fontSize = 14;
-            }
-            dropdown.captionText.color = Color.white;
-            dropdown.itemText.color = Color.white;
+            var valueGo = new GameObject("Value");
+            valueGo.transform.SetParent(root.transform, false);
+            var valueRect = valueGo.AddComponent<RectTransform>();
+            valueRect.anchorMin = Vector2.zero;
+            valueRect.anchorMax = Vector2.one;
+            valueRect.offsetMin = new Vector2(10f, 0f);
+            valueRect.offsetMax = new Vector2(-10f, 0f);
 
-            // 기본 Dropdown Template의 흰 배경은 운영자 패널과 대비가 낮다.
-            // 실제 항목을 복제하는 원본 Template에 색을 지정해 펼친 목록에도 동일하게 반영한다.
-            Transform template = root.transform.Find("Template");
-            if (template != null)
-            {
-                Image templateImage = template.GetComponent<Image>();
-                if (templateImage != null)
-                {
-                    templateImage.color = new Color(0.06f, 0.1f, 0.16f, 0.98f);
-                }
-
-                Transform item = template.Find("Viewport/Content/Item");
-                if (item != null)
-                {
-                    Transform itemBackground = item.Find("Item Background");
-                    Image itemBackgroundImage = itemBackground != null
-                        ? itemBackground.GetComponent<Image>()
-                        : null;
-                    if (itemBackgroundImage != null)
-                    {
-                        itemBackgroundImage.color = new Color(0.12f, 0.28f, 0.43f, 1f);
-                    }
-
-                    Text itemLabel = item.GetComponentInChildren<Text>(true);
-                    if (itemLabel != null)
-                    {
-                        itemLabel.color = Color.white;
-                    }
-
-                    Toggle itemToggle = item.GetComponent<Toggle>();
-                    if (itemToggle != null)
-                    {
-                        ColorBlock colors = itemToggle.colors;
-                        colors.normalColor = Color.white;
-                        colors.highlightedColor = new Color(1.3f, 1.3f, 1.3f, 1f);
-                        colors.pressedColor = new Color(0.72f, 0.82f, 0.92f, 1f);
-                        colors.selectedColor = colors.highlightedColor;
-                        colors.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.7f);
-                        itemToggle.colors = colors;
-                    }
-                }
-            }
-
-            // null Sprite로 만든 기본 Arrow 대신 항상 표시되는 문자 화살표를 사용한다.
-            Transform arrowTransform = root.transform.Find("Arrow");
-            if (arrowTransform != null)
-            {
-                Image arrowImage = arrowTransform.GetComponent<Image>();
-                if (arrowImage != null)
-                {
-                    arrowImage.enabled = false;
-                }
-
-                // Image와 Text는 같은 UI 오브젝트에 공존할 수 없으므로 문자 화살표를 자식으로 분리한다.
-                var arrowTextObject = new GameObject(
-                    "ArrowText",
-                    typeof(RectTransform),
-                    typeof(Text));
-                arrowTextObject.transform.SetParent(arrowTransform, false);
-                var arrowTextRect = arrowTextObject.GetComponent<RectTransform>();
-                arrowTextRect.anchorMin = Vector2.zero;
-                arrowTextRect.anchorMax = Vector2.one;
-                arrowTextRect.offsetMin = Vector2.zero;
-                arrowTextRect.offsetMax = Vector2.zero;
-
-                var arrowText = arrowTextObject.GetComponent<Text>();
-                arrowText.font = font;
-                arrowText.fontSize = 15;
-                arrowText.color = Color.white;
-                arrowText.alignment = TextAnchor.MiddleCenter;
-                arrowText.text = "▼";
-            }
-
-            dropdown.RefreshShownValue();
-            return dropdown;
+            var valueText = valueGo.AddComponent<Text>();
+            valueText.font = font;
+            valueText.fontSize = 14;
+            valueText.color = Color.white;
+            valueText.alignment = TextAnchor.MiddleLeft;
+            valueText.raycastTarget = false;
+            valueText.text = "서빙";
+            return valueText;
         }
 
         private InputField CreateOrderNumberInput(

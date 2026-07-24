@@ -249,10 +249,8 @@ namespace Scripts
 
             // 에임한 손님 한 명만 주문 번호와 트레이 구성을 검사한다.
             // 같은 테이블의 다른 손님이 더 가까워도 자동으로 대상을 바꾸지 않는다.
-            bool orderMatches =
-                (orderTag == null || orderTag.Number == aimedCustomer.CurrentOrder.Number)
-                && TryMatchOrderSlots(aimedCustomer.CurrentOrder, out int[] targetSlots);
-            if (!orderMatches)
+            if ((orderTag != null && orderTag.Number != aimedCustomer.CurrentOrder.Number)
+                || !TryMatchOrderSlots(aimedCustomer.CurrentOrder, out int[] targetSlots))
             {
                 // 음식을 실은 채 에임한 손님에게 서빙을 시도했지만 주문과 다르면: 그 손님이 화를 낸다
                 // (인내심 차감 + 화남 리액션 — 트레이와 음식은 손에 그대로 유지된다)

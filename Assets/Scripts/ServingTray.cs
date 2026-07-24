@@ -44,6 +44,10 @@ namespace Scripts
         [Tooltip("트레이를 들고 F를 눌렀을 때 음식을 받을 손님을 찾는 반경")]
         [SerializeField] private float _serveRange = 2.5f;
 
+        [Tooltip("카메라 정면과 손님 모델 중심 사이에 허용할 최대 에임 각도")]
+        [Range(1f, 30f)]
+        [SerializeField] private float _serveAimMaxAngle = 12f;
+
         [Tooltip("손님 앞 테이블 중심까지의 거리 — 음식이 놓일 지점 (팁 생성 규칙과 동일한 방식)")]
         [SerializeField] private float _tableDistance = 0.82f;
 
@@ -220,9 +224,10 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 행위자(이 트레이를 든 사람)의 서빙 반경 안에서 음식을 기다리는 손님 중, 주문의 모든
-        /// 품목이 트레이 위에 있고 트레이 번호표(TrayOrderTag)와 주문 번호가 일치하는 가장 가까운
-        /// 손님에게 트레이째 전달한다 — F키/AI 공용 진입점 (번호 일치는 팀 결정, ai_prd.md §13-2).
+        /// 행위자(이 트레이를 든 사람)의 화면 중앙 에임이 가리키는 손님이 서빙 반경 안에 있고,
+        /// 주문의 모든 품목이 트레이 위에 있으며 트레이 번호표(TrayOrderTag)와 주문 번호가
+        /// 일치하면 그 손님에게 트레이째 전달한다 — F키/AI 공용 진입점
+        /// (번호 일치는 팀 결정, ai_prd.md §13-2).
         /// 번호표가 없는 트레이(태그 시스템 밖 — ServeMode 등)는 번호 검사를 생략하고,
         /// 번호 미배정(NUMBER_NONE)은 어떤 주문 번호와도 불일치로 본다 (번호 지정이 서빙의 전제).
         /// 트레이는 손에서 떠나 손님 앞 테이블 위에 놓이고, 식사가 끝나면 음식만 사라지고
@@ -235,59 +240,40 @@ namespace Scripts
             // 번호 대조 기준 — TrayStation이 런타임 부착하므로 본편 트레이는 항상 갖고 있다
             TrayOrderTag orderTag = GetComponent<TrayOrderTag>();
 
-            Customer target = null;
-            int[] targetSlots = null;
-            float bestSqrDistance = _serveRange * _serveRange;
-
-            // 오답 서빙 판정용: 주문 일치 여부와 무관하게 반경 내 가장 가까운 대기 손님도 추적한다
-            Customer nearestWaiting = null;
-            float nearestSqrDistance = _serveRange * _serveRange;
-
-            foreach (Customer customer in FindObjectsByType<Customer>(FindObjectsSortMode.None))
+            Customer aimedCustomer = FindAimedWaitingCustomer(actor);
+            if (aimedCustomer == null)
             {
-                if (customer.State != CustomerState.WaitingForFood || customer.CurrentOrder == null)
-                {
-                    continue;
-                }
-
-                Vector3 delta = customer.transform.position - actor.transform.position;
-                delta.y = 0f;
-                if (delta.sqrMagnitude <= nearestSqrDistance)
-                {
-                    nearestSqrDistance = delta.sqrMagnitude;
-                    nearestWaiting = customer;
-                }
-                // 번호표가 있으면 주문 번호까지 일치해야 서빙 대상이다 (구성 일치만으로는 불충분)
-                if (delta.sqrMagnitude <= bestSqrDistance
-                    && (orderTag == null || orderTag.Number == customer.CurrentOrder.Number)
-                    && TryMatchOrderSlots(customer.CurrentOrder, out int[] slots))
-                {
-                    bestSqrDistance = delta.sqrMagnitude;
-                    target = customer;
-                    targetSlots = slots;
-                }
+                return ActionResult.Fail(ActionResult.REASON_NO_CUSTOMER,
+                    "에임이 가리키는 서빙 반경 " + _serveRange + "m 내 대기 손님 없음");
             }
 
-            if (target == null)
+            // 에임한 손님 한 명만 주문 번호와 트레이 구성을 검사한다.
+            // 같은 테이블의 다른 손님이 더 가까워도 자동으로 대상을 바꾸지 않는다.
+            bool orderMatches =
+                (orderTag == null || orderTag.Number == aimedCustomer.CurrentOrder.Number)
+                && TryMatchOrderSlots(aimedCustomer.CurrentOrder, out int[] targetSlots);
+            if (!orderMatches)
             {
-                // 음식을 실은 채 대기 손님 앞에서 서빙을 시도했지만 주문과 다르면: 손님이 화를 낸다
+                // 음식을 실은 채 에임한 손님에게 서빙을 시도했지만 주문과 다르면: 그 손님이 화를 낸다
                 // (인내심 차감 + 화남 리액션 — 트레이와 음식은 손에 그대로 유지된다)
-                if (nearestWaiting != null && HasAnyLoadedItem())
+                if (HasAnyLoadedItem())
                 {
                     // 실패 원인 구분(구성/번호)을 로그에 남긴다 — 번호 미배정도 불일치로 표기된다
                     string numberInfo = orderTag == null
                         ? ""
                         : " [트레이 번호=" + (orderTag.Number == TrayOrderTag.NUMBER_NONE ? "미배정" : orderTag.Number.ToString())
-                          + ", 손님 번호=" + nearestWaiting.CurrentOrder.Number + "]";
-                    nearestWaiting.OnWrongOrderServed();
+                          + ", 손님 번호=" + aimedCustomer.CurrentOrder.Number + "]";
+                    aimedCustomer.OnWrongOrderServed();
                     return ActionResult.Fail(ActionResult.REASON_WRONG_ITEM,
-                        nearestWaiting.name + "의 주문(" + nearestWaiting.CurrentOrder.GetSummary() + ")과 트레이 구성 또는 번호가 다름"
+                        aimedCustomer.name + "의 주문(" + aimedCustomer.CurrentOrder.GetSummary() + ")과 트레이 구성 또는 번호가 다름"
                         + numberInfo + " — 손님이 화남");
                 }
 
                 return ActionResult.Fail(ActionResult.REASON_NO_CUSTOMER,
-                    "반경 " + _serveRange + "m 내에 주문 전 품목(세트면 3개)과 번호가 트레이와 일치하는 대기 손님 없음");
+                    "에임한 손님의 주문 전 품목(세트면 3개)과 번호가 트레이와 일치하지 않음");
             }
+
+            Customer target = aimedCustomer;
 
             // 트레이를 손에서 내려놓고 통째로 손님 앞 테이블에 배치한다 — 음식은 슬롯 앵커의
             // 자식이므로 함께 이동한다. 콜라이더는 배치 전에 꺼서(식사 중 회수 방지)
@@ -313,6 +299,83 @@ namespace Scripts
             target.ReceiveMeal(gameObject, servedFoods);
             Debug.Log($"[ServingTray] 서빙 완료: 트레이째 {servedFoods.Count}품목 → {target.name} ({target.CurrentOrder.GetSummary()})");
             return ActionResult.Ok("서빙 완료: 트레이째 " + servedFoods.Count + "품목 → " + target.CurrentOrder.GetSummary(), target.transform);
+        }
+
+        /// <summary>
+        /// 행위자의 1인칭 카메라 중앙선에 가장 가까운 대기 손님을 반환한다.
+        /// AI 직원은 자신의 관측 카메라를, 플레이어는 메인 카메라를 사용한다.
+        /// 손님 프리팹에는 콜라이더가 없으므로 물리 레이캐스트 대신 실제 렌더러 중심과
+        /// 카메라 정면 사이의 각도를 비교한다.
+        /// </summary>
+        private Customer FindAimedWaitingCustomer(Actor actor)
+        {
+            if (actor == null)
+            {
+                return null;
+            }
+
+            AI_Movement aiMovement = actor.GetComponent<AI_Movement>();
+            UnityEngine.Camera aimCamera = aiMovement != null ? aiMovement.AimCamera : _camera;
+            if (aimCamera == null)
+            {
+                return null;
+            }
+
+            Customer aimedCustomer = null;
+            float bestAimAngle = _serveAimMaxAngle;
+            float serveRangeSqr = _serveRange * _serveRange;
+
+            foreach (Customer customer in FindObjectsByType<Customer>(FindObjectsSortMode.None))
+            {
+                if (customer.State != CustomerState.WaitingForFood ||
+                    customer.CurrentOrder == null)
+                {
+                    continue;
+                }
+
+                Vector3 horizontalDelta = customer.transform.position - actor.transform.position;
+                horizontalDelta.y = 0f;
+                if (horizontalDelta.sqrMagnitude > serveRangeSqr ||
+                    !TryGetCustomerAimPoint(customer, out Vector3 aimPoint))
+                {
+                    continue;
+                }
+
+                Vector3 cameraToCustomer = aimPoint - aimCamera.transform.position;
+                if (Vector3.Dot(aimCamera.transform.forward, cameraToCustomer) <= 0f)
+                {
+                    continue; // 카메라 뒤쪽 손님은 에임 후보가 될 수 없다
+                }
+
+                float aimAngle = Vector3.Angle(aimCamera.transform.forward, cameraToCustomer);
+                if (aimAngle <= bestAimAngle)
+                {
+                    bestAimAngle = aimAngle;
+                    aimedCustomer = customer;
+                }
+            }
+
+            return aimedCustomer;
+        }
+
+        /// <summary>손님의 활성 렌더러를 모두 감싸는 월드 바운드 중심을 에임 기준점으로 계산한다.</summary>
+        private static bool TryGetCustomerAimPoint(Customer customer, out Vector3 aimPoint)
+        {
+            Renderer[] renderers = customer.GetComponentsInChildren<Renderer>();
+            if (renderers.Length == 0)
+            {
+                aimPoint = customer.transform.position;
+                return false;
+            }
+
+            Bounds combinedBounds = renderers[0].bounds;
+            for (int i = 1; i < renderers.Length; i++)
+            {
+                combinedBounds.Encapsulate(renderers[i].bounds);
+            }
+
+            aimPoint = combinedBounds.center;
+            return true;
         }
 
         /// <summary>트레이(위 음식 포함)를 손님 앞 테이블 상판 위에 놓는다. (팁 생성과 동일한 상판 감지 방식)</summary>

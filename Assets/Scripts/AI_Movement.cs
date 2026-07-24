@@ -82,6 +82,9 @@ namespace Scripts
         /// <summary>현재 손에 든 아이템. 없으면 null.</summary>
         public PickupableItem HeldItem => _heldItem;
 
+        /// <summary>AI 직원의 화면 중앙 에임 판정에 사용하는 1인칭 카메라.</summary>
+        public UnityEngine.Camera AimCamera => _aiCamera;
+
         /// <summary>
         /// true면 디버그 키보드 조작을 일시 정지한다. AIExecutor가 move_to로 주행하는 동안 설정해,
         /// 디버그 입력(매 프레임 SetMoveInput 덮어쓰기)이 API 주행과 충돌하지 않게 한다.

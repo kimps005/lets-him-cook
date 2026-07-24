@@ -21,6 +21,26 @@ namespace Scripts.Camera
 
         private float _pitch;
 
+        /// <summary>
+        /// AI 관측 카메라 (씬당 1대 전제). CustomerStatusUI가 관측 전용 배지 배율(vla_spec.md §1.1 B안)
+        /// 판별에 사용한다 — 매 렌더 콜백에서 GetComponent 탐색을 피하기 위한 정적 등록.
+        /// </summary>
+        public static UnityEngine.Camera ObservationCamera { get; private set; }
+
+        private void Awake()
+        {
+            ObservationCamera = GetComponent<UnityEngine.Camera>();
+        }
+
+        private void OnDestroy()
+        {
+            // 다른 씬의 새 리그가 이미 등록을 갱신했을 수 있으므로 내 카메라일 때만 해제한다
+            if (ObservationCamera != null && ObservationCamera.gameObject == gameObject)
+            {
+                ObservationCamera = null;
+            }
+        }
+
         private void Start()
         {
             Cursor.lockState = CursorLockMode.Locked;

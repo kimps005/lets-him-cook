@@ -20,6 +20,10 @@ namespace Gameplay
         [SerializeField] private Color _badgeNormalColor = new Color(0.12f, 0.12f, 0.14f, 0.85f);
         [SerializeField] private Color _badgeGrumbleColor = new Color(0.85f, 0.22f, 0.20f, 0.9f);
 
+        [Header("AI 관측 카메라 전용 배율 (vla_spec.md §1.1 B안)")]
+        [Tooltip("AI 관측 카메라(AICameraRig)로 렌더링될 때만 적용하는 배지 확대 배율 — 플레이어 화면은 불변. 512px 관측 기준 12m 판독 실측으로 2.0 채택")]
+        [SerializeField] private float _aiObservationScale = 2f;
+
         // 게이지 링/화남 마크 스프라이트 캐시 — 모든 손님이 공유한다 (각 1회 생성)
         private static Sprite _gradientRingSprite;
         private static Sprite _trackRingSprite;
@@ -27,6 +31,7 @@ namespace Gameplay
 
         private Customer _customer;
         private Transform _canvasRoot;
+        private Vector3 _baseCanvasScale; // 캔버스 기본 스케일 — 관측 배율은 매 렌더 이 값 기준으로 계산
         private GameObject _numberBadgeRoot;
         private Image _numberBadgeBackground;
         private Image _gaugeFill;
@@ -98,6 +103,12 @@ namespace Gameplay
             {
                 return;
             }
+
+            // 관측 전용 배율(B안): AI 관측 카메라가 렌더링할 때만 배지를 확대한다 —
+            // 플레이어 화면은 기본 크기 유지, 학습·추론은 항상 관측 카메라라 프레임 일관성이 유지된다
+            _canvasRoot.localScale = renderCamera == Scripts.Camera.AICameraRig.ObservationCamera
+                ? _baseCanvasScale * _aiObservationScale
+                : _baseCanvasScale;
             _canvasRoot.rotation = renderCamera.transform.rotation;
         }
 
@@ -116,6 +127,7 @@ namespace Gameplay
             _canvasRoot = canvasRect;
             canvasRect.sizeDelta = new Vector2(100f, 130f);
             canvasRect.localScale = Vector3.one * 0.01f; // 100px ≈ 1m
+            _baseCanvasScale = canvasRect.localScale;
 
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 

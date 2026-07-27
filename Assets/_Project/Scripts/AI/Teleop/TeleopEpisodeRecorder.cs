@@ -22,6 +22,8 @@ namespace AI.Teleop
         private const int MAX_TICKS_APPLIED_PER_RENDER_FRAME = 1;
         private const float GPU_DRAIN_TIMEOUT_SECONDS = 5f;
         private const string DATASET_DIRECTORY_NAME = "ServeModeTeleopDataset";
+        private const string SERVE_DATASET_DIRECTORY_NAME = "Serve";
+        private const string COLLECT_DATASET_DIRECTORY_NAME = "CollectAndReturnTray";
 
         [Header("승인된 설정과 역할")]
         [SerializeField] private ServeModeTeleopConfig _config;
@@ -291,7 +293,7 @@ namespace AI.Teleop
             }
 
             _episodeId = BuildEpisodeId();
-            string datasetRoot = ResolveDatasetRoot();
+            string datasetRoot = ResolveDatasetRoot(taskType);
             if (!_writer.BeginEpisode(
                     datasetRoot,
                     _sessionId,
@@ -1910,13 +1912,29 @@ namespace AI.Teleop
             }
         }
 
-        private string ResolveDatasetRoot()
+        private string ResolveDatasetRoot(TeleopTaskType taskType)
         {
-            return string.IsNullOrWhiteSpace(_config.DatasetRootOverride)
+            string datasetRoot = string.IsNullOrWhiteSpace(_config.DatasetRootOverride)
                 ? System.IO.Path.Combine(
                     Application.persistentDataPath,
                     DATASET_DIRECTORY_NAME)
                 : _config.DatasetRootOverride;
+
+            // 작업별 데이터셋 루트를 분리해 학습 파이프라인이 파일 경로만으로도 작업군을 구분하게 한다.
+            switch (taskType)
+            {
+                case TeleopTaskType.Serve:
+                    return System.IO.Path.Combine(datasetRoot, SERVE_DATASET_DIRECTORY_NAME);
+
+                case TeleopTaskType.CollectAndReturnTray:
+                    return System.IO.Path.Combine(datasetRoot, COLLECT_DATASET_DIRECTORY_NAME);
+
+                default:
+                    throw new ArgumentOutOfRangeException(
+                        nameof(taskType),
+                        taskType,
+                        "지원하지 않는 텔레옵 작업 종류입니다.");
+            }
         }
 
         private string BuildEpisodeId()

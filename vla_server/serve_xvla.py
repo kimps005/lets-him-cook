@@ -4,18 +4,26 @@
 LeRobot 공식 비동기 서버(policy_server)는 xvla를 지원하지 않으므로(#2619, 2026-07 기준
 SUPPORTED_POLICIES에 미포함 확인) FastAPI WebSocket으로 직접 서빙한다.
 
+데이터 계약은 텔레옵 레코더와 동일한 schema v3(5D 상태·5D 행동)이다:
+  state  [local_forward_velocity, local_strafe_velocity, yaw_angular_velocity,
+          hand_occupied, camera_pitch]  — 단위 m/s, m/s, deg/s, 0|1, deg의 원시 물리값.
+          정규화는 전처리 파이프라인의 Normalizer가 데이터셋 통계로 수행한다.
+  action [forward, strafe, yaw, pitch, interact] — 연속 4채널 [-1,1],
+          interact는 0.5 상향 돌파에서만 1회 발화(에지 판정은 Unity 쪽 담당).
+
 프로토콜 (Unity 추론 클라이언트 FR-5와 합의된 규약):
   요청  {"type":"obs", "obs_id":int, "capture_time":float,
-         "image_jpg_b64":str, "state":[4], "instruction":str}
+         "image_jpg_b64":str, "state":[5], "instruction":str}
   응답  {"type":"chunk", "obs_id":int, "capture_time":float,
          "recv_time":float, "infer_done_time":float,
-         "actions_flat":[a0,a1,a2,a3, a0,a1,...], "chunk_len":int, "action_dim":4}
+         "actions_flat":[a0,a1,a2,a3,a4, a0,a1,...], "chunk_len":int, "action_dim":5}
   - actions는 평탄화 1차원 배열 — Unity JsonUtility가 중첩 배열을 파싱하지 못하는 제약.
+    클라이언트는 길이가 chunk_len × 5가 아니면 청크 전체를 폐기한다.
   - 모든 시각은 초 단위. capture_time은 클라이언트 시계(Unity Time.time) 그대로 반사해
     클라이언트가 staleness를 판정한다. recv/infer_done은 서버 단조 시계 — 구간 계측용(§4.6).
 
 골격 단계의 한계 (본 구현 전 TODO):
-  - 기본 체크포인트(lerobot/xvla-base)의 사전학습 action space 그대로 — 앞 4차원만 잘라
+  - 기본 체크포인트(lerobot/xvla-base)의 사전학습 action space 그대로 — 앞 5차원만 잘라
     반환한다. 파인튜닝 후 Unity 전용 action mode(vla_spec §2.1)로 교체해야 의미가 생긴다.
   - 요청은 순차 처리(선계산 없음). 2단계 배관 검증에는 충분하고, 다음-청크 선계산은
     이중 버퍼 클라이언트가 안정화된 뒤 추가한다.
@@ -33,6 +41,11 @@ import torch
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from PIL import Image
+
+# schema v3 고정 계약 — 행동 5채널 [forward, strafe, yaw, pitch, interact].
+# Unity 클라이언트(TeleopActionChunk.TryValidate)가 이 값과 다른 응답을 전부 거부하므로
+# 서버·클라이언트 어느 쪽도 단독으로 바꿀 수 없다.
+ACTION_DIM = 5
 
 # ──────────────────────────────────────────────
 # 정책 로드
@@ -63,13 +76,15 @@ def load_policy(checkpoint: str, device: str):
 
 
 def build_observation(policy, image_pil: "Image.Image", state: list, instruction: str) -> dict:
-    """Unity 관측(JPG + 4차원 상태 + 지시문)을 전처리기 입력용 raw 딕셔너리로 변환한다.
+    """Unity 관측(JPG + 5차원 상태 + 지시문)을 전처리기 입력용 raw 딕셔너리로 변환한다.
 
     전처리 파이프라인이 배치 차원 추가·토큰화·float 변환·정규화를 전부 담당하므로,
     여기서는 "배치 없음 + uint8 CHW 이미지 + float32 상태 + task 문자열"만 만든다.
     - 이미지·상태 키와 형상은 config.input_features 실측(xvla-base: image/image2 256²,
       image3 224², state 8차원)을 따르고, 카메라 3개 규격에는 같은 프레임을 복제 투입(배관 검증 용도).
-    - 4차원 상태는 피처 차원까지 제로 패딩 (vla_spec §1.2 규약).
+    - schema v3의 5차원 상태는 피처 차원(max_state_dim)까지 제로 패딩한다.
+      상태를 정규화하지 않고 원시 물리 단위로 받는 이유는, 파이프라인 말미의 Normalizer가
+      데이터셋 통계로 정규화하기 때문이다 — 여기서 미리 나누면 이중 정규화가 된다.
     """
     obs = {}
     input_features = getattr(policy.config, "input_features", {}) or {}
@@ -97,8 +112,8 @@ def build_observation(policy, image_pil: "Image.Image", state: list, instruction
 
 
 @torch.no_grad()
-def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: int = 4) -> list:
-    """raw 관측 1건을 전처리 → 청크 추론 → 후처리(비정규화)해 [[a0..a3] × N]으로 반환한다.
+def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: int = ACTION_DIM) -> list:
+    """raw 관측 1건을 전처리 → 청크 추론 → 후처리(비정규화)해 [[a0..a4] × N]으로 반환한다.
 
     공식 policy_server의 처리 순서(전처리 → predict_action_chunk → 스텝별 후처리)를 따른다.
     """
@@ -109,6 +124,14 @@ def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: 
     for i in range(chunk.shape[1]):
         steps.append(postprocessor(chunk[:, i, :]))
     actions = torch.stack(steps, dim=1).squeeze(0).to(torch.float32).cpu().numpy()
+
+    # 방어: 모델 출력 차원이 계약보다 작으면 잘라내기가 조용히 4채널 응답을 만들어
+    # Unity 쪽에서 pitch/interact가 밀려 해석될 수 있다. 축소 대신 즉시 실패시킨다.
+    if actions.shape[1] < action_dim:
+        raise ValueError(
+            f"모델 행동 차원({actions.shape[1]})이 schema v3 계약({action_dim})보다 작습니다. "
+            "체크포인트 또는 Unity action mode 등록을 확인하십시오."
+        )
 
     # 사전학습 패딩 차원(max_action_dim)에서 실행 차원만 잘라 반환 —
     # 기본 체크포인트 단계에서는 의미 없는 값이며 배관 검증 전용이다 (파인튜닝 후 교체).
@@ -145,9 +168,20 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                 )
 
                 # 추론은 스레드 실행자로 — 이벤트 루프(수신)를 막지 않는다
-                actions = await loop.run_in_executor(
-                    None, infer_chunk, policy, preprocessor, postprocessor, obs
-                )
+                try:
+                    actions = await loop.run_in_executor(
+                        None, infer_chunk, policy, preprocessor, postprocessor, obs
+                    )
+                except ValueError as contract_error:
+                    # 계약 위반은 접속을 끊지 않고 이 관측만 건너뛴다.
+                    # 클라이언트는 chunk가 아닌 메시지를 폐기하고 버퍼 보충을 계속 시도한다.
+                    print(f"[serve_xvla] 계약 위반으로 청크 폐기: {contract_error}")
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "obs_id": message["obs_id"],
+                        "reason": str(contract_error),
+                    }))
+                    continue
                 infer_done_time = time.monotonic()
 
                 await ws.send_text(json.dumps({
@@ -159,7 +193,7 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                     # Unity JsonUtility 제약으로 평탄화해 보낸다
                     "actions_flat": [value for row in actions for value in row],
                     "chunk_len": len(actions),
-                    "action_dim": len(actions[0]) if actions else 4,
+                    "action_dim": len(actions[0]) if actions else ACTION_DIM,
                 }))
         except WebSocketDisconnect:
             print("[serve_xvla] 클라이언트 접속 종료")

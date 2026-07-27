@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 using UnityEngine.UI;
 
 namespace Gameplay
@@ -20,9 +20,14 @@ namespace Gameplay
         [SerializeField] private Color _badgeNormalColor = new Color(0.12f, 0.12f, 0.14f, 0.85f);
         [SerializeField] private Color _badgeGrumbleColor = new Color(0.85f, 0.22f, 0.20f, 0.9f);
 
-        [Header("AI 관측 카메라 전용 배율 (vla_spec.md §1.1 B안)")]
-        [Tooltip("AI 관측 카메라(AICameraRig)로 렌더링될 때만 적용하는 배지 확대 배율 — 플레이어 화면은 불변. 512px 관측 기준 12m 판독 실측으로 2.0 채택")]
+        [Header("관측 렌더 전용 배율 (vla_spec.md §1.1.4)")]
+        [Tooltip("관측 목적으로 등록된 카메라(녹화·추론)가 렌더링할 때만 적용하는 배지 확대 배율 — " +
+                 "평상시 게임 화면은 불변. 모델 입력 256px 기준 12m 판독 실측으로 2.0 채택")]
         [SerializeField] private float _aiObservationScale = 2f;
+
+        [Tooltip("관측 렌더에서 숫자에 추가로 곱하는 배율 — 링이 배지의 89%를 차지해 캔버스 확대만으로는 " +
+                 "숫자 픽셀이 부족하다 (vla_spec §1.1.4)")]
+        [SerializeField] private float _aiObservationNumberScale = 1.6f;
 
         // 게이지 링/화남 마크 스프라이트 캐시 — 모든 손님이 공유한다 (각 1회 생성)
         private static Sprite _gradientRingSprite;
@@ -31,13 +36,18 @@ namespace Gameplay
 
         private Customer _customer;
         private Transform _canvasRoot;
-        private Vector3 _baseCanvasScale; // 캔버스 기본 스케일 — 관측 배율은 매 렌더 이 값 기준으로 계산
         private GameObject _numberBadgeRoot;
         private Image _numberBadgeBackground;
         private Image _gaugeFill;
         private Text _numberText;
         private GameObject _angryMarkRoot;
         private bool _numberAssigned;
+
+        // 관측 렌더 전용 처리(vla_spec §1.1.4)에 필요한 참조 —
+        // 게이지 링은 관측에서 숨기고, 숫자는 추가 확대해 판독 픽셀을 확보한다
+        private GameObject _gaugeTrackRoot;
+        private GameObject _gaugeFillRoot;
+        private Transform _numberTransform;
 
         private void Awake()
         {
@@ -104,11 +114,44 @@ namespace Gameplay
                 return;
             }
 
-            // 관측 전용 배율(B안): AI 관측 카메라가 렌더링할 때만 배지를 확대한다 —
-            // 플레이어 화면은 기본 크기 유지, 학습·추론은 항상 관측 카메라라 프레임 일관성이 유지된다
-            _canvasRoot.localScale = renderCamera == Scripts.Camera.AICameraRig.ObservationCamera
-                ? _baseCanvasScale * _aiObservationScale
-                : _baseCanvasScale;
+            // 관측 전용 렌더 규격 (vla_spec §1.1.4): 관측 목적으로 등록된 카메라가 렌더링할 때만
+            // 배지를 판독 가능하게 바꾼다. 평상시 게임 화면은 그대로 유지된다.
+            // onPreCull은 렌더링 카메라별로 호출되므로 같은 프레임에 화면용·캡처용을 다르게 그릴 수 있다.
+            bool isObservation = AI.Teleop.ObservationCameraRegistry.IsObservation(renderCamera);
+
+            // 캔버스가 아니라 배지 자체를 확대한다. 캔버스를 키우면 배지의 로컬 오프셋(머리 위 0.72m)까지
+            // 함께 배율이 걸려 배지가 천장 쪽으로 떠오르고 손님과 시각적으로 분리된다(×2에서 +0.72m 실측).
+            // 배지 RectTransform은 피벗이 중심이라, 스케일만 바꾸면 위치는 그대로 두고 크기만 커진다.
+            if (_numberBadgeRoot != null)
+            {
+                _numberBadgeRoot.transform.localScale = isObservation
+                    ? Vector3.one * _aiObservationScale
+                    : Vector3.one;
+            }
+
+            // 숫자 추가 확대 — fontSize가 아니라 Transform 스케일을 쓴다.
+            // 폰트 크기 변경은 텍스트 메시를 재생성하므로 매 렌더 호출에는 비용이 너무 크다.
+            if (_numberTransform != null)
+            {
+                _numberTransform.localScale = isObservation
+                    ? Vector3.one * _aiObservationNumberScale
+                    : Vector3.one;
+            }
+
+            // 게이지 링은 관측에서 감춘다 — 채움 비율은 '변화량'이라 단일 프레임 관측이 불가능하고,
+            // 확대된 숫자의 대비만 떨어뜨린다. 화남 신호는 배지 배경색·분노 마크가 담당한다.
+            // SetActive/enabled 대신 스케일 0을 쓰는 이유: 활성 상태나 Graphic 속성을 매 렌더 바꾸면
+            // 캔버스 메시가 재생성된다. 스케일은 행렬만 바뀌므로 렌더별 토글에 안전하다.
+            Vector3 ringScale = isObservation ? Vector3.zero : Vector3.one;
+            if (_gaugeTrackRoot != null)
+            {
+                _gaugeTrackRoot.transform.localScale = ringScale;
+            }
+            if (_gaugeFillRoot != null)
+            {
+                _gaugeFillRoot.transform.localScale = ringScale;
+            }
+
             _canvasRoot.rotation = renderCamera.transform.rotation;
         }
 
@@ -127,7 +170,6 @@ namespace Gameplay
             _canvasRoot = canvasRect;
             canvasRect.sizeDelta = new Vector2(100f, 130f);
             canvasRect.localScale = Vector3.one * 0.01f; // 100px ≈ 1m
-            _baseCanvasScale = canvasRect.localScale;
 
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
@@ -139,12 +181,14 @@ namespace Gameplay
 
             // 게이지 트랙: 안 채워진 구간을 어둡게 보여주는 바탕 링
             GameObject trackGo = CreateUiElement("GaugeTrack", badgeRect, Vector2.zero, new Vector2(62f, 62f));
+            _gaugeTrackRoot = trackGo; // 관측 렌더에서 감추기 위해 캐싱 (§1.1.4)
             Image trackImage = trackGo.AddComponent<Image>();
             trackImage.sprite = GetTrackRingSprite();
             trackImage.color = new Color(1f, 1f, 1f, 0.22f);
 
             // 게이지 채움: 왼쪽(초록)→위→오른쪽(빨강) 그라데이션 링이 호 형태로 차오른다
             GameObject fillGo = CreateUiElement("GaugeFill", badgeRect, Vector2.zero, new Vector2(62f, 62f));
+            _gaugeFillRoot = fillGo; // 〃
             _gaugeFill = fillGo.AddComponent<Image>();
             _gaugeFill.sprite = GetGradientRingSprite();
             _gaugeFill.type = Image.Type.Filled;
@@ -155,6 +199,7 @@ namespace Gameplay
 
             // 주문번호: 게이지 안(중앙)에 표시
             GameObject numberGo = CreateUiElement("Number", badgeRect, Vector2.zero, new Vector2(44f, 40f));
+            _numberTransform = numberGo.transform; // 관측 렌더에서 추가 확대하기 위해 캐싱 (§1.1.4)
             _numberText = numberGo.AddComponent<Text>();
             _numberText.font = font;
             _numberText.fontSize = 26;

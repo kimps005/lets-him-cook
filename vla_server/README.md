@@ -32,10 +32,38 @@ python serve_xvla.py --checkpoint <경로>   # 파인튜닝 체크포인트로 �
 
 | 방향 | JSON |
 |---|---|
-| Unity → 서버 | `{"type":"obs","obs_id":N,"capture_time":t,"image_jpg_b64":"...","state":[4],"instruction":"..."}` |
-| 서버 → Unity | `{"type":"chunk","obs_id":N,"capture_time":t,"recv_time":t,"infer_done_time":t,"actions_flat":[4×32 평탄화],"chunk_len":32,"action_dim":4}` |
+| Unity → 서버 | `{"type":"obs","obs_id":N,"capture_time":t,"image_jpg_b64":"...","state":[5],"instruction":"..."}` |
+| 서버 → Unity | `{"type":"chunk","obs_id":N,"capture_time":t,"recv_time":t,"infer_done_time":t,"actions_flat":[5×32 평탄화],"chunk_len":32,"action_dim":5}` |
+| 서버 → Unity (실패) | `{"type":"error","obs_id":N,"reason":"..."}` — 계약 위반 시 접속 유지한 채 해당 관측만 건너뛴다 |
+
+### 데이터 계약 — schema v3 (텔레옵 레코더와 동일)
+
+`state` (5채널, **원시 물리 단위 — 클라이언트에서 정규화하지 않는다**):
+
+| # | 채널 | 단위 |
+|---|---|---|
+| s0 | `local_forward_velocity` | m/s |
+| s1 | `local_strafe_velocity` | m/s |
+| s2 | `yaw_angular_velocity` | deg/s |
+| s3 | `hand_occupied` | 0 또는 1 |
+| s4 | `camera_pitch` | deg (양수 = 위쪽) |
+
+정규화하지 않는 이유: 전처리 파이프라인 말미의 `Normalizer`가 데이터셋 통계로 정규화한다.
+클라이언트가 미리 `[-1,1]`로 나누면 **이중 정규화**가 되어 학습 분포와 어긋난다.
+
+`action` (5채널):
+
+| # | 채널 | 범위 | Unity 적용 |
+|---|---|---|---|
+| a0 | `forward` | [-1, 1] | `SetMoveInput`의 y 성분 |
+| a1 | `strafe` | [-1, 1] | `SetMoveInput`의 x 성분 |
+| a2 | `yaw` | [-1, 1] | ×18°/틱 (`RotateBy`) |
+| a3 | `pitch` | [-1, 1] | ×12°/틱 (`AICameraRig.ApplyPitchDelta`) |
+| a4 | `interact` | [0, 1] | **0.5 상향 돌파에서만 1회** `TryInteract` |
 
 `actions_flat`이 평탄화 1차원인 이유: Unity `JsonUtility`가 중첩 배열을 파싱하지 못한다.
+클라이언트는 `action_dim != 5`이거나 길이가 `chunk_len × 5`가 아니면 **청크 전체를 폐기**한다 —
+부분 수용을 허용하면 a3(pitch)과 a4(interact)가 밀려 해석될 수 있다.
 
 `capture_time`은 Unity 시계를 그대로 반사한다 — 클라이언트가 낡은 청크(staleness) 판정에 사용 (§4.6·§7 게이트).
 

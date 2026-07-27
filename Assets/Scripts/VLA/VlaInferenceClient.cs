@@ -1,3 +1,6 @@
+using AI.Teleop;
+using AI.Teleop.Core;
+using Scripts.Camera;
 using System;
 using System.Collections.Concurrent;
 using System.IO;
@@ -11,15 +14,23 @@ namespace Scripts.VLA
 {
     /// <summary>
     /// VLA 추론 클라이언트 골격 (ai_prd.md FR-5, §4.6 비동기 구조).
-    /// 관측(프레임+4차원 상태+지시문)을 WebSocket으로 서버(vla_server/serve_xvla.py)에 보내고,
+    /// 관측(프레임+5차원 상태+지시문)을 WebSocket으로 서버(vla_server/serve_xvla.py)에 보내고,
     /// 행동 청크를 받아 Active/Next 이중 버퍼로 10Hz 소비한다. 메인 스레드는 서버 응답을
     /// 절대 기다리지 않는다 (동기 대기 fallback 금지 — §7 게이트).
+    ///
+    /// 데이터 계약은 텔레옵 레코더와 동일한 schema v3다:
+    /// - state 5채널 [local_forward_velocity, local_strafe_velocity, yaw_angular_velocity,
+    ///   hand_occupied, camera_pitch] — 단위는 m/s, m/s, deg/s, 0|1, deg의 <b>원시 물리값</b>.
+    ///   정규화는 X-VLA 전처리기의 Normalizer가 데이터셋 통계로 수행하므로 여기서 미리 나누면
+    ///   이중 정규화가 되어 학습 분포와 어긋난다.
+    /// - action 5채널 [forward, strafe, yaw, pitch, interact] — 연속 4채널은 [-1, 1],
+    ///   interact는 0.5 상향 돌파에서만 1회 발화.
     ///
     /// 동작 규약:
     /// - Active 버퍼 소진 중 잔여가 보충 임계값 이하로 떨어지면 새 관측을 전송(요청은 항상 1건만 in-flight)
     /// - 응답 청크는 Next 슬롯에 대기, Active 소진 시 스왑하며 캡처 후 경과 틱만큼 앞부분을 스킵(staleness 규칙)
     /// - 버퍼가 완전히 비면(언더플로) 이동 입력 0으로 정지하고 언더플로 틱을 집계, 보충되면 자동 재개
-    /// - interact(a3)는 임계값 상승 에지에서만 TryInteract 발화 (§4.4 래치·쿨다운은 진입점이 담당)
+    /// - interact(a4)는 0.5 상승 에지에서만 TryInteract 발화 (§4.4 래치·쿨다운은 진입점이 담당)
     /// - 구간 타임스탬프(캡처→서버 수신→추론 완료→클라 수신→적용)를 기록해 주기 로그로 출력 (§4.6 계측)
     ///
     /// 골격 단계의 한계 (본 구현 전 TODO):
@@ -41,8 +52,13 @@ namespace Scripts.VLA
         [SerializeField] private float _tickHz = 10f;
         [SerializeField] private int _captureWidth = 512;
         [SerializeField] private int _captureHeight = 288;
+
+        [Tooltip("yaw_action=±1의 각속도. ÷_tickHz = 18°/틱으로 TeleopActionApplier.MaxYawDeltaPerTick과 같다")]
         [SerializeField] private float _maxYawSpeedDegPerSec = 180f;
-        [SerializeField] private float _maxMoveSpeed = 3.5f;
+
+        [Tooltip("pitch_action=±1에 대응하는 틱당 각도 — TeleopActionApplier.MaxPitchDeltaPerTick과 동일값 유지")]
+        [SerializeField] private float _maxPitchDeltaPerTick = 12f;
+
         [Range(1, 100)]
         [SerializeField] private int _jpgQuality = 85;
 
@@ -52,9 +68,6 @@ namespace Scripts.VLA
 
         [Tooltip("Active 잔여 틱이 이 값 이하로 떨어지면 새 관측을 전송한다 (청크 32 기준 절반 제안)")]
         [SerializeField] private int _refillThreshold = 16;
-
-        [Tooltip("interact(a3) 발화 임계값 — sigmoid 출력 기준 (§2.1)")]
-        [SerializeField] private float _interactThreshold = 0.5f;
 
         [Tooltip("추론 시작/정지 토글 키")]
         [SerializeField] private KeyCode _toggleKey = KeyCode.T;
@@ -79,10 +92,13 @@ namespace Scripts.VLA
 
         // ─── 틱 상태 ───
         private float _nextTickTime;
-        private Vector3 _prevPosition;
         private float _prevYaw;
         private float _prevTickTime;
         private bool _prevInteractFiring;
+
+        // ─── 캐싱된 참조 (Update에서 GetComponent 금지 — 팀 룰 3-1) ───
+        private AICameraRig _cameraRig;
+        private CharacterController _characterController;
 
         // ─── 계측 ───
         private int _underflowTicks;
@@ -113,9 +129,9 @@ namespace Scripts.VLA
             public float capture_time;   // 요청의 Unity 시계 반사 — staleness 판정 기준
             public float recv_time;      // 서버 단조 시계 (구간 계측용)
             public float infer_done_time;
-            public float[] actions_flat; // [a0,a1,a2,a3] × chunk_len 평탄화 (JsonUtility 제약)
+            public float[] actions_flat; // [a0,a1,a2,a3,a4] × chunk_len 평탄화 (JsonUtility 제약)
             public int chunk_len;
-            public int action_dim;
+            public int action_dim;       // schema v3에서 항상 5
         }
 
         private void Start()
@@ -123,6 +139,27 @@ namespace Scripts.VLA
             if (_movement == null || _observationCamera == null)
             {
                 Debug.LogError("[VlaInferenceClient] AI_Movement/관측 카메라 배선이 비어 있어 비활성화합니다.", this);
+                enabled = false;
+                return;
+            }
+
+            // camera_pitch 상태 판독과 pitch 행동 적용에 모두 필요하다.
+            // 관측 카메라에 이미 붙어 있는 리그를 그대로 쓴다 (씬 배선 추가 불필요).
+            _cameraRig = _observationCamera.GetComponent<AICameraRig>();
+            if (_cameraRig == null)
+            {
+                Debug.LogError(
+                    "[VlaInferenceClient] 관측 카메라에 AICameraRig가 없어 pitch 채널을 다룰 수 없습니다. 비활성화합니다.",
+                    this);
+                enabled = false;
+                return;
+            }
+
+            // 레코더와 동일하게 CharacterController.velocity로 상태를 만든다 (충돌·감속이 반영된 실현 속도)
+            _characterController = _movement.GetComponent<CharacterController>();
+            if (_characterController == null)
+            {
+                Debug.LogError("[VlaInferenceClient] AI_Movement에 CharacterController가 없습니다. 비활성화합니다.", this);
                 enabled = false;
             }
         }
@@ -204,12 +241,15 @@ namespace Scripts.VLA
             _underflowTicks = 0;
             _stalenessSkippedTicks = 0;
             _prevInteractFiring = false;
-            _prevPosition = _movement.transform.position;
             _prevYaw = _movement.transform.eulerAngles.y;
             _prevTickTime = Time.time;
             _nextTickTime = Time.time;
 
-            _movement.DebugControlSuppressed = true; // 디버그 키보드와의 입력 충돌 방지
+            _movement.DebugControlSuppressed = true;   // 디버그 키보드와의 입력 충돌 방지
+            _cameraRig.ExternalPitchControl = true;    // 마우스 pitch 억제 — a3 명령만 카메라를 움직인다
+
+            // 관측 구간 등록 — 배지가 학습 때와 동일하게 확대되어야 한다 (vla_spec §1.1.4)
+            ObservationCameraRegistry.Register(_observationCamera);
             IsRunning = true;
             _ = ReceiveLoop(); // 백그라운드 수신 — 메인 스레드는 대기하지 않는다
             Debug.Log($"[VlaInferenceClient] 추론 시작 — {_serverUrl}, instruction=\"{_instruction}\"");
@@ -226,6 +266,11 @@ namespace Scripts.VLA
             IsRunning = false;
             _movement.SetMoveInput(Vector2.zero);
             _movement.DebugControlSuppressed = false;
+            if (_cameraRig != null)
+            {
+                _cameraRig.ExternalPitchControl = false; // 마우스 pitch 제어권 반환
+            }
+            ObservationCameraRegistry.Release(_observationCamera); // 관측 구간 해제
 
             try
             {
@@ -261,12 +306,11 @@ namespace Scripts.VLA
                 }
             }
 
-            int offset = _activeCursor * _activeChunk.action_dim;
-            ApplyAction(
-                _activeChunk.actions_flat[offset],
-                _activeChunk.actions_flat[offset + 1],
-                _activeChunk.actions_flat[offset + 2],
-                _activeChunk.actions_flat[offset + 3]);
+            // 5채널 계약은 수신 시점(DrainReceivedMessages)에서 이미 전수 검증됐다
+            ApplyAction(TeleopActionChunk.At(
+                _activeChunk.actions_flat,
+                _activeChunk.chunk_len,
+                _activeCursor));
             _activeCursor++;
         }
 
@@ -282,16 +326,19 @@ namespace Scripts.VLA
             _stalenessSkippedTicks += skip;
         }
 
-        /// <summary>행동 4채널을 AI_Movement API로 적용한다 (vla_spec.md §2.1 스케일 규약).</summary>
-        private void ApplyAction(float forward, float strafe, float yaw, float interact)
+        /// <summary>
+        /// 행동 5채널을 AI_Movement와 카메라 리그에 적용한다 (schema v3, vla_spec.md §2.1 스케일 규약).
+        /// a3(pitch)과 a4(interact)는 서로 다른 실행기로 분기하므로 인덱스를 혼동하면 안 된다.
+        /// </summary>
+        private void ApplyAction(TeleopAction action)
         {
-            _movement.SetMoveInput(new Vector2(
-                Mathf.Clamp(strafe, -1f, 1f),
-                Mathf.Clamp(forward, -1f, 1f)));
-            _movement.RotateBy(Mathf.Clamp(yaw, -1f, 1f) * _maxYawSpeedDegPerSec / _tickHz);
+            // TeleopAction 생성자가 연속 4채널을 [-1,1]로 클램프하고 interact를 0.5 기준 이진화해 둔 상태다
+            _movement.SetMoveInput(new Vector2(action.strafe, action.forward));
+            _movement.RotateBy(action.yaw * _maxYawSpeedDegPerSec / _tickHz);
+            _cameraRig.ApplyPitchDelta(action.pitch * _maxPitchDeltaPerTick);
 
-            // interact는 상승 에지에서만 1회 발화 — 쿨다운은 통합 진입점(TryInteract)이 담당
-            bool firing = interact >= _interactThreshold;
+            // interact(a4)는 상승 에지에서만 1회 발화 — 쿨다운은 통합 진입점(TryInteract)이 담당
+            bool firing = action.interact >= 0.5f;
             if (firing && !_prevInteractFiring)
             {
                 _movement.TryInteract();
@@ -320,22 +367,25 @@ namespace Scripts.VLA
                 _frameCapture = new ObservationFrameCapture(_captureWidth, _captureHeight);
             }
 
-            // 4차원 상태: 직전 틱 구간의 실현 속도 (레코더와 동일 정의 — §1.2)
+            // 5차원 상태 (schema v3) — 레코더(TeleopEpisodeRecorder.CaptureObservation)와 동일한
+            // 원시 물리 단위로 만든다. 정규화는 X-VLA 전처리기의 Normalizer가 데이터셋 통계로 수행하므로
+            // 여기서 미리 나누면 이중 정규화가 되어 학습 분포와 어긋난다.
             Transform aiTransform = _movement.transform;
             float now = Time.time;
             float dt = Mathf.Max(now - _prevTickTime, 1e-4f);
-            Vector3 delta = aiTransform.position - _prevPosition;
-            delta.y = 0f;
-            float yawDeltaDeg = Mathf.DeltaAngle(_prevYaw, aiTransform.eulerAngles.y);
+
+            // 명령값이 아닌 CharacterController의 실현 속도를 쓴다 — 충돌·감속이 그대로 반영된다
+            Vector3 localVelocity = aiTransform.InverseTransformDirection(_characterController.velocity);
+            float currentYaw = aiTransform.eulerAngles.y;
             var state = new[]
             {
-                Mathf.Clamp(Vector3.Dot(delta, aiTransform.forward) / dt / _maxMoveSpeed, -1f, 1f),
-                Mathf.Clamp(Vector3.Dot(delta, aiTransform.right) / dt / _maxMoveSpeed, -1f, 1f),
-                Mathf.Clamp(yawDeltaDeg / dt / _maxYawSpeedDegPerSec, -1f, 1f),
-                _movement.IsHoldingItem ? 1f : 0f,
+                localVelocity.z,                                     // local_forward_velocity (m/s)
+                localVelocity.x,                                     // local_strafe_velocity  (m/s)
+                Mathf.DeltaAngle(_prevYaw, currentYaw) / dt,         // yaw_angular_velocity   (deg/s)
+                _movement.IsHoldingItem ? 1f : 0f,                   // hand_occupied          (0|1)
+                _cameraRig.PitchDegrees,                             // camera_pitch           (deg, 양수=위)
             };
-            _prevPosition = aiTransform.position;
-            _prevYaw = aiTransform.eulerAngles.y;
+            _prevYaw = currentYaw;
             _prevTickTime = now;
 
             var message = new ObsMessage
@@ -419,10 +469,21 @@ namespace Scripts.VLA
                     continue;
                 }
 
-                if (chunk == null || chunk.type != "chunk" || chunk.actions_flat == null ||
-                    chunk.action_dim < 4 || chunk.actions_flat.Length < chunk.chunk_len * chunk.action_dim)
+                if (chunk == null || chunk.type != "chunk")
                 {
-                    Debug.LogWarning("[VlaInferenceClient] 규약에 어긋난 청크 수신 (폐기)");
+                    Debug.LogWarning("[VlaInferenceClient] chunk 타입이 아닌 메시지 수신 (폐기)");
+                    continue;
+                }
+
+                // 5채널 계약 위반은 부분 수용하지 않고 청크 전체를 버린다 —
+                // 길이가 5의 배수가 아니면 pitch/interact가 밀려 해석될 수 있다
+                if (!TeleopActionChunk.TryValidate(
+                        chunk.actions_flat,
+                        chunk.chunk_len,
+                        chunk.action_dim,
+                        out string chunkError))
+                {
+                    Debug.LogWarning($"[VlaInferenceClient] 규약에 어긋난 청크 수신 (폐기): {chunkError}");
                     continue;
                 }
 

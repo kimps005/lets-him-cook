@@ -313,6 +313,11 @@ namespace AI.Teleop
                 MAX_TICKS_APPLIED_PER_RENDER_FRAME);
             _clock.Reset(now);
 
+            // 녹화 세션 전체를 관측 구간으로 등록한다 (vla_spec §1.1.4).
+            // 캡처 렌더에만 걸지 않는 이유: 시연자도 확대된 배지를 봐야 모델과 같은 것을 보고 시연한다.
+            // 사람이 못 읽는데 모델만 읽으면 "일단 접근 후 확인" 궤적만 남아 원거리 식별을 학습하지 못한다(§1.1.2).
+            ObservationCameraRegistry.Register(_recordingCamera);
+
             _isRecording = true;
             _isFinalizing = false;
             _rgbCapture.ResumeAccepting();
@@ -1845,6 +1850,9 @@ namespace AI.Teleop
 
         private void RestoreRuntimeOwnership()
         {
+            // 관측 구간 해제 — 모든 종료·중단·실패 경로가 이 메서드를 지나므로 여기 한 곳이면 충분하다.
+            // Release는 등록 주인이 자신일 때만 해제하므로 추론 중 등록을 지우지 않는다.
+            ObservationCameraRegistry.Release(_recordingCamera);
             _playerInteractionObserver?.End();
             _bufferedActionSource?.End();
             _actionApplier?.EndControl();

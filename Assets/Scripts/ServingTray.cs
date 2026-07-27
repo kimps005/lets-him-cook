@@ -44,9 +44,17 @@ namespace Scripts
         [Tooltip("트레이를 들고 F를 눌렀을 때 음식을 받을 손님을 찾는 반경")]
         [SerializeField] private float _serveRange = 2.5f;
 
-        [Tooltip("카메라 정면과 손님 모델 중심 사이에 허용할 최대 에임 각도")]
+        [Tooltip("카메라 정면과 손님 모델 또는 손님 앞 테이블 사이에 허용할 최대 에임 각도")]
         [Range(1f, 30f)]
-        [SerializeField] private float _serveAimMaxAngle = 12f;
+        [SerializeField] private float _serveAimMaxAngle = 30f;
+
+        [Tooltip("손님 모델 바운드 바깥까지 에임으로 인정할 추가 여유 반경")]
+        [Min(0f)]
+        [SerializeField] private float _customerAimPadding = 0.25f;
+
+        [Tooltip("손님 앞 테이블 배치 지점을 중심으로 에임으로 인정할 가상 영역 반경")]
+        [Min(0.1f)]
+        [SerializeField] private float _tableAimRadius = 0.8f;
 
         [Tooltip("손님 앞 테이블 중심까지의 거리 — 음식이 놓일 지점 (팁 생성 규칙과 동일한 방식)")]
         [SerializeField] private float _tableDistance = 0.82f;
@@ -321,6 +329,7 @@ namespace Scripts
 
             Customer aimedCustomer = null;
             float bestAimAngle = _serveAimMaxAngle;
+            float bestCenterAngle = float.PositiveInfinity;
             float serveRangeSqr = _serveRange * _serveRange;
 
             foreach (Customer customer in FindObjectsByType<Customer>(FindObjectsSortMode.None))
@@ -333,22 +342,49 @@ namespace Scripts
 
                 Vector3 horizontalDelta = customer.transform.position - actor.transform.position;
                 horizontalDelta.y = 0f;
-                if (horizontalDelta.sqrMagnitude > serveRangeSqr ||
-                    !TryGetCustomerAimPoint(customer, out Vector3 aimPoint))
+                if (horizontalDelta.sqrMagnitude > serveRangeSqr)
                 {
                     continue;
                 }
 
-                Vector3 cameraToCustomer = aimPoint - aimCamera.transform.position;
-                if (Vector3.Dot(aimCamera.transform.forward, cameraToCustomer) <= 0f)
+                float aimAngle = float.PositiveInfinity;
+                float centerAngle = float.PositiveInfinity;
+                if (TryGetCustomerAimBounds(customer, out Bounds customerBounds))
                 {
-                    continue; // 카메라 뒤쪽 손님은 에임 후보가 될 수 없다
+                    float customerAimRadius =
+                        customerBounds.extents.magnitude + _customerAimPadding;
+                    aimAngle = GetForgivingAimAngle(
+                        aimCamera,
+                        customerBounds.center,
+                        customerAimRadius,
+                        out centerAngle);
                 }
 
-                float aimAngle = Vector3.Angle(aimCamera.transform.forward, cameraToCustomer);
-                if (aimAngle <= bestAimAngle)
+                // 테이블은 한 점이 아니라 배치 지점 주변의 넓은 가상 구체로 판정한다.
+                // 실제 트레이 배치 위치는 PlaceTrayOnTable의 기존 계산을 그대로 사용한다.
+                Vector3 tableAimPoint =
+                    customer.transform.position +
+                    customer.transform.forward * _tableDistance +
+                    Vector3.up * _fallbackTableHeight;
+                float tableAimAngle = GetForgivingAimAngle(
+                    aimCamera,
+                    tableAimPoint,
+                    _tableAimRadius,
+                    out float tableCenterAngle);
+                if (tableAimAngle < aimAngle ||
+                    (Mathf.Approximately(tableAimAngle, aimAngle) &&
+                     tableCenterAngle < centerAngle))
+                {
+                    aimAngle = tableAimAngle;
+                    centerAngle = tableCenterAngle;
+                }
+
+                if (aimAngle < bestAimAngle ||
+                    (Mathf.Approximately(aimAngle, bestAimAngle) &&
+                     centerAngle < bestCenterAngle))
                 {
                     bestAimAngle = aimAngle;
+                    bestCenterAngle = centerAngle;
                     aimedCustomer = customer;
                 }
             }
@@ -356,23 +392,47 @@ namespace Scripts
             return aimedCustomer;
         }
 
-        /// <summary>손님의 활성 렌더러를 모두 감싸는 월드 바운드 중심을 에임 기준점으로 계산한다.</summary>
-        private static bool TryGetCustomerAimPoint(Customer customer, out Vector3 aimPoint)
+        /// <summary>
+        /// 카메라 정면과 구형 판정 영역의 가장 가까운 가장자리 사이 각도를 반환한다.
+        /// 중심점 하나가 아니라 손님·테이블의 실제 크기를 반영해 에임 판정을 완화한다.
+        /// </summary>
+        private static float GetForgivingAimAngle(
+            UnityEngine.Camera aimCamera,
+            Vector3 center,
+            float radius,
+            out float centerAngle)
+        {
+            Vector3 cameraToCenter = center - aimCamera.transform.position;
+            float centerDistance = cameraToCenter.magnitude;
+            if (centerDistance <= Mathf.Epsilon ||
+                Vector3.Dot(aimCamera.transform.forward, cameraToCenter) <= 0f)
+            {
+                centerAngle = float.PositiveInfinity;
+                return float.PositiveInfinity;
+            }
+
+            centerAngle = Vector3.Angle(aimCamera.transform.forward, cameraToCenter);
+            float angularRadius = Mathf.Asin(
+                Mathf.Clamp(radius / centerDistance, 0f, 1f)) * Mathf.Rad2Deg;
+            return Mathf.Max(0f, centerAngle - angularRadius);
+        }
+
+        /// <summary>손님의 활성 렌더러를 모두 감싸는 월드 바운드를 에임 판정 영역으로 계산한다.</summary>
+        private static bool TryGetCustomerAimBounds(Customer customer, out Bounds bounds)
         {
             Renderer[] renderers = customer.GetComponentsInChildren<Renderer>();
             if (renderers.Length == 0)
             {
-                aimPoint = customer.transform.position;
+                bounds = default;
                 return false;
             }
 
-            Bounds combinedBounds = renderers[0].bounds;
+            bounds = renderers[0].bounds;
             for (int i = 1; i < renderers.Length; i++)
             {
-                combinedBounds.Encapsulate(renderers[i].bounds);
+                bounds.Encapsulate(renderers[i].bounds);
             }
 
-            aimPoint = combinedBounds.center;
             return true;
         }
 

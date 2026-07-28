@@ -60,6 +60,12 @@ namespace AI.Teleop.Core
         public const string ROTATION_APPLICATION_MODE = "angle_delta_per_tick";
         public const string TERMINAL_ALIGNMENT_POLICY = "terminal_observation_without_action";
         public const string INSTRUCTION_LANGUAGE = "en";
+
+        // 수거·반납 지시문. vla_spec §3의 동결된 화이트리스트 문형과 **글자 단위로 같아야 한다** —
+        // 변환기가 이 문자열을 LeRobot task로 그대로 쓰므로, 화이트리스트와 어긋나면
+        // Qwen이 생성한 문형이 정책에게 "처음 보는 지시문"이 된다(§3.1).
+        // 레코더와 TaskTracker 두 곳에서 쓰이므로 상수로 묶어 재발을 막는다.
+        public const string INSTRUCTION_COLLECT_AND_RETURN_TRAY = "collect and return the tray";
         public const string NOT_APPLICABLE = "not_applicable";
         public const string IMAGE_FORMAT_RGB24 = "rgb24";
         public const string IMAGE_ROW_ORIGIN_BOTTOM_LEFT = "bottom_left";

@@ -171,7 +171,7 @@ namespace AI.Teleop
 
             _taskType = TeleopTaskType.CollectAndReturnTray;
             _targetOrderNumber = -1;
-            _normalizedInstruction = "collect and return empty tray";
+            _normalizedInstruction = TeleopDatasetSchema.INSTRUCTION_COLLECT_AND_RETURN_TRAY;
             _currentStage = COLLECT_STAGE_FIND_TRAY;
             _timeoutSeconds = _config.GetTimeoutSeconds(_taskType);
             Activate(monotonicTimeSeconds);

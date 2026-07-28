@@ -697,7 +697,7 @@ namespace AI.Teleop
                 return false;
             }
 
-            _normalizedInstruction = "collect and return empty tray";
+            _normalizedInstruction = TeleopDatasetSchema.INSTRUCTION_COLLECT_AND_RETURN_TRAY;
             TeleopHoldoutKey collectKey =
                 TeleopHoldoutKey.CreateCollectAndReturnTray(null);
             _holdoutAssignment = _config.CreateHoldoutPolicy().Resolve(collectKey);

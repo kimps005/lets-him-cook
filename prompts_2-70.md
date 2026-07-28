@@ -1593,3 +1593,57 @@
   - **§7.2**: "번호 역순 발급 모드" 항목 신설 — 모드별 일차 번호표, 안전장치와 그 근거(§5.2 판정 붕괴), 데이터 유효성 무영향 논거, 결합 지점(§3), 실기동 검증 결과
 - **씬 파일 변경 없음** (UI는 런타임 코드 조립 — 프로젝트 규약)
 - **후속**: 1차 트랜치 189편 녹화 착수. 두 자릿수 담당자는 **F1로 역순 전환 후** 녹화
+
+---
+
+## 📌 31단계: 수거 지시문 문자열 정정과 수거 녹화 선행 조건 확인
+
+### 사용자 지시 프롬프트
+
+> 트레이 수거도 같이 찍어?
+>
+> 응 고쳐줘
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**질문에 답하려고 수거 태스크를 확인하다 불일치를 발견했다**
+
+| | 문자열 |
+|---|---|
+| §3 동결 화이트리스트 | `collect and return **the** tray` |
+| 레코더가 실제로 기록 (2곳) | `collect and return **empty** tray` |
+
+변환기가 `normalizedInstruction`을 LeRobot `task`로 그대로 쓴다. 이대로 30편을 찍으면 **학습 데이터는 "empty tray", Qwen 출력은 "the tray"** 가 되어 정책에게 처음 보는 지시문이 된다. **21단계에서 해소했다고 판단한 §3.1의 불일치가 문자열 수준에서 그대로 남아 있었다** — 태스크 종류(enum)는 맞췄지만 지시문 리터럴은 대조하지 않았기 때문이다.
+
+- 발견 시점에 `CollectAndReturnTray` 녹화분이 **0편**이라 데이터 손실은 없었다. 30편을 찍은 뒤 발견했다면 그 30편이 무효였다.
+- **레코더를 화이트리스트에 맞추는 방향**을 택했다. §3은 ✅ 동결 문서이고 Qwen 밸리데이터가 그 문형으로 만들어질 예정이므로, 반대 방향은 동결 항목 개정 절차가 필요하다.
+- 리터럴이 `TeleopEpisodeRecorder`·`TeleopTaskTracker` **두 곳에 중복**돼 있던 것이 드리프트를 허용한 구조적 원인이라, `TeleopDatasetSchema.INSTRUCTION_COLLECT_AND_RETURN_TRAY` 상수로 묶어 재발을 막았다. 주석에 "vla_spec §3과 글자 단위로 같아야 한다"는 계약을 명시했다.
+- **범위 밖으로 둔 것**: `"serve customer "` 접두사도 같은 두 파일에 중복돼 있으나 현재 화이트리스트와 일치하므로 건드리지 않았다. 다만 같은 드리프트 위험은 남아 있다.
+
+**수거 녹화 선행 조건 — 서빙과 섞어 찍어야 한다**
+
+`BeginCollect`가 `ServeModeSeatGuard.FillCollectibleEmptyTrays`로 **테이블 위 빈 트레이**를 찾는다. 빈 트레이는 손님을 서빙하고 그 손님이 식사를 마쳐야 생기므로, **새 날 시작 직후 수거를 켜면 대상이 없다.**
+
+```
+서빙 몇 편 → 손님 식사 완료 → 빈 트레이 발생 → F5로 수거 전환 → 수거 몇 편 → F3 반복
+```
+
+따라서 "서빙 40편 몰아 찍고 나중에 수거 8편"이 아니라 한 세션 안에서 섞어 찍도록 배분 지침을 수정했다.
+
+**검증**: 잔여 `empty tray` 참조 0건, 컴파일 에러·경고 0건, EditMode **48/48 통과**.
+
+### 🕒 [2026-07-28 14:40] - 수거 지시문 문자열 정정 및 vla_spec v0.23
+
+- **변경 목적**: 수거 30편을 찍기 전에 학습 데이터의 지시문 문자열을 동결 화이트리스트에 정합시킨다. 녹화 후에는 해당 분량이 전량 무효가 된다
+- **수정/추가된 파일**:
+  - [TeleopDatasetDtos.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TeleopDatasetDtos.cs) (수정 — 상수 신설)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [TeleopTaskTracker.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopTaskTracker.cs) (수정)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.22 → **v0.23**)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 31단계 마일스톤 및 본 이력 추가)
+- **세부 변경점**:
+  - **`INSTRUCTION_COLLECT_AND_RETURN_TRAY = "collect and return the tray"`** 상수 신설. 화이트리스트와 글자 단위로 일치해야 하는 이유(변환기가 LeRobot task로 사용 → §3.1 재발)를 주석에 기재
+  - 레코더·TaskTracker의 하드코딩 리터럴 2곳을 상수 참조로 교체
+  - **§3**: "문자열 일치" 항목 추가 — 실제 기록값이 달랐던 사실, 재발 메커니즘, 상수 통합, 데이터 손실 없음
+  - **§7.2**: **수거 녹화 선행 조건** 신설 — 빈 트레이 발생 조건, 서빙과 섞어 찍는 흐름도, 새 날 직후에는 대상이 없다는 주의
+- **후속**: 서빙부터 녹화 착수 가능. 수거는 이 수정을 pull한 뒤 서빙과 섞어 녹화

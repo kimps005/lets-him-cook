@@ -15,8 +15,17 @@ namespace Gameplay
         // FIFO 처리를 위해 Queue 사용 (선입선출, 삽입/삭제 O(1))
         private readonly Queue<Order> _pendingOrders = new Queue<Order>();
 
-        // 번호표는 1번부터 순차 발급한다
+        // 역순 발급 모드의 시작 번호. 하루 최대 손님 수(CustomerSpawner._dailyMaxCustomers의 최댓값 15)와
+        // 같은 값이어야 발급 번호가 1 아래로 내려가지 않는다 — 스포너 수치를 바꾸면 여기도 함께 바꾼다
+        // (vla_spec §3이 명시한 설정-스펙 결합 지점).
+        private const int REVERSE_START_NUMBER = 15;
+
+        // 번호표 발급기. 정순이면 1부터 +1, 역순이면 15부터 -1
         private int _nextOrderNumber = 1;
+
+        // 역순 발급 여부. 두 자릿수 번호(10~15) 시연 데이터를 모으기 위한 수집 전용 모드다
+        // (vla_spec §7.2 — 두 자릿수 비율 요건). 게임 규칙 자체는 바뀌지 않는다.
+        private bool _reverseNumbering;
 
         // 접수됐지만 아직 완료/취소되지 않은 주문 수 — 마감 후 퇴근 가능 판정(TimeManager.CanSleep)에 사용
         private int _activeOrderCount;
@@ -34,6 +43,33 @@ namespace Gameplay
 
         /// <summary>새 주문이 접수될 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
         public event System.Action<Order> OrderCreated;
+
+        /// <summary>번호표를 역순(15→1)으로 발급하는 수집 전용 모드인지 여부.</summary>
+        public bool ReverseNumbering => _reverseNumbering;
+
+        /// <summary>
+        /// 번호표 발급 방향을 바꾸고 발급기를 시작값으로 되돌린다.
+        /// 진행 중 주문이 남아 있으면 이미 발급된 번호와 겹칠 수 있으므로 거부한다 —
+        /// 같은 번호 손님이 둘이면 번호 대조 서빙 판정(vla_spec §5.2)이 깨진다.
+        /// </summary>
+        /// <returns>전환에 성공하면 true, 진행 중 주문이 있어 거부하면 false.</returns>
+        public bool TrySetReverseNumbering(bool reverse)
+        {
+            if (_activeOrderCount > 0)
+            {
+                return false;
+            }
+
+            _reverseNumbering = reverse;
+            ResetOrderNumbering();
+            return true;
+        }
+
+        /// <summary>발급기를 현재 모드의 시작 번호로 되돌린다.</summary>
+        private void ResetOrderNumbering()
+        {
+            _nextOrderNumber = _reverseNumbering ? REVERSE_START_NUMBER : 1;
+        }
 
         private void Awake()
         {
@@ -68,10 +104,10 @@ namespace Gameplay
             }
         }
 
-        /// <summary>새 아침: 번호표 발급기를 1번으로 되돌린다.</summary>
+        /// <summary>새 아침: 번호표 발급기를 시작 번호로 되돌린다(정순 1 / 역순 15).</summary>
         private void HandleDayStarted()
         {
-            _nextOrderNumber = 1;
+            ResetOrderNumbering();
         }
 
         /// <summary>손님의 단품 주문을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
@@ -83,7 +119,11 @@ namespace Gameplay
         /// <summary>손님의 다품목 주문(세트메뉴 등)을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
         public Order CreateOrder(IReadOnlyList<MenuItemData> items, Customer customer)
         {
-            Order order = new Order(items, customer, _nextOrderNumber++);
+            // 정순은 증가, 역순은 감소. 하루 손님 수가 시작값(15)을 넘지 않으므로 1 아래로 내려가지 않는다.
+            int issuedNumber = _nextOrderNumber;
+            _nextOrderNumber += _reverseNumbering ? -1 : 1;
+
+            Order order = new Order(items, customer, issuedNumber);
             _pendingOrders.Enqueue(order);
 
             // 진행 중 주문 수/목록 추적: 완료/취소로 상태가 확정되는 순간 차감한다

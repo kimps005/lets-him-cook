@@ -23,6 +23,7 @@ namespace Scripts.ServeMode
         private const KeyCode KEY_NEXT_DAY = KeyCode.F3;
         private const KeyCode KEY_TOGGLE_RECORDING = KeyCode.F4;
         private const KeyCode KEY_TOGGLE_TASK_TYPE = KeyCode.F5;
+        private const KeyCode KEY_TOGGLE_ORDER_DIRECTION = KeyCode.F1;
 
         private ManualCustomerSpawner _spawner;
         private ServingCounterManager _counter;
@@ -30,6 +31,7 @@ namespace Scripts.ServeMode
         private TeleopReplayPlayer _replay;
 
         private Text _taskTypeValueText;
+        private Text _orderDirectionValueText;
         private TeleopTaskType _selectedTaskType = TeleopTaskType.Serve;
         private InputField _orderNumberInput;
         private Button _recordButton;
@@ -96,6 +98,10 @@ namespace Scripts.ServeMode
             if (Input.GetKeyDown(KEY_TOGGLE_TASK_TYPE))
             {
                 ToggleTaskType();
+            }
+            if (Input.GetKeyDown(KEY_TOGGLE_ORDER_DIRECTION))
+            {
+                ToggleOrderDirection();
             }
 
             // Recorder는 flush 시작 이벤트를 별도로 발행하지 않으므로 공개 상태도 함께 반영한다.
@@ -203,30 +209,48 @@ namespace Scripts.ServeMode
                 new Vector2(88f, 30f),
                 TextAnchor.MiddleLeft,
                 15);
-            _taskTypeValueText = CreateTaskTypeDisplay(
+            _taskTypeValueText = CreateReadOnlyValueDisplay(
                 panel,
                 font,
-                new Vector2(112f, 70f));
+                new Vector2(112f, 70f),
+                "TaskTypeDisplay",
+                "서빙");
+
+            CreateLabel(
+                panel,
+                font,
+                "OrderDirectionLabel",
+                "번호 순서",
+                new Vector2(16f, 34f),
+                new Vector2(88f, 30f),
+                TextAnchor.MiddleLeft,
+                15);
+            _orderDirectionValueText = CreateReadOnlyValueDisplay(
+                panel,
+                font,
+                new Vector2(112f, 34f),
+                "OrderDirectionDisplay",
+                "정순 (1→15) [F1]");
 
             CreateLabel(
                 panel,
                 font,
                 "OrderNumberLabel",
                 "주문 번호",
-                new Vector2(16f, 34f),
+                new Vector2(16f, -2f),
                 new Vector2(88f, 30f),
                 TextAnchor.MiddleLeft,
                 15);
             _orderNumberInput = CreateOrderNumberInput(
                 panel,
                 font,
-                new Vector2(112f, 34f));
+                new Vector2(112f, -2f));
 
             _recordButtonLabel = CreateButton(
                 panel,
                 font,
                 "수집 시작 [F4]",
-                new Vector2(16f, -4f),
+                new Vector2(16f, -40f),
                 ToggleRecording);
             _recordButton = _recordButtonLabel.GetComponentInParent<Button>();
 
@@ -235,7 +259,7 @@ namespace Scripts.ServeMode
                 font,
                 "RecordingStatusLabel",
                 _recorderStatusMessage,
-                new Vector2(16f, -42f),
+                new Vector2(16f, -78f),
                 new Vector2(328f, 20f),
                 TextAnchor.MiddleLeft,
                 14);
@@ -243,12 +267,12 @@ namespace Scripts.ServeMode
             _replayDirectoryInput = CreateReplayDirectoryInput(
                 panel,
                 font,
-                new Vector2(16f, -70f));
+                new Vector2(16f, -106f));
             _replayButtonLabel = CreateButton(
                 panel,
                 font,
                 "리플레이 시작",
-                new Vector2(16f, -106f),
+                new Vector2(16f, -142f),
                 ToggleReplay);
             _replayButton = _replayButtonLabel.GetComponentInParent<Button>();
 
@@ -257,7 +281,7 @@ namespace Scripts.ServeMode
                 font,
                 "ReplayStatusLabel",
                 _replayStatusMessage,
-                new Vector2(16f, -144f),
+                new Vector2(16f, -180f),
                 new Vector2(328f, 20f),
                 TextAnchor.MiddleLeft,
                 14);
@@ -424,6 +448,39 @@ namespace Scripts.ServeMode
             return _selectedTaskType;
         }
 
+        /// <summary>
+        /// 대기 상태에서 F1을 누르면 번호표 발급 방향(정순 1→15 / 역순 15→1)을 전환한다.
+        /// 두 자릿수 타깃 시연을 모으기 위한 수집 전용 모드다(vla_spec §7.2).
+        /// </summary>
+        private void ToggleOrderDirection()
+        {
+            bool isRecording = _recorder != null && _recorder.IsRecording;
+            bool isFinalizing = _recorder != null && _recorder.IsFinalizing;
+            bool isReplaying = _replay != null && _replay.IsReplaying;
+            if (isRecording || isFinalizing || isReplaying)
+            {
+                return;
+            }
+
+            OrderManager orders = OrderManager.Instance;
+            if (orders == null)
+            {
+                SetRecorderStatus("번호 순서: OrderManager를 찾을 수 없습니다");
+                return;
+            }
+
+            // 진행 중 주문이 남아 있으면 발급기를 되돌릴 때 기존 번호와 겹칠 수 있다.
+            // 같은 번호 손님이 둘이면 번호 대조 서빙 판정이 깨지므로 전환을 막는다.
+            if (!orders.TrySetReverseNumbering(!orders.ReverseNumbering))
+            {
+                SetRecorderStatus(
+                    $"번호 순서: 진행 중 주문 {orders.ActiveOrderCount}건이 남아 전환할 수 없습니다 (F3으로 다음 날)");
+                return;
+            }
+
+            RefreshRecordingUi();
+        }
+
         private void SetRecorderStatus(string message)
         {
             _recorderStatusMessage = message;
@@ -467,6 +524,16 @@ namespace Scripts.ServeMode
                 if (_taskTypeValueText.text != taskTypeLabel)
                 {
                     _taskTypeValueText.text = taskTypeLabel;
+                }
+            }
+
+            if (_orderDirectionValueText != null)
+            {
+                bool reverse = OrderManager.Instance != null && OrderManager.Instance.ReverseNumbering;
+                string directionLabel = reverse ? "역순 (15→1) [F1]" : "정순 (1→15) [F1]";
+                if (_orderDirectionValueText.text != directionLabel)
+                {
+                    _orderDirectionValueText.text = directionLabel;
                 }
             }
 
@@ -530,7 +597,8 @@ namespace Scripts.ServeMode
             rect.anchorMax = new Vector2(0f, 0.5f);
             rect.pivot = new Vector2(0f, 1f);
             rect.anchoredPosition = new Vector2(12f, 380f);
-            rect.sizeDelta = new Vector2(360f, 390f);
+            // 행 하나(36px)를 추가할 때마다 함께 키운다 — 현재: 번호 순서 행 추가로 390 → 426
+            rect.sizeDelta = new Vector2(360f, 426f);
 
             var image = panel.AddComponent<Image>();
             image.color = new Color(0.035f, 0.055f, 0.09f, 0.94f);
@@ -597,13 +665,15 @@ namespace Scripts.ServeMode
             return text;
         }
 
-        private Text CreateTaskTypeDisplay(
+        private Text CreateReadOnlyValueDisplay(
             Transform parent,
             Font font,
-            Vector2 anchoredPosition)
+            Vector2 anchoredPosition,
+            string objectName,
+            string initialText)
         {
-            // 작업 종류는 F5로만 전환하므로 클릭 가능한 Dropdown 대신 현재 상태만 표시한다.
-            var root = new GameObject("TaskTypeDisplay");
+            // 작업 종류·번호 순서는 단축키로만 전환하므로 클릭 가능한 Dropdown 대신 현재 상태만 표시한다.
+            var root = new GameObject(objectName);
             root.transform.SetParent(parent, false);
             var rootRect = root.AddComponent<RectTransform>();
             SetLeftMiddle(rootRect, anchoredPosition, new Vector2(232f, 30f));
@@ -626,7 +696,7 @@ namespace Scripts.ServeMode
             valueText.color = Color.white;
             valueText.alignment = TextAnchor.MiddleLeft;
             valueText.raycastTarget = false;
-            valueText.text = "서빙";
+            valueText.text = initialText;
             return valueText;
         }
 

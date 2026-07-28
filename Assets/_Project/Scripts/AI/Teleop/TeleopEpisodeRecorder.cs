@@ -21,6 +21,18 @@ namespace AI.Teleop
     {
         private const int MAX_TICKS_APPLIED_PER_RENDER_FRAME = 1;
         private const float GPU_DRAIN_TIMEOUT_SECONDS = 5f;
+        // 손님 힌트 조준 높이 (루트 기준). 손님 루트는 발밑이라 그대로 조준하면 근거리에서 화면 아래로
+        // 빠지고 앞쪽 테이블에 레이캐스트가 막힌다 — 실측에서 접근 구간의 절반 이상이 not_visible로 오기록됐다.
+        //
+        // 2.0m는 녹화분 12편 1,144스텝(좌석 10종)에 실제 카메라 자세를 그대로 넣어 후보 높이를 전수 평가해
+        // 고른 값이다. 가시 판정 전체 67% / 근거리(≤5m) 95%로 모든 구간에서 최적이었다.
+        //   0.01m(원래) 45%/30%   1.5m 19%/63%   1.8m 51%/89%   [2.0m 67%/95%]   2.71m 62%/65%   3.42m 58%/40%
+        // - 1.5m 이하는 테이블 상판에 레이캐스트가 막혀 원거리 가시율이 급락한다.
+        // - 배지 높이(3.42m)는 시연자가 착석 손님을 보려고 고개를 숙이는 근거리에서 화면 위로 벗어난다.
+        // 즉 이 값은 배지 위치가 아니라 "손님을 대표하는 관측 프록시 점"이다. 좌석·테이블 높이나
+        // 카메라 눈높이(2.35m)가 바뀌면 같은 방법으로 재평가해야 한다.
+        private const float CUSTOMER_HINT_AIM_HEIGHT = 2.0f;
+
         private const string DATASET_DIRECTORY_NAME = "ServeModeTeleopDataset";
         private const string SERVE_DATASET_DIRECTORY_NAME = "Serve";
         private const string COLLECT_DATASET_DIRECTORY_NAME = "CollectAndReturnTray";
@@ -1553,9 +1565,9 @@ namespace AI.Teleop
 
         private void FillHint(TeleopStepRecord step)
         {
-            Transform target = ResolveCurrentHintTarget();
+            Transform target = ResolveCurrentHintTarget(out float aimHeightOffset);
             if (target == null ||
-                !TryEvaluateVisibleDirection(target, out string hint))
+                !TryEvaluateVisibleDirection(target, aimHeightOffset, out string hint))
             {
                 step.hint = "not_visible";
                 step.targetVisible = false;
@@ -1571,8 +1583,15 @@ namespace AI.Teleop
                 Vector3.Distance(_recordingCamera.transform.position, target.position);
         }
 
-        private Transform ResolveCurrentHintTarget()
+        /// <summary>현재 힌트 대상과, 그 트랜스폼 원점에서 위로 얼마를 조준해야 하는지를 함께 돌려준다.</summary>
+        /// <param name="aimHeightOffset">
+        /// 손님만 <see cref="CUSTOMER_HINT_AIM_HEIGHT"/>를 쓴다. 트레이·배선대·트레이 스테이션은
+        /// 원점 자체가 눈높이 근처이거나 근접 상호작용 대상이라 보정이 필요 없다.
+        /// </param>
+        private Transform ResolveCurrentHintTarget(out float aimHeightOffset)
         {
+            aimHeightOffset = 0f;
+
             if (_taskType == TeleopTaskType.Serve)
             {
                 if (_taskTracker.CurrentStage == "acquire_serving_tray")
@@ -1582,7 +1601,13 @@ namespace AI.Teleop
                         : _servingMat != null ? _servingMat.transform : null;
                 }
 
-                return _targetCustomer != null ? _targetCustomer.transform : null;
+                if (_targetCustomer == null)
+                {
+                    return null;
+                }
+
+                aimHeightOffset = CUSTOMER_HINT_AIM_HEIGHT;
+                return _targetCustomer.transform;
             }
 
             if (_taskTracker.TargetLocked &&
@@ -1598,9 +1623,12 @@ namespace AI.Teleop
 
         private bool TryEvaluateVisibleDirection(
             Transform target,
+            float aimHeightOffset,
             out string direction)
         {
-            Vector3 targetPosition = target.position;
+            // 조준점은 트랜스폼 원점이 아니라 "모델이 실제로 판독하는 지점"이다.
+            // 레이캐스트 길이가 ray.magnitude로 이 점에서 끊기므로 뒤쪽 지오메트리는 잡히지 않는다.
+            Vector3 targetPosition = target.position + Vector3.up * aimHeightOffset;
             Vector3 viewport = _recordingCamera.WorldToViewportPoint(targetPosition);
             if (viewport.z <= 0f ||
                 viewport.x < 0f || viewport.x > 1f ||

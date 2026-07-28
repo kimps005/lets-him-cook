@@ -47,6 +47,13 @@ from PIL import Image
 # 서버·클라이언트 어느 쪽도 단독으로 바꿀 수 없다.
 ACTION_DIM = 5
 
+# 관측 뷰 규약 (vla_spec §1.1.6) — 주 시점 1개만 공급한다.
+# X-VLA는 image_mask로 결측 뷰를 표시하고 마스킹된 슬롯은 이미지 인코더를 건너뛰므로
+# (modeling_xvla._prepare_images / forward_vlm), 카메라 1대인 우리 구성에서 같은 프레임을
+# image2·image3에 복제하면 정보 이득 없이 인코딩 비용만 늘어난다(실측 586.9ms → 512.9ms).
+# 0번 슬롯이 텍스트 토큰과 병합되는 주 시점이라, 단일 카메라는 이 키에 넣어야 한다.
+PRIMARY_IMAGE_KEY = "observation.images.image"
+
 # ──────────────────────────────────────────────
 # 정책 로드
 # ──────────────────────────────────────────────
@@ -81,15 +88,25 @@ def build_observation(policy, image_pil: "Image.Image", state: list, instruction
     전처리 파이프라인이 배치 차원 추가·토큰화·float 변환·정규화를 전부 담당하므로,
     여기서는 "배치 없음 + uint8 CHW 이미지 + float32 상태 + task 문자열"만 만든다.
     - 이미지·상태 키와 형상은 config.input_features 실측(xvla-base: image/image2 256²,
-      image3 224², state 8차원)을 따르고, 카메라 3개 규격에는 같은 프레임을 복제 투입(배관 검증 용도).
+      image3 224², state 8차원)을 따르되, 관측 뷰는 주 시점 1개만 공급한다(§1.1.6).
+      나머지 슬롯은 전달하지 않으며 모델이 image_mask로 결측 처리한다 — 학습 데이터도 동일 구성이어야 한다.
     - schema v3의 5차원 상태는 피처 차원(max_state_dim)까지 제로 패딩한다.
-      상태를 정규화하지 않고 원시 물리 단위로 받는 이유는, 파이프라인 말미의 Normalizer가
-      데이터셋 통계로 정규화하기 때문이다 — 여기서 미리 나누면 이중 정규화가 된다.
+      상태를 원시 물리 단위로 받는 것은 레코더(학습)와 동일한 규약이기 때문이다(§1.2).
+      주의: xvla-base는 normalization_mapping의 STATE가 IDENTITY라 상태를 정규화하지 않는다
+      — 통계 정규화가 걸리는 것은 ACTION(MEAN_STD)뿐이다. 채널 간 스케일 격차 문제는
+      §1.2.1 차단 항목 #11에서 파인튜닝 config로 다룬다.
     """
     obs = {}
     input_features = getattr(policy.config, "input_features", {}) or {}
     image_keys = [k for k in input_features if "image" in k.lower()]
     state_keys = [k for k in input_features if "state" in k.lower()]
+
+    # 주 시점 키만 남긴다. 체크포인트가 키 이름을 바꿀 가능성에 대비해,
+    # 규약 키가 없으면 선언 순서상 첫 이미지 키(= 0번 슬롯)로 물러선다.
+    if PRIMARY_IMAGE_KEY in image_keys:
+        image_keys = [PRIMARY_IMAGE_KEY]
+    elif image_keys:
+        image_keys = image_keys[:1]
 
     for key in image_keys or ["observation.image"]:
         shape = getattr(input_features.get(key), "shape", None)  # (C, H, W) 기대

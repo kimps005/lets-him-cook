@@ -31,6 +31,12 @@ namespace AI.Teleop
         [SerializeField] private UnityEngine.Camera _observationCamera;
 
         private readonly List<ServingTray> _candidateBuffer = new List<ServingTray>();
+
+        // 후보 목록 갱신 **직전**의 내용. 트레이를 집는 순간 그 트레이는 "테이블 위 수거 가능 후보"에서
+        // 즉시 빠지는데, 같은 틱에서 Tick()이 목록을 먼저 갱신한 뒤 상호작용을 관찰하므로
+        // 집은 트레이가 이미 목록에 없어 lock 조건이 영구히 성립하지 않았다(2026-07-28 발견, 수거 118편 전량 실패).
+        // 주석이 말하는 "직전 10Hz oracle의 후보"를 실제로 담는 것이 이 버퍼의 역할이다.
+        private readonly List<ServingTray> _previousCandidateBuffer = new List<ServingTray>();
         private readonly List<TeleopTrayCandidateRecord> _candidateOracle =
             new List<TeleopTrayCandidateRecord>();
 
@@ -370,8 +376,12 @@ namespace AI.Teleop
                 if (!_targetLocked)
                 {
                     // 과거에 한 번 배달됐던 스택 트레이를 목표로 오인하지 않도록,
-                    // 직전 10Hz oracle에서 실제 수거 가능 후보였던 트레이만 lock한다.
-                    if (_candidateBuffer.Contains(pickedTray) &&
+                    // 실제 수거 가능 후보였던 트레이만 lock한다.
+                    // 현재 목록과 **직전 목록** 둘 다 보는 이유: 집어 든 순간 그 트레이는 현재 목록에서
+                    // 빠지므로 현재 목록만 보면 조건이 절대 성립하지 않는다(_previousCandidateBuffer 주석 참조).
+                    // 배달 이력만 있는 스택 트레이는 두 목록 어디에도 없으므로 방어는 유지된다.
+                    if ((_candidateBuffer.Contains(pickedTray) ||
+                         _previousCandidateBuffer.Contains(pickedTray)) &&
                         _seatGuard.TryGetOriginalSeatStableName(pickedTray, out string seatId))
                     {
                         LockCollectTarget(pickedTray, seatId);
@@ -437,6 +447,10 @@ namespace AI.Teleop
             {
                 return;
             }
+
+            // 갱신 전 내용을 직전 목록으로 넘긴다 — 집는 순간 후보에서 빠지는 트레이를 lock 판정에서 놓치지 않기 위함.
+            _previousCandidateBuffer.Clear();
+            _previousCandidateBuffer.AddRange(_candidateBuffer);
 
             _candidateBuffer.Clear();
             _seatGuard.FillCollectibleEmptyTrays(_candidateBuffer);
@@ -540,6 +554,7 @@ namespace AI.Teleop
             _targetLocked = false;
             _targetSwitch = false;
             _candidateBuffer.Clear();
+            _previousCandidateBuffer.Clear();
             _candidateOracle.Clear();
         }
 

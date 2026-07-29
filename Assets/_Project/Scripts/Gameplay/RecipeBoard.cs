@@ -109,7 +109,10 @@ namespace Gameplay
             }
         }
 
-        /// <summary>메뉴의 재료 목록(아래→위 순서)을 "재료+재료+..." 한 줄로 만든다. (레시피 북 UI와 공유)</summary>
+        /// <summary>
+        /// 메뉴의 재료 목록을 "재료+재료+..." 한 줄로 만든다. (레시피 북 UI와 공유)
+        /// 표기 순서는 레시피 데이터 순서가 아니라 DISPLAY_ORDER를 따른다 — 아래 설명 참고.
+        /// </summary>
         public static string BuildIngredientLine(MenuItemData menu)
         {
             if (menu.ingredients == null || menu.ingredients.Count == 0)
@@ -117,12 +120,41 @@ namespace Gameplay
                 return "-";
             }
 
-            string[] names = new string[menu.ingredients.Count];
-            for (int i = 0; i < menu.ingredients.Count; i++)
+            // 원본 레시피 데이터(ScriptableObject)를 건드리면 에셋이 더럽혀지므로 복사본을 정렬한다
+            IngredientType[] sorted = menu.ingredients.ToArray();
+            System.Array.Sort(sorted, (a, b) => GetDisplayRank(a).CompareTo(GetDisplayRank(b)));
+
+            string[] names = new string[sorted.Length];
+            for (int i = 0; i < sorted.Length; i++)
             {
-                names[i] = GetIngredientName(menu.ingredients[i]);
+                names[i] = GetIngredientName(sorted[i]);
             }
             return string.Join("+", names);
+        }
+
+        /// <summary>
+        /// 표기 전용 재료 순서 — 재료통 진열 순서(왼쪽→오른쪽)와 동일하게 맞춰 플레이어가 헷갈리지 않게 한다.
+        /// 번은 양 끝 고정(아래=맨 앞, 위=맨 뒤)이고 속재료가 그 사이에 진열 순서대로 들어간다.
+        /// 조립 판정은 쌓은 순서를 보지 않으므로(BurgerAssembler.MatchesFillings) 표기만 정렬해도 안전하다.
+        /// </summary>
+        private static readonly IngredientType[] DISPLAY_ORDER =
+        {
+            IngredientType.BunBottom,
+            IngredientType.Patty,
+            IngredientType.Bacon,
+            IngredientType.Lettuce,
+            IngredientType.Onion,
+            IngredientType.Pickle,
+            IngredientType.Tomato,
+            IngredientType.Cheese,
+            IngredientType.BunTop,
+        };
+
+        /// <summary>표기 순서상의 정렬 키. DISPLAY_ORDER에 없는 재료가 생기면 맨 뒤로 밀어 표기 누락을 막는다.</summary>
+        private static int GetDisplayRank(IngredientType type)
+        {
+            int rank = System.Array.IndexOf(DISPLAY_ORDER, type);
+            return rank >= 0 ? rank : DISPLAY_ORDER.Length;
         }
 
         /// <summary>재료 식별자의 한글 표시 이름. (레시피 북 UI와 공유)</summary>

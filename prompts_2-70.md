@@ -2141,3 +2141,179 @@ x = self.action_encoder(action_tokens, domain_id)   # DomainAwareLinear — 앞�
   - **§6 차단 항목 #11**: "잠정 권고" → **"A안 채택 권고, 근거 확보 완료"** 로 갱신하고 코드 위치·수치·대가 없음 근거를 요약 기재
 - **코드 변경 없음** (조사·문서 전용)
 - **후속**: ① **#11 팀 승인** → 파인튜닝 config에 `STATE: MEAN_STD` 반영 ② 씬 작업 3건(팀 공지 후) ③ 학습 스크립트 + RunPod 환경
+
+---
+
+## 📌 40단계: 학습 스크립트 골격 — 스톡 lerobot이 안 해주는 네 가지 삽입
+
+### 사용자 지시 프롬프트
+
+> 이제 학습스크립트 골격 잡아줘
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**"학습기를 만드는" 작업이 아니라 "학습 스택에 우리 스펙을 꽂는" 작업이었다**
+
+conda `vla` 환경의 lerobot 0.4.4가 `policies/xvla`를 정식 포함하고 `lerobot_train.py`도 있다. 즉 데이터셋·정책·전후처리기·옵티마이저는 전부 있는 부품이고, 우리가 채워야 하는 것은 **스톡이 제공하지 않는 네 지점**뿐이다.
+
+| # | 스펙 | 스톡 | 삽입 |
+|---|---|---|---|
+| ① | §2.1 a4 BCE(`pos_weight`) 분리 | `AutoActionSpace` 전 채널 MSE | `action_hub`에 `unity_serve5` 등록 |
+| ② | §1.2.1 #11 A안 `STATE: MEAN_STD` | 체크포인트 `IDENTITY` | config 덮어쓰기 |
+| ③ | §4 hint dropout 30/70 | `visual_hint`가 언어에 미반영 | 토큰화 전 `task` 재조립 |
+| ④ | §7.4·§7.5 | resume 지원·수동 저장 | 진입 가드 + 전처리기 동반 저장 |
+
+**의사결정 3건 (팀 선택)**: 자체 루프 + lerobot 부품 재사용 / **ACTION 정규화 `IDENTITY`** / 힌트는 §4 어휘 그대로.
+
+**ACTION을 `IDENTITY`로 돌린 이유**는 ①과의 결합이다. `normalization_mapping`은 피처 **타입 단위**라 채널별 분리가 불가능한데, `MEAN_STD`면 a4 타깃 0/1이 −0.147/6.8이 되어 BCE가 성립하지 않는다. a0~a3은 레코더가 이미 `[-1,1]`로 클램프하므로 정규화 이득도 없다.
+
+**작성 중 베이스 체크포인트에서 드러난 사실 3건**
+
+1. **토큰 길이가 두 군데서 다르다** — `config.json`은 1024, 저장된 전처리기는 50. config로 파이프라인을 새로 조립했더니 시퀀스 1204로 `max_len_seq=512`를 넘겨 죽었다. `serve_xvla`가 지금 도는 이유는 **저장된 전처리기를 로드**하기 때문이었고, 학습도 같은 경로로 바꿨다(정규화기만 우리 통계로 덮어쓴다).
+2. **`max_state_dim`은 20이다** — §1.2가 기록한 8은 `input_features` 선언값(전송 차원)이었다. 둘 다 0 패딩이라 수치 영향은 없다.
+3. **`nn.BCEWithLogitsLoss(pos_weight=...)`가 `state_dict` 키를 만든다** — 베이스에 없는 키라 `strict=True` 로드가 "Missing key"로 실패했다. 함수형 호출로 우회했다.
+
+**②가 만든 숨은 결합 하나**: `make_policy`는 사전학습 config의 `input_features`를 덮어쓰지 않아 상태가 8차원으로 남는다. `IDENTITY`일 때는 무해했지만 `MEAN_STD`로 바꾸는 순간 **정규화 통계(5) ↔ 추론 전송 차원(8)** 이 어긋난다. 선언을 5로 정정해 학습·추론이 같은 차원을 쓰게 했다.
+
+**검증 범위 — 모델 입력 경계까지는 실측, 실학습은 미수행**
+
+계약 검사 통과(239편 23,827프레임), `pos_weight` 재계산 **46.1**(기록값 46 재현), 힌트 합성, 전처리 → forward → backward, `STATE` 정규화 실동작까지 확인했다. **로컬 학습은 불가능함이 확정됐다** — 파라미터 879.5M, batch 1 forward+backward 피크 7.24GB로 통과하지만 **AdamW 상태 할당에서 OOM**(fp32 기준 옵티마이저 상태만 7.2GB). 학습은 RunPod A40에서 수행한다.
+
+### 🕒 [2026-07-29 15:40] - 학습 스크립트 골격 작성 및 vla_spec v0.32
+
+- **변경 목적**: 1차 트랜치 변환분으로 파인튜닝을 착수하기 위한 학습 경로 확보. 스톡 lerobot이 다루지 않는 프로젝트 스펙 네 가지를 코드로 고정한다
+- **수정/추가된 파일**:
+  - [train_xvla.py](file:///C:/mainproject/vla_server/train_xvla.py) (신규 — 학습 스크립트 골격)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.31 → **v0.32**, §7.8 신설)
+  - [README.md](file:///C:/mainproject/vla_server/README.md) (수정 — 학습 실행 절차 추가)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 40단계 마일스톤 및 본 이력 추가)
+- **세부 변경점**:
+  - **`unity_serve5` 액션 스페이스**: a0~a3 MSE + a4 BCE(`pos_weight`), `preprocess`에서 a4를 디노이징 대상에서 제외, `postprocess`에서 sigmoid + 실행 차원 5로 트림. upstream `EE6DActionSpace`의 gripper 패턴과 동일하되 proprio는 건드리지 않는다(상태·행동 채널 배치가 다르다)
+  - **파인튜닝 config**: `STATE: MEAN_STD` / `ACTION: IDENTITY`, 상태 피처 선언 5차원 정정, `tokenizer_max_length`를 실제값 50으로 정합. `chunk_size`·`max_action_dim`은 체크포인트 값 유지
+  - **힌트 dropout**: 토큰화 전 `task` 문자열에 `VISUAL_HINT=` 합성, 기본 30/70
+  - **가드**: 베이스가 `xvla-base`가 아니면 거부(§7.4), 데이터셋 계약 검사(fps·차원·주 시점 키), `pos_weight` 자동 재계산
+  - **체크포인트**: 정책 + 전·후처리기 + `train_meta.json`(pos_weight·힌트 비율·정규화 매핑·데이터셋 규모)을 함께 저장
+- **후속**: ① **#11 팀 승인** ② RunPod A40 환경에서 실학습 ③ 학습 후 `serve_xvla`에 `unity_serve5` 등록 추가(미등록 시 체크포인트 로드가 `KeyError`) ④ §7.7 JPEG 라운드트립 품질 계수 결정
+
+### 🕒 [2026-07-29 16:35] - 액션 스페이스 공유 모듈 분리 및 추론 경로 등록
+
+- **변경 목적**: 파인튜닝 체크포인트(`action_mode=unity_serve5`)를 추론 서버가 열 수 있게 한다. 학습 실행 환경이 **Modal**로 정해진 것도 함께 기록한다
+- **수정/추가된 파일**:
+  - [unity_action_space.py](file:///C:/mainproject/vla_server/unity_action_space.py) (신규 — 학습·추론 공유 액션 스페이스)
+  - [train_xvla.py](file:///C:/mainproject/vla_server/train_xvla.py) (수정 — 액션 스페이스 정의를 공유 모듈로 이관, 채널 계약 assert 추가)
+  - [serve_xvla.py](file:///C:/mainproject/vla_server/serve_xvla.py) (수정 — `load_policy`가 정책 로드 전 등록)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.8에 왕복 검증 결과·Modal 실행 환경 추가)
+  - [README.md](file:///C:/mainproject/vla_server/README.md) (수정)
+- **세부 변경점**:
+  - **의존 방향 교정**: 추론 서버가 학습 스크립트를 import하는 형태를 피했다. 액션 스페이스는 학습의 산출물이 아니라 **양쪽이 지켜야 하는 계약**이므로 별도 모듈로 두고 둘 다 import한다
+  - **왕복 검증**: 베이스 가중치 + 파인튜닝 config로 체크포인트를 만들어 ① 저장(정책+전후처리기+`train_meta.json`) ② **미등록 프로세스 로드 → 의도대로 `KeyError` 즉시 실패** ③ `serve_xvla.load_policy` 재로드 성공 ④ `infer_chunk` 출력 **(30, 5)**, a4가 sigmoid 확률값(0.446~0.454)까지 확인. 39단계까지 🔴였던 "체크포인트 왕복" 항목이 해소됐다
+  - **`build_observation` 상태 차원이 5로 내려간 것도 확인** — 파인튜닝 config의 상태 피처 정정이 추론 전송 차원에 그대로 반영된다(코드 변경 없이 config만으로 정합)
+  - **Modal 실행 환경 기록**: 데이터셋 반입(1.2GB)·체크포인트 회수(편당 3.5GB)·베이스 캐시와 함께, **선점 중단 시 §7.4 이어 학습 금지와 충돌**한다는 점을 결정 항목으로 등록. GPU는 팀 결정대로 **L40S(48GB)** — 옵티마이저 상태 포함 14.4GB에 여유 33GB라 메모리는 병목이 아니며, 대역폭이 A100보다 낮은 만큼 첫 100 step 실측으로 총 소요를 확정한다
+- **후속**: ① Modal 앱 정의(이미지·Volume·엔트리포인트) 작성 ② #11 팀 승인 ③ 실학습
+
+### 🕒 [2026-07-29 17:20] - Modal 앱 작성 (L40S · Volume 업로드 방식)
+
+- **변경 목적**: 학습 실행 환경을 코드로 고정한다. GPU는 팀 결정대로 L40S(48GB), 데이터셋 반입은 Volume 업로드로 확정
+- **수정/추가된 파일**:
+  - [modal_train.py](file:///C:/mainproject/vla_server/modal_train.py) (신규 — Modal 이미지·Volume·엔트리포인트)
+  - [train_xvla.py](file:///C:/mainproject/vla_server/train_xvla.py) (수정 — `build_parser`/`parse_args` 분리, `train(args, on_checkpoint=...)` 훅 추가)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.8에 Modal 앱 구성·설계 근거·미검증 항목 기재)
+  - [README.md](file:///C:/mainproject/vla_server/README.md) (수정 — Modal 실행 절차)
+- **세부 변경점**:
+  - **역할 분리**: Modal 쪽은 실행 환경(이미지·Volume·GPU)만 책임지고 학습 로직은 `train_xvla`가 그대로 수행한다. 인자는 **같은 CLI 파서**를 통과시켜 기본값과 §7.4 가드를 한 곳에서만 유지한다
+  - **재개 불가 실행에 맞춘 설계 3가지**: ① `retries=0` — 자동 재시도는 §7.4상 "처음부터 다시"를 조용히 반복한다 ② **체크포인트마다 Volume 커밋**(`on_checkpoint` 훅) — 커밋 전 쓰기는 컨테이너 로컬에만 있어 끝에서 죽으면 중간분까지 사라진다 ③ **CPU 전용 `verify` 엔트리포인트** — 업로드 누락·스키마 불일치(§7.3)를 L40S 요금 없이 먼저 잡는다
+  - **버전 고정**: 이미지의 torch 2.10.0 / lerobot 0.4.4 / transformers 4.57.6은 로컬 검증 환경과 동일하다. cu128 지정은 로컬 Blackwell 사정이라 L40S(Ada)에서는 불필요해 뺐다
+- **미검증**: 로컬에 `modal`이 없어 **원격 실행을 한 번도 하지 않았다**. 첫 `modal run`에서 이미지 의존 해상·`add_local_python_source` 경로·실측 스텝 시간(24시간 상한 대비)을 확인해야 한다
+- **후속**: ① `--steps 100` 실측으로 총 소요·비용 확정 → 30k step 확정 ② #11 팀 승인 ③ 본 학습
+
+### 🕒 [2026-07-29 18:05] - §7.5 미확인 항목 해소 — 전처리기 누락 시 동작 실측
+
+- **변경 목적**: 학습 모델을 HuggingFace에 올리기로 한 만큼, "가중치만 올렸을 때" 조용히 잘못된 눈금으로 도는지 여부를 배포 전에 확정한다
+- **수정/추가된 파일**:
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.32 → **v0.33**, §7.5 🔴 항목 해소)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 본 이력 추가)
+- **세부 변경점**:
+  - **실측 방법**: 정상 체크포인트를 만든 뒤 파일을 실제로 지워 두 가지 부분 업로드를 재현했다 — ① 가중치만(`config.json` + `model.safetensors`) ② 전처리기 json은 있고 통계 `.safetensors`만 누락
+  - **결과: 둘 다 로드가 실패한다.** ①은 `ProcessorMigrationError`(`policy_preprocessor.json` 없음), ②는 로더가 누락 파일을 Hub에서 받으려다 실패. 코드 근거로 `pipeline.py`의 `_load_step_state`에 **예외 처리가 없어** 조용히 넘어가는 분기 자체가 존재하지 않음을 확인했다
+  - **함의**: §7.5의 "전처리기 동반 push 필수"는 사람이 지켜야 하는 규율이 아니라 **로더가 강제**하는 조건이다. 잊으면 배포 시점에 즉시 드러나므로 통계 출처 로깅은 불필요하다
+  - **부수 확인**: 상태 `[0.5, −0.2, 60.0, 1.0, 10.0]` → `[−0.822, −0.128, 0.822, 0.858, 0.036]`로 정규화돼 데이터셋 통계(s0 mean 1.871/std 1.667, s2 mean 0.993/std 71.775)와 정확히 일치했다. **§1.2.1 A안(`STATE: MEAN_STD`)이 실제 체크포인트에서 작동**함을 확인한 것이다
+- **코드 변경 없음** (조사·문서 전용)
+- **후속**: ① `modal_train.py`에 학습 종료 후 HF push 단계 추가(토큰은 `modal secret`) ② `--steps 100` 실측 ③ #11 팀 승인
+
+### 🕒 [2026-07-29 18:40] - 체크포인트 HF 업로드 단계 추가 (Modal `push`)
+
+- **변경 목적**: 학습 산출물을 HuggingFace private repo로 올리는 경로를 코드로 고정한다(§7.5). 편당 3.5GB라 랩톱을 경유하면 전송이 두 번이므로 컨테이너에서 바로 올린다
+- **수정/추가된 파일**:
+  - [modal_train.py](file:///C:/mainproject/vla_server/modal_train.py) (수정 — `push` 함수 및 업로드 사전 검사 추가)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.5·§7.8 반영)
+  - [README.md](file:///C:/mainproject/vla_server/README.md) (수정 — push 명령 추가)
+- **세부 변경점**:
+  - **`push`를 학습 함수와 분리**: ① 업로드는 외부로 나가는 동작이라 결과를 본 뒤 명시적으로 실행하는 편이 낫고(발산한 실행의 자동 배포 방지) ② HF 토큰 시크릿을 학습 실행의 조건으로 만들지 않기 위해서다
+  - **업로드 사전 검사**: `config.json` / `model.safetensors` / `policy_preprocessor.json` / 전처리기 통계 safetensors가 모두 있어야 올린다. 직전 실측(§7.5)에서 확인한 실패 조합 세 가지를 오프라인 재현 테스트로 전부 차단함을 확인했다 — 가중치만·통계 누락·**후처리기 통계만 있는 경우**(패턴을 `preprocessor_step`으로 잡아 `policy_postprocessor_step_*`과 겹치지 않게 했다). 스텝 인덱스가 바뀌어도 통과한다
+  - **덮어쓰기 방지**: `--revision`으로 트랜치별 브랜치/태그를 쓰거나 repo를 나눈다. 덮어쓰면 도달률 곡선의 앞 점이 사라진다(§7.5)
+  - 기본값 `private=True` — 게임 자산 파생물이므로 공개 repo로 나가지 않게 한다
+- **미실행**: HF 업로드는 계정·토큰이 필요한 외부 동작이라 **실행하지 않았다.** 검증한 것은 사전 검사 로직의 오프라인 재현뿐이다
+
+### 🕒 [2026-07-29 20:40] - Modal 원격 실행 개시 — 데이터셋 업로드·verify 통과, push 앱 분리
+
+- **변경 목적**: 학습 착수를 위해 Modal 계정·볼륨·데이터셋을 실제로 구성하고, 업로드 무결성을 GPU 요금 없이 검증한다
+- **수정/추가된 파일**:
+  - [modal_push.py](file:///C:/mainproject/vla_server/modal_push.py) (신규 — 업로드 전용 앱으로 분리)
+  - [modal_train.py](file:///C:/mainproject/vla_server/modal_train.py) (수정 — `push` 제거, 분리 사유 주석)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.8에 원격 실행 결과·시크릿 해석 실측 기록)
+  - [README.md](file:///C:/mainproject/vla_server/README.md) (수정 — push 명령 경로 갱신)
+- **세부 변경점**:
+  - **볼륨 3개 생성 및 데이터셋 업로드**: 1차 트랜치 1.16GB. LeRobot v3가 이미지를 parquet에 담아 **파일이 17개뿐**이라 전송이 빨랐다(개별 PNG 23,827개가 아니다)
+  - **`verify` 통과**: 에피소드 239편 / 프레임 23,827 / 청크 30 / `pos_weight` **46.1** — 로컬 실측과 동일해 업로드 무결성이 확인됐다. 이미지 빌드(torch 2.10.0 · lerobot 0.4.4) 의존 해상과 `add_local_python_source` 경로도 함께 검증됐다
+  - **⚠️ `push` 앱 분리 (실측 기반 수정)**: 첫 `verify` 시도가 `NotFoundError: Secret 'huggingface' not found`로 **앱 로드 단계에서** 실패했다. Modal은 앱의 모든 함수 시크릿을 로드 시 해석하므로, 업로드 함수가 같은 앱에 있으면 HF 토큰 없는 사람은 학습·검증조차 못 한다. 가짜 시크릿으로 우회하지 않고 `modal_push.py`로 앱을 분리했다 — 자격증명 결합을 남긴 채 증상만 가리는 방식이기 때문이다
+- **다음**: GPU 스텝 시간 실측(`--steps 100`). GPU 등급(L40S vs RTX PRO 6000)은 단가 확인 후 결정 대기
+
+### 🕒 [2026-07-29 21:30] - GPU 프로브 실측(L40S vs RTX PRO 6000) 및 진행 표 도입
+
+- **변경 목적**: 30k step 본 학습 전에 GPU 등급을 실측으로 정하고, 학습 중 추세를 읽을 수 있는 로그 형식을 갖춘다
+- **수정/추가된 파일**:
+  - [train_xvla.py](file:///C:/mainproject/vla_server/train_xvla.py) (수정 — 구간 평균 진행 표, `metrics.csv`, `format_elapsed`)
+  - [modal_train.py](file:///C:/mainproject/vla_server/modal_train.py) (수정 — GPU·CPU·RAM 환경변수화, 프로필 인자 전달, 로그 주기 기본 100)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.8에 프로브 실측·GPU 결론·표 형식 기록)
+- **세부 변경점**:
+  - **GPU 프로브 결론**: 정상 처리량 L40S **2.71 it/s** vs RTX PRO 6000 **4.41 it/s** = **속도비 1.63×**. 손익분기(단가비) 1.28×를 넘으므로 **RTX PRO 6000이 더 싸고 빠르다**(30k step 기준 $9.3 / 1.9시간 vs $11.8 / 3.1시간). 실행이 짧으면 §7.4 재개 불가 리스크도 줄어든다
+  - **손익분기의 비직관적 성질**: CPU·RAM 추가분($1.88/hr)이 두 GPU에 공통으로 붙어, **프로필을 키울수록 손익분기 비율이 내려간다**(1.55 → 1.28). 고정비를 짧게 쓰는 쪽이 유리해지기 때문이다
+  - **Blackwell 커널 우려 해소**: PyPI `torch==2.10.0`이 sm_120에서 그대로 동작했다. 로컬 RTX 5060에서 cu128 인덱스를 따로 지정해야 했던 것과 달리 이미지 수정이 불필요하다
+  - **진행 표 도입**: 로그를 100 step 구간 **평균**으로 바꾸고 `metrics.csv`를 남긴다. 마지막 배치 값은 튀어서 추세를 못 읽고, 누적 it/s는 워밍업이 섞여 GPU 비교에 쓸 수 없었다(이번 비교도 손으로 역산했다). 구간 it/s로 바꿔 그 작업이 사라졌다
+  - **버그 수정**: Modal 로그의 프로필 표기가 실제 GPU와 달랐다(RTX 실행인데 L40S로 출력). 컨테이너가 모듈을 다시 import해 `os.environ` 기본값을 읽은 탓 — 데코레이터는 로컬 평가라 GPU 자체는 정상이었고 **로그만 거짓말**했다. 프로필을 로컬에서 문자열 인자로 전달하도록 수정
+  - 로컬 CPU 2 step 실행으로 표·CSV 출력 형식을 검증했다(GPU 요금 없이)
+- **관찰 — 후속 확인 필요**: grad norm이 클립 한계(10)를 계속 초과한다(L40S 40~48, RTX 19~24). 초반이라 정상 범위일 수 있으나 본 학습에서 수천 step 뒤에도 유지되면 학습률을 재검토한다
+- **다음**: #11 팀 승인 후 RTX PRO 6000으로 30k step 본 학습
+
+### 🕒 [2026-07-29 23:55] - 1차 트랜치 파인튜닝 완료 (RTX PRO 6000, 30k step)
+
+- **변경 목적**: 1차 트랜치 239편으로 X-VLA 파인튜닝을 수행해 §5.1 도달률 측정 대상 체크포인트를 확보한다
+- **수정/추가된 파일**:
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.8에 학습 결과·손실 추이·후속 확인 항목 기록)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 본 이력 추가)
+  - 산출물: Modal Volume `vla-serve-checkpoints`의 `/t1/step_{010000,020000,030000}` + `metrics.csv`
+- **세부 변경점(실행 결과)**:
+  - **30,000 step / 1시간 55분 / 평균 4.34 it/s / 약 $9.5.** 프로브 예측(1.9시간)과 일치
+  - **손실 1.96 → 0.107 단조 감소**, 발산·정체 없음. 체크포인트에 전·후처리기와 정규화 통계가 모두 포함돼 §7.5 요건을 충족
+  - **후반 학습은 a4에 집중**: `continuous_loss`가 20k 이후 0.044 → 0.042로 멈춘 반면 `interact_loss`는 0.159 → 0.065로 계속 하강. 양성 2.12%의 희소 신호라 늦게까지 배우는 것이 자연스럽다
+  - **grad norm이 전 구간 클립 한계(10) 초과**(21 → 11.7 → 16 진동). 매 스텝 클리핑이 걸려 실효 학습률이 눌린 상태로 학습됐다 — 도달률 미달 시 1순위 재검토 대상
+  - 로그 `lr`은 `XVLAAdamW`의 param group 0(VLM, 기준 lr × 0.1) 값이라 해석 주의
+- **판단 유보**: 위 숫자는 **학습 손실**이며 정책 성능이 아니다. §5.1 도달률 측정 전까지 "잘 배웠다"고 결론짓지 않는다. §1.1.7(224×224 두 자릿수 배지 판독 미확인)이 실패 시 후보 1순위다
+- **미해결 채무**: #11(`STATE: MEAN_STD`) 팀 승인 없이 실행했다. 팀이 다른 안을 택하면 이 체크포인트는 폐기·재학습 대상이다(약 $9.5 규모)
+- **다음**: ① 체크포인트 로드·a4 분포 확인 ② HF 업로드 또는 로컬 회수 ③ 평가 러너로 §5.1 도달률 측정
+
+### 🕒 [2026-07-30 00:40] - 체크포인트 점검 — BCE 작동 확인, 클램프 경로 재확인
+
+- **변경 목적**: 파인튜닝 산출물이 추론 배관에서 실제로 동작하는지, 특히 §2.1 BCE가 상호작용을 학습했는지 확인한다
+- **수정/추가된 파일**:
+  - [modal_check.py](file:///C:/mainproject/vla_server/modal_check.py) (신규 — 추론 경로 로드 + 정답 프레임 대조)
+  - [modal_train.py](file:///C:/mainproject/vla_server/modal_train.py) (수정 — `base_image` 분리, 로컬 소스 미포함 이미지를 다른 앱이 확장할 수 있게)
+  - [modal_push.py](file:///C:/mainproject/vla_server/modal_push.py) (수정 — 같은 import 버그 선제 수정)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §7.8에 점검 결과·클램프 경로 기록)
+- **세부 변경점**:
+  - **BCE 작동 확인**: 양성 20 / 음성 20 프레임 대조에서 **양성 평균 a4 0.704(13/20이 0.5 초과) / 음성 평균 0.0005(0/20)**. 베이스는 전 상황 0.446~0.454로 발화 자체가 불가능했다 — `pos_weight` 46이 희소 신호(양성 2.12%)를 실제로 살렸다. **오발 0건**
+  - 재현율 13/20은 하한이다 — 청크 0번 스텝만 대조해 한 틱 오차를 실패로 센다
+  - **Modal 로컬 소스 버그**: 실행 파일이 import하는 **형제 모듈은 자동으로 올라가지 않는다**. `modal_check`가 `ModuleNotFoundError: modal_train`으로 죽었고, 같은 결함이 `modal_push`에도 있어 함께 고쳤다(HF 업로드 시도 시 동일하게 죽었을 것)
+  - **⚠️ 자기 진단 정정**: "추론 경로에 클램프가 없다"는 앞선 판단은 **틀렸다**. `VlaInferenceClient:360`에 클램프 코드가 없어 그렇게 봤으나, `TeleopActionChunk.At`이 `new TeleopAction(...)`을 거치고 그 생성자가 `ClampSigned`로 [-1,1]을 강제하며 `AI_Movement.SetMoveInput`이 크기까지 제한한다. **코드 변경 없이 종결**
+  - 모델 출력 실측 범위 **[−1.216, +1.370]** — `ACTION:IDENTITY`의 자연스러운 결과이며 클램프가 흡수한다. yaw 1.37은 1.0으로 잘려 180°/s 상한을 지킨다(과속이 아니라 포화)
+- **다음**: ① HF 업로드 또는 로컬 회수 ② 평가 러너로 §5.1 도달률 측정 ③ #11 팀 승인

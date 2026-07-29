@@ -28,6 +28,40 @@ python serve_xvla.py --checkpoint <경로>   # 파인튜닝 체크포인트로 �
 - 헬스체크: `http://127.0.0.1:8765/health`
 - Unity 클라이언트(`Assets/Scripts/VLA/`)가 `ws://127.0.0.1:8765/infer`로 접속한다.
 
+## 학습 (파인튜닝)
+
+```bash
+# 1) 레코더 출력 → LeRobot 데이터셋
+python convert_to_lerobot.py --root <녹화루트> --output <데이터셋> --repo-id unity/serve_teleop_t1
+
+# 2) 파인튜닝 (매 트랜치를 xvla-base에서 다시 학습 — vla_spec §7.4)
+python train_xvla.py --dataset-root <데이터셋> --repo-id unity/serve_teleop_t1 \
+    --output-dir runs/t1 --steps 30000 --batch-size 16 --amp bf16
+```
+
+### Modal에서 실행 (실제 학습 경로)
+
+```bash
+pip install modal && modal setup                                  # 최초 1회
+modal volume create vla-serve-dataset
+modal volume put vla-serve-dataset <데이터셋> /tranche1            # 1차 트랜치 약 1.2GB
+modal run vla_server/modal_train.py::verify                        # 계약 검증 (CPU — GPU 요금 없음)
+modal run --detach vla_server/modal_train.py --steps 30000 --batch-size 16
+
+# 체크포인트를 HF private repo로 (§7.5) — 컨테이너에서 바로 올려 전송 1회로 끝낸다
+modal secret create huggingface HF_TOKEN=<본인_토큰>
+modal run vla_server/modal_push.py --hf-repo <계정>/xvla-unity-serve-t1
+
+modal volume get vla-serve-checkpoints /t1/step_030000 ./runs/     # 또는 로컬 회수
+```
+
+- 상세는 [modal_train.py](modal_train.py) 상단 주석 참조. **본 실행 전 `--steps 100`으로 스텝 시간을 실측**해 총 소요·비용을 확정한다 — §7.4상 중단되면 처음부터 다시 돌려야 한다.
+
+- **로컬 8GB GPU로는 학습이 불가능하다** — 파라미터 879.5M, batch 1 forward+backward만으로 7.24GB이고 AdamW 상태에서 OOM한다. 학습은 **Modal의 L40S(48GB)** 에서 수행한다(vla_spec §7.8).
+- `--pos-weight`를 생략하면 데이터셋에서 재계산한다(§2.1 — 트랜치 구성이 바뀌면 값이 바뀐다).
+- 체크포인트는 정책과 **전·후처리기를 함께** 저장한다(§7.5). 가중치만 옮기면 정규화 통계가 딸려가지 않는다.
+- 액션 스페이스(`unity_serve5`)는 `unity_action_space.py`에 있고 학습·추론이 공유한다. `serve_xvla.load_policy`가 정책 로드 전에 등록하므로 파인튜닝 체크포인트를 `--checkpoint`로 바로 넘기면 된다. 미등록 프로세스가 그 체크포인트를 열면 `KeyError`로 즉시 실패한다.
+
 ## 프로토콜 (Unity ↔ 서버)
 
 | 방향 | JSON |

@@ -64,9 +64,17 @@ def load_policy(checkpoint: str, device: str):
     전처리 파이프라인(lerobot 0.4.4 실측: Rename → AddBatchDim → Tokenizer →
     ImageToFloat → ImageNetNormalize → AddDomainId → Device → Normalizer)이
     언어 토큰화(observation.language.tokens)까지 담당하므로 수동 조립하지 않는다.
+
+    로드 **전에** Unity 액션 스페이스를 등록한다 — 파인튜닝 체크포인트는 config에
+    `action_mode="unity_serve5"`를 담고 있어(§2.1), 미등록 상태로 열면 정책 생성자가
+    `build_action_space`에서 KeyError로 죽는다. 기본 체크포인트(`ee6d`)에는 무해하다.
     """
     from lerobot.policies.factory import make_pre_post_processors
     from lerobot.policies.xvla.modeling_xvla import XVLAPolicy
+
+    from unity_action_space import register_unity_action_space
+
+    register_unity_action_space()
 
     print(f"[serve_xvla] 정책 로드 중: {checkpoint} → {device}")
     policy = XVLAPolicy.from_pretrained(checkpoint)
@@ -150,8 +158,9 @@ def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: 
             "체크포인트 또는 Unity action mode 등록을 확인하십시오."
         )
 
-    # 사전학습 패딩 차원(max_action_dim)에서 실행 차원만 잘라 반환 —
-    # 기본 체크포인트 단계에서는 의미 없는 값이며 배관 검증 전용이다 (파인튜닝 후 교체).
+    # 사전학습 패딩 차원(max_action_dim)에서 실행 차원만 잘라 반환.
+    # 파인튜닝 체크포인트(`unity_serve5`)는 액션 스페이스의 postprocess가 이미 5채널로 자르고
+    # a4에 sigmoid를 적용하므로 이 슬라이스는 무작용이다 — 기본 체크포인트(20채널)에만 걸린다.
     return actions[:, :action_dim].tolist()
 
 

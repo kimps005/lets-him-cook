@@ -1957,3 +1957,187 @@ RUN B:  (완전히 동일)  =>  일치
   - **§6 차단 항목 #7**: 결정론 검증 조건을 **부분 해소**로 전환, 잔여를 팀 승인·PRD §7 개정 둘로 축소
 - **코드 변경 없음** (조사·검증·문서)
 - **후속**: Phase 1 단일 롤아웃 하네스 — 코드 변경 2건(지시문 API·캡처 플래그) 포함
+
+---
+
+## 📌 37단계: 학습·추론 리그 불일치 발견 — Phase 1 배관 재정의
+
+### 사용자 지시 프롬프트
+
+> Phase 1로 가자
+>
+> 문서 기록부터 하고 씬 변경은 팀 공지 후에 하자
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**Phase 1 착수 전 조사에서 배관 문제가 드러났다**
+
+평가 러너가 레코더의 `TeleopTaskTracker` 판정을 재사용할 수 있는지 확인하려다 발견했다.
+
+| | 리그 | 구동 | 위치 |
+|---|---|---|---|
+| **학습 239편** | **`Player`** (`Player_Movement`) | 사람 WASD 직접 | ServeMode |
+| 추론 배관 | `TeleopWorkerRig` (`AI_Movement`) | `TeleopActionApplier` API | — |
+| `VlaInferenceClient` | 〃 | 〃 | **`AI_Maps.unity` 전용** |
+
+녹화 데이터가 이미 정직하게 기록하고 있었다 — `rigsAreSeparated=True`, `recorderTargetsTeleopWorker=False`, `cameraIsBoundToTeleopWorker=False`. **읽지 않고 있었을 뿐이다.**
+
+씬 실측: `Player_Movement` 1개(`Player`) / `AI_Movement` 2개(`TeleopWorkerRig`, `CookRig`) / `AICameraRig` 0개 / `VlaInferenceClient` 0개. §1.1.4의 교훈("대리 씬·대리 카메라 검증은 조용히 어긋난다")이 추론 배관 전체에 적용되는 사례다.
+
+**작업 중 내 오판 정정**: 조사 도중 "`AI_Movement : Player_Movement` 상속"이라고 판단했는데, **잘못된 도구 호출이 만든 가짜 출력**을 읽은 것이었다. 실제로는 둘 다 독립적으로 `MonoBehaviour`를 상속하며 `AI_Movement`만 프로그램 제어 API(`SetMoveInput`/`RotateBy`/`TryInteract`)를 갖는다. 파일 경로 확인(`head`)이 실패한 것을 단서로 잡아 재조사했다.
+
+**239편은 유효하다 — 동역학 일치를 실측으로 확인**
+
+| 항목 | `Player` | `TeleopWorkerRig` |
+|---|---|---|
+| `_moveSpeed` / `_gravity` | 3.5 / −20 | 동일 |
+| `CharacterController` | height 1.90 / center.y 0.95 | 동일 |
+| `FirstPersonCameraAnchor` | y = **2.350** | y = **2.350** |
+| FOV | 60° | 60° |
+
+**결정적 근거**: 데이터셋 `local_forward_velocity` 최대가 **정확히 ±3.500**. `Player`에는 대시(×1.8 = 6.3m/s)가 있는데 **239편에서 한 번도 쓰이지 않았다.** 기록된 모든 속도를 AI 리그가 재현할 수 있다 → **재녹화 불요.**
+
+**Phase 1 범위가 커졌다 — 판정 주체가 새 결정 사항**
+
+레코더의 TaskTracker는 `Player`를 관찰하므로 **AI 롤아웃 판정에 재사용 불가**다.
+
+- **A안(권고)**: 러너가 직접 판정 — `TeleopWorkerRig` 위치로 도달(1.2m), 서빙 성공·오배달은 `ServingTray.TryServeFrom` 이벤트 감시. **녹화 경로 무변경**
+- B안: 레코더가 AI 리그를 기록하도록 옵션 추가 — 녹화 경로 변경은 **239편 재현성에 위험**
+
+배관 5건 중 1번(`VlaInferenceClient`를 ServeMode에 배치)은 **씬 파일 변경**이라 팀 규칙 6-5(씬 동시 작업 금지)에 걸린다. 사용자 결정에 따라 **문서 기록을 먼저 하고 씬 변경은 팀 공지 후**로 분리했다.
+
+**부수 발견 — 관측 yaw rate가 명령 상한을 크게 넘는다**
+
+상태 `yaw_angular_velocity` 실측 범위 **−640 ~ +725 deg/s**. 사람은 마우스로 돌려 클램프가 없고, 파일럿 기준(요청 최대 415°/s)보다 전체 트랜치가 훨씬 크다. 정책의 명령 상한은 180°/s(a2 × 18°/틱)이므로 **관측에 재현 불가능한 구간이 존재**한다. §2.1의 유지 결정 근거 ②(빠른 스윕은 정렬 구간이 아니다)로 데이터 유효성 문제는 아니나, **학습 후 정렬 실패 시 1순위 확인 대상**으로 기록했다.
+
+### 🕒 [2026-07-29 09:49] - vla_spec v0.29 — 리그 불일치 및 yaw rate 실측 기록
+
+- **변경 목적**: Phase 1 배관 착수 전, 학습·추론 리그가 다르다는 사실과 그것이 데이터 유효성에 미치는 영향(없음)을 확정해 기록한다. 씬 변경은 팀 공지 후로 분리
+- **수정/추가된 파일**:
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.28 → **v0.29**)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 37단계 마일스톤 및 본 이력 추가)
+- **세부 변경점**:
+  - **§5.4.3 신설**: 리그 구성표, 녹화 데이터의 바인딩 플래그 근거, 두 클래스가 상속 관계가 아니라는 정정, **동역학 일치 실측표**와 대시 미사용 근거(±3.500), Phase 1 배관 5건(씬 변경 공지 필요 표기), **판정 주체 A/B 비교와 A안 권고**
+  - **§2.1**: 1차 트랜치 관측 yaw rate 실측(−640~+725 deg/s), 정책이 명령 불가함, 데이터 유효성 문제로 보지 않는 근거, 학습 후 1순위 확인 대상 지정
+- **코드·씬 변경 없음** (조사·문서 전용)
+- **후속**: ① 팀 공지 후 씬 변경(`VlaInferenceClient` ServeMode 배치) ② 판정 A안으로 러너 구현 ③ 지시문 런타임 API + 캡처 비활성 플래그
+
+---
+
+## 📌 38단계: 평가 러너 Phase 1 구현 (씬 무변경분) 및 조명 고정 규약
+
+### 사용자 지시 프롬프트
+
+> 먼저 만들어둬
+>
+> 응 기록해줘
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**앞서 필요하다고 한 항목 하나를 스스로 취소했다**
+
+37단계에서 판정 주체를 A안(러너 직접 판정)으로 정한 결과, **레코더를 전혀 쓰지 않게 됐다.** 따라서 §5.4.2에 적어둔 "프레임 캡처 비활성 플래그"가 불필요해졌다 — 26GB 우려는 레코더 재사용을 전제한 것이었다. 만들 것을 3개에서 2개로 줄였다.
+
+**만든 것 2개**
+
+1. **`VlaInferenceClient.TrySetInstruction`** — 시드마다 타깃 번호가 달라 인스펙터 고정값으로는 롤아웃이 불가능하다. 화이트리스트 검증은 **넣지 않았다** — 문형 강제는 Qwen 출력 밸리데이터의 책임이다(§3).
+2. **`TeleopEvalRunner`** (신규, `Assets/Scripts/ServeMode/`) — `RunRollout(seed, onDone)` 코루틴.
+
+**판정을 게임 신호로 직접 하는 근거 (§5.4.3 A안)**
+
+| 지표 | 신호 |
+|---|---|
+| 도달 | 리그↔타깃 **수평 거리** 최소값 ≤ 1.2m |
+| 서빙 성공 | 타깃 `Order.State == Completed` |
+| 오배달 | `ServeModeWrongServeHandler.WrongServeConfirmed` 구독 |
+
+TaskTracker를 쓸 수 없는 이유가 둘이다 — ① 레코더/TaskTracker는 `Player` 리그를 관찰하는데 정책은 `TeleopWorkerRig`를 구동한다 ② `AI_Movement.TryInteract`는 teleop executor를 거치지 않아 TaskTracker가 상호작용 자체를 볼 수 없다.
+
+**설계 판단 4건**
+
+- **수평 거리로 도달 측정** — 카메라 눈높이 2.35m가 거리에 섞이지 않게. 최소값을 누적해 "한 번 들어왔으면 도달"로 본다(§5.1 접근 게이트의 취지).
+- **타깃은 Random 비의존 규칙**(진행 중 주문 중 최소 번호) — 주문 발급 순서가 §5.4.1의 미검증 항목이라 그 순서에 의존하지 않게 했다.
+- **`DayStarted` 직접 발행으로 홀 리셋** — `ServeModeTimeBridge.JumpToOpen`은 **마감 상태에서만** 이 이벤트를 올려 영업 중 롤아웃 경계로 쓸 수 없다. `ServeModeReflection` 경유는 `ManualCustomerSpawner`가 이미 쓰는 규약이라 본편 코드를 건드리지 않는다.
+- **`target_lost` 종료 사유 신설** — §5.5의 타깃 소실이 실제로 발생하면 타임아웃과 구분해 집계된다. 원인 추적이 가능해진다.
+
+**발견한 스펙 공백 — 시드 고정 항목에 조명·시각이 없었다**
+
+§5.4의 "시드가 고정하는 것" 목록(시작 위치·yaw, 스폰 순서·외형·좌석, 타깃 번호, 방해꾼)에 **게임 시각이 빠져 있었다.** 영업 8시간이 실제 10분에 압축되므로(실시간 1분 ≈ 게임 48분) 롤아웃 100회를 연속 돌리면 **뒤쪽이 훨씬 어두워진다** — 같은 시험지라는 전제가 무너진다.
+
+**규약: 매 롤아웃 시작 시 10:00으로 고정.** 10:00을 고른 이유는 §1.1.4 실측에서 **주간이 배지 판독 최악 케이스**이기 때문이다(unlit 셰이더라 어두울수록 대비가 오른다). 평가는 가장 불리한 조건으로 재는 것이 게이트 해석에 안전하다.
+
+- 이것이 §7.2의 **학습** 데이터 조명 분산 요구와 **정반대 방향**임을 함께 명시했다 — 학습은 다양성, 평가는 통제다. 혼동하면 한쪽을 잘못 적용한다.
+
+**검증**: 컴파일 에러·경고 0건, EditMode **48/48 통과**. 실기동은 씬 배치(팀 공지 후) 뒤에 가능하다.
+
+### 🕒 [2026-07-29 09:58] - 평가 러너 Phase 1 코드 및 vla_spec v0.30
+
+- **변경 목적**: 씬 변경이 필요 없는 Phase 1 부품을 팀 공지 전에 미리 완성해, 공지 후 씬 작업만으로 롤아웃이 돌아가게 한다
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (**신규**)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정 — `Instruction` / `TrySetInstruction`)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.29 → **v0.30**)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 38단계 마일스톤 및 본 이력 추가)
+- **세부 변경점**:
+  - **`TeleopEvalResult` 구조체**: 시드·타깃 번호·좌석, 도달 여부와 최소 거리, 서빙 성공, 오배달, 경과 시간, 종료 사유(success / timeout / wrong_serve / **target_lost** / setup_failed)
+  - **`TeleopEvalRunner`**: `TryValidateSetup`(연결 누락·중복 구동 방어) → `ResetHall`(DayStarted 발행 + 시각 고정) → `Random.InitState` → `ApplySeededStartPose`(CharacterController 비활성 후 이동) → 동기 연속 스폰 → 주문 대기(상한) → 타깃 선정 → 지시문 설정 → 롤아웃 루프 → `finally`에서 이벤트 해제·추론 정지
+  - **`VlaInferenceClient`**: `Instruction` 프로퍼티와 `TrySetInstruction`(빈 값 거부, 구동 중 호출 시 다음 관측부터 반영을 remarks에 명시)
+  - **§5.4 시드 고정 항목**에 **게임 시각(조명)** 추가
+  - **§5.4.4 신설**: 조명 고정 규약, 10:00 선택 근거(판독 최악 케이스), 학습(§7.2 분산)과 평가(고정)의 방향 차이, 조명별 성능은 별도 측정
+- **후속**: 팀 공지 후 씬 작업 3건 — ① `VlaInferenceClient` 배치 + `TeleopWorkerRig` 연결 ② `AICamera`를 §1.1.4 등록소로 관측 카메라 등록 ③ `TeleopEvalRunner` 배치·참조 연결
+
+---
+
+## 📌 39단계: #11 근거 확보 — 모델 구조 확인으로 A안 채택 권고
+
+### 사용자 지시 프롬프트
+
+> #11 해보자
+>
+> 응 기록해줘
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**#11은 팀 결정 항목이지만, 결정 품질을 올릴 수 있는 확인이 남아 있었다**
+
+지금까지 #11의 근거는 "상태 채널 std 격차 145배"라는 **데이터 통계**뿐이었다. 격차가 실제로 해로운지는 **모델이 proprio를 어떻게 소비하는가**에 달려 있다 — 선형 투영 앞에 정규화가 있으면 상당히 흡수되고, 없으면 그대로 문제가 된다. 코드로 확인했다.
+
+**결과: 정규화가 없다. 구조적으로 확정된 문제다.**
+
+```python
+# soft_transformer.py:380  SoftPromptedTransformer.forward
+proprio_tokens = proprio.unsqueeze(1).expand(...)
+action_tokens  = torch.cat([action_with_noise, proprio_tokens, time_tokens], dim=-1)
+x = self.action_encoder(action_tokens, domain_id)   # DomainAwareLinear — 앞에 정규화 없음
+```
+
+`self.norm`(LayerNorm)은 **출력단에만** 있다(`:415`). 한 벡터에 다음이 섞인다.
+
+| 성분 | 크기 |
+|---|---|
+| `action_with_noise` (ACTION=`MEAN_STD`) | 약 ±1 |
+| `time_emb` | 약 ±1 |
+| **proprio s2 `yaw_angular_velocity`** (`IDENTITY`) | **±725** |
+| proprio s3 `hand_occupied` | 0 ~ 1 |
+
+`DomainAwareLinear`는 `xavier_uniform_` 초기화라 모든 입력 채널이 같은 스케일에서 출발한다. 따라서 **순전파에서 s2가 나머지를 2~3자리 압도**하고, 가중치 기울기가 입력 크기에 비례하므로 **s2 가중치에 약 700배 큰 기울기**가 걸린다. `hand_occupied` 같은 이산 신호는 수치적으로 묻힌다.
+
+**A안의 유일한 우려도 해소됐다**
+
+"사전학습이 `IDENTITY`인데 바꿔도 되는가"가 A안을 망설이게 한 지점이었으나, `DomainAwareLinear`가 **도메인별 가중치**(`nn.Embedding(num_domains, output*input)`)를 갖는다는 사실로 해소된다. 우리는 신규 도메인(`unity_serve_teleop_v2`)이므로 그 가중치는 **어차피 새로 학습된다.** 사전학습 도메인의 proprio 분포(실물 로봇 관절값)와 우리 분포(게임 속도·각속도)는 애초에 무관하다.
+
+→ **A안은 사전학습 자산을 훼손하지 않고, 데이터 재수집도 필요 없다**(디스크 기록값은 원시 단위 유지). 대가 없는 선택으로 확인됐다.
+
+**이 조사의 의미**: 통계만으로는 "격차가 크다"까지였고, 그것만으로는 무조치(C안)를 배제할 수 없었다. **모델이 그 값을 어떻게 쓰는지 확인하니 C안이 예측 가능한 실패가 됐다.** 팀 결정에 필요한 것은 숫자가 아니라 인과였다.
+
+### 🕒 [2026-07-29 10:05] - vla_spec v0.31 — #11 구조적 근거 및 A안 권고
+
+- **변경 목적**: #11을 팀 결정에 올리기 전, 상태 std 격차가 실제로 해로운지를 모델 구조로 확정한다
+- **수정/추가된 파일**:
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.30 → **v0.31**)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (수정 — 39단계 마일스톤 및 본 이력 추가)
+- **세부 변경점**:
+  - **§1.2.1**: "모델 구조 확인" 항목 신설 — proprio 소비 코드 인용, 입력 LayerNorm 부재(출력단만 존재), 한 벡터에 섞이는 성분별 크기표, `xavier_uniform_` 초기화에서의 순전파·역전파 영향, **A안의 대가 없음**(도메인별 가중치라 신규 도메인은 새로 학습) 근거. **A안 채택 권고**로 격상
+  - **§6 차단 항목 #11**: "잠정 권고" → **"A안 채택 권고, 근거 확보 완료"** 로 갱신하고 코드 위치·수치·대가 없음 근거를 요약 기재
+- **코드 변경 없음** (조사·문서 전용)
+- **후속**: ① **#11 팀 승인** → 파인튜닝 config에 `STATE: MEAN_STD` 반영 ② 씬 작업 3건(팀 공지 후) ③ 학습 스크립트 + RunPod 환경

@@ -78,6 +78,30 @@ namespace Scripts.VLA
         /// <summary>추론 구동 중 여부.</summary>
         public bool IsRunning { get; private set; }
 
+        /// <summary>정책에 전달되는 서브태스크 지시문 (vla_spec §3 화이트리스트 문형).</summary>
+        public string Instruction => _instruction;
+
+        /// <summary>
+        /// 지시문을 런타임에 교체한다. 평가 러너가 시드마다 타깃 번호를 바꿔야 하므로 필요하다(§5.4.2).
+        /// 인스펙터 고정값만으로는 롤아웃마다 다른 타깃을 지정할 수 없다.
+        /// </summary>
+        /// <remarks>
+        /// 화이트리스트 검증은 하지 않는다 — 문형 강제는 Qwen 출력 밸리데이터의 책임이다(§3).
+        /// 구동 중 호출하면 **다음 관측 전송분부터** 반영된다(이미 보낸 관측의 응답에는 영향 없음).
+        /// </remarks>
+        /// <returns>교체에 성공하면 true, 빈 값이라 거부하면 false.</returns>
+        public bool TrySetInstruction(string instruction)
+        {
+            if (string.IsNullOrWhiteSpace(instruction))
+            {
+                Debug.LogWarning("[VlaInferenceClient] 빈 지시문은 무시합니다.", this);
+                return false;
+            }
+
+            _instruction = instruction.Trim();
+            return true;
+        }
+
         // ─── 통신 ───
         private ClientWebSocket _socket;
         private CancellationTokenSource _cancellation;

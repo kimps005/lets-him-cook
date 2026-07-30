@@ -25,6 +25,22 @@ namespace Scripts.ServeMode
 
         public float elapsedSeconds;
 
+        // ── 단계 진단 계측 (§5.4.2) — "도달은 하는데 서빙이 0"일 때 어디서 막히는지 가른다
+        /// <summary>트레이를 한 번이라도 손에 넣었는가. false면 획득 단계에서 막힌 것이다.</summary>
+        public bool everHeldItem;
+
+        /// <summary>트레이를 처음 든 시각(초). 못 들었으면 -1.</summary>
+        public float firstHoldSeconds;
+
+        /// <summary>배선대까지 최소 수평 거리 — 트레이를 가지러 가긴 했는지 본다.</summary>
+        public float minDistanceToServingMat;
+
+        /// <summary>a4가 상승 에지로 발화한 횟수 — 상호작용 시도 자체가 없는지 본다.</summary>
+        public int interactFires;
+
+        /// <summary>조리 완료를 기다린 시간(초). 정책 성능이 아니라 게임 진행 대기이므로 채점에서 제외한다.</summary>
+        public float cookWaitSeconds;
+
         /// <summary>success / timeout / wrong_serve / target_lost / setup_failed</summary>
         public string terminationReason;
         public string detail;
@@ -49,6 +65,13 @@ namespace Scripts.ServeMode
     {
         [Header("판정 규격 (vla_spec §5.1)")]
         [Tooltip("도달 판정 반경(m). 게임 서빙 반경 2.5m와 별개 지표다.")]
+        /// <summary>개점 시각 — §5.4.4 조명 고정값. `TimeManager.OPEN_HOUR`가 private이라 여기서 복제한다.</summary>
+        private const float OPEN_HOUR = 10f;
+
+        /// <summary>배선대 이름과 그 앞 시작 오프셋(x, z). 홀 쪽으로 한 걸음 물러난 지점이다.</summary>
+        private const string SERVING_MAT_NAME = "ServingMat";
+        private static readonly Vector2 START_OFFSET_FROM_MAT = new Vector2(1.1f, -1.1f);
+
         [SerializeField] private float _reachRadiusMeters = 1.2f;
 
         [Tooltip("에피소드 타임아웃(초).")]
@@ -60,6 +83,9 @@ namespace Scripts.ServeMode
 
         [Tooltip("손님이 착석·주문할 때까지 기다리는 상한(초).")]
         [SerializeField] private float _orderWaitTimeoutSeconds = 20f;
+
+        [Tooltip("요리사 NPC가 음식을 배선대에 올릴 때까지 기다리는 상한(초). 이 대기는 채점에서 제외된다.")]
+        [SerializeField] private float _cookWaitTimeoutSeconds = 90f;
 
         [Header("연결")]
         [SerializeField] private ManualCustomerSpawner _spawner;
@@ -79,7 +105,13 @@ namespace Scripts.ServeMode
         /// <summary>롤아웃 1회를 수행한다. 코루틴이므로 <c>StartCoroutine</c>으로 호출한다.</summary>
         public IEnumerator RunRollout(int seed, Action<TeleopEvalResult> onDone)
         {
-            var result = new TeleopEvalResult { seed = seed, minDistanceMeters = float.PositiveInfinity };
+            var result = new TeleopEvalResult
+            {
+                seed = seed,
+                minDistanceMeters = float.PositiveInfinity,
+                minDistanceToServingMat = float.PositiveInfinity,
+                firstHoldSeconds = -1f
+            };
 
             if (!TryValidateSetup(out string setupError))
             {
@@ -126,6 +158,33 @@ namespace Scripts.ServeMode
             result.targetOrderNumber = target.Number;
             result.targetSeatId = ResolveSeatName(target);
 
+            // ── 조리 완료 대기 ──────────────────────────────────────────
+            // 서빙은 "음식이 배선대에 올라온 뒤"에 시작하는 태스크다. 주문 접수 직후에는 가져갈
+            // 트레이가 없어서, 그 시점에 정책을 돌리면 학습에 없던 "빈 배선대" 상황이 된다
+            // (2026-07-29 스모크: 배선대 1.3m까지 접근했으나 트레이 획득 0회·상호작용 0회).
+            // 레코더도 같은 조건에서 시작했다 — `TeleopTaskTracker.BeginServe`가 타깃 번호를 받고
+            // `TrayOrderTag.Number`가 일치하는 트레이를 집었을 때 접근 단계로 넘어간다.
+            float cookWaitStarted = Time.time;
+            while (FindReadyTray(target.Number) == null)
+            {
+                if (Time.time - cookWaitStarted >= _cookWaitTimeoutSeconds)
+                {
+                    result.terminationReason = "setup_failed";
+                    result.detail = $"{_cookWaitTimeoutSeconds}초 안에 주문 #{target.Number}의 음식이 배선대에 오르지 않았습니다.";
+                    onDone?.Invoke(result);
+                    yield break;
+                }
+                if (target.State == OrderState.Cancelled || target.Customer == null)
+                {
+                    result.terminationReason = "target_lost";
+                    result.detail = "조리 대기 중 타깃 주문이 취소되었습니다.";
+                    onDone?.Invoke(result);
+                    yield break;
+                }
+                yield return null;
+            }
+            result.cookWaitSeconds = Time.time - cookWaitStarted;
+
             if (!_policy.TrySetInstruction($"serve customer {target.Number}"))
             {
                 result.terminationReason = "setup_failed";
@@ -138,6 +197,10 @@ namespace Scripts.ServeMode
             _wrongServeDetail = string.Empty;
             _wrongServeHandler.WrongServeConfirmed += HandleWrongServe;
 
+            // 단계 진단용 참조 — 매 프레임 찾지 않도록 루프 밖에서 한 번만 확보한다.
+            AI_Movement movement = _policyRig.GetComponentInChildren<AI_Movement>();
+            GameObject servingMat = GameObject.Find(SERVING_MAT_NAME);
+
             try
             {
                 _policy.StartInference();
@@ -147,6 +210,22 @@ namespace Scripts.ServeMode
                 {
                     float elapsed = Time.time - started;
                     result.elapsedSeconds = elapsed;
+
+                    // 트레이 획득 여부 — 서빙이 안 될 때 "못 집은 것"인지 "집고도 못 준 것"인지 가른다
+                    if (movement != null && movement.IsHoldingItem && !result.everHeldItem)
+                    {
+                        result.everHeldItem = true;
+                        result.firstHoldSeconds = elapsed;
+                    }
+
+                    if (servingMat != null)
+                    {
+                        float matDistance = HorizontalDistance(_policyRig.position, servingMat.transform.position);
+                        if (matDistance < result.minDistanceToServingMat)
+                        {
+                            result.minDistanceToServingMat = matDistance;
+                        }
+                    }
 
                     // 도달 거리: 카메라 높이(2.35m) 영향을 배제하기 위해 **수평 거리**로 재고,
                     // 최소값을 누적한다 — 지나쳐 갔더라도 한 번 들어왔으면 도달로 본다(§5.1 접근 게이트).
@@ -194,6 +273,7 @@ namespace Scripts.ServeMode
             }
             finally
             {
+                result.interactFires = _policy.InteractFireCount;   // 정지 전에 읽어야 0으로 초기화되지 않는다
                 _wrongServeHandler.WrongServeConfirmed -= HandleWrongServe;
                 _policy.StopInference();
             }
@@ -230,16 +310,39 @@ namespace Scripts.ServeMode
             // 스포너가 이 이벤트를 구독해 잔여 손님을 despawn하고 _spawnedToday를 0으로 되돌린다.
             ServeModeReflection.RaiseEvent(tm, "DayStarted");
 
-            // 시각을 고정해 조명 조건을 롤아웃 간 동일하게 만든다.
-            // 주의: 시드가 고정하는 항목 목록(§5.4)에 조명·시각이 빠져 있다 — 여기서 상수로 고정한다.
-            ServeModeTimeBridge.JumpToOpen();
+            // 시각을 **무조건** 개점 시각으로 되돌린다 (§5.4.4 — 조명 조건 고정).
+            // `ServeModeTimeBridge.JumpToOpen()`을 쓰지 않는 이유: 그 함수는 `Phase != Open`일 때만
+            // 시계를 건드린다. 배치가 길어져 영업 중 시계가 17:30(주문 마감)을 넘기면 아무 일도 하지
+            // 않아, 이후 모든 롤아웃이 주문을 못 받고 setup_failed가 된다(2026-07-29 스모크에서 관측).
+            ServeModeReflection.SetAutoProperty(tm, "CurrentHour", OPEN_HOUR);
+            ServeModeReflection.SetAutoProperty(tm, "Phase", DayPhase.Open);
+            ServeModeReflection.SetField(tm, "_lastOrderNotified", false);
+
+            // 손에 든 트레이를 버린다 — 직전 롤아웃이 트레이를 든 채 끝나면 다음 롤아웃이
+            // "이미 트레이를 든 상태"로 시작해 학습 분포(빈손 시작)와 어긋난다.
+            AI_Movement movement = _policyRig != null ? _policyRig.GetComponentInChildren<AI_Movement>() : null;
+            if (movement != null && movement.IsHoldingItem)
+            {
+                PickupableItem held = movement.TakeHeldItem();
+                if (held != null)
+                {
+                    Destroy(held.gameObject);
+                }
+            }
         }
 
-        /// <summary>시드로 시작 yaw를 정한다. 앵커가 지정돼 있으면 위치도 함께 맞춘다.</summary>
+        /// <summary>
+        /// 시드로 시작 yaw를 정하고 위치를 시작 지점으로 되돌린다.
+        ///
+        /// **위치 복귀는 필수다.** 이전에는 앵커 미지정 시 현재 위치를 그대로 썼는데, 그러면 롤아웃이
+        /// 직전 롤아웃이 끝난 자리에서 시작한다. 정책이 홀 밖으로 벗어나면 그 이탈이 누적돼
+        /// 초기 조건이 통제되지 않는다(2026-07-29 스모크: 최소거리 2.47m → 37.51m로 단조 증가).
+        /// 기본 시작 지점은 **배선대 앞** — 학습 에피소드가 트레이 획득에서 시작하는 것과 같은 분포다.
+        /// </summary>
         private void ApplySeededStartPose()
         {
             float yaw = UnityEngine.Random.Range(0f, 360f);
-            Vector3 position = _startAnchor != null ? _startAnchor.position : _policyRig.position;
+            Vector3 position = _startAnchor != null ? _startAnchor.position : ResolveDefaultStart();
 
             // CharacterController가 붙어 있으면 직접 transform을 옮기기 전에 비활성화해야 위치가 반영된다.
             CharacterController controller = _policyRig.GetComponent<CharacterController>();
@@ -254,6 +357,53 @@ namespace Scripts.ServeMode
             {
                 controller.enabled = true;
             }
+        }
+
+        /// <summary>
+        /// 기본 시작 지점 — 배선대(`ServingMat`) 앞 홀 쪽으로 한 걸음. 씬 좌표를 하드코딩하지 않고
+        /// 배선대에서 유도해, 씬이 재배치돼도 따라간다. 못 찾으면 현재 위치를 쓰되 경고를 남긴다.
+        /// </summary>
+        private Vector3 ResolveDefaultStart()
+        {
+            GameObject mat = GameObject.Find(SERVING_MAT_NAME);
+            if (mat == null)
+            {
+                Debug.LogWarning(
+                    $"[EvalRunner] {SERVING_MAT_NAME}을 찾지 못해 현재 위치에서 시작합니다 — " +
+                    "롤아웃 간 초기 조건이 통제되지 않습니다.");
+                return _policyRig.position;
+            }
+
+            Vector3 p = mat.transform.position;
+            return new Vector3(p.x + START_OFFSET_FROM_MAT.x, _policyRig.position.y, p.z + START_OFFSET_FROM_MAT.y);
+        }
+
+        /// <summary>
+        /// 타깃 주문 번호가 붙은 트레이가 **배선대(빨간 매트) 위에** 올라와 있으면 반환한다 — 서빙 시작 신호다.
+        ///
+        /// 씬 전체에서 번호만 맞는 트레이를 찾으면 안 된다. 조리 전 트레이는 트레이 스테이션의
+        /// 슬롯(`Counter/TrayStation/ServingTray_*`)에 놓여 있고, 그것까지 세면 음식이 나오기 전에
+        /// 롤아웃이 시작된다 — 정확히 이전에 겪은 "빈 배선대" 문제의 재발이다.
+        /// `ServingMat.CurrentTray`가 매트에 실제로 올라온 트레이를 알려주므로 그것만 본다.
+        /// </summary>
+        private static ServingTray FindReadyTray(int orderNumber)
+        {
+            ServingMat[] mats = FindObjectsByType<ServingMat>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            foreach (ServingMat mat in mats)
+            {
+                ServingTray tray = mat != null ? mat.CurrentTray : null;
+                if (tray == null)
+                {
+                    continue;
+                }
+
+                TrayOrderTag tag = tray.GetComponent<TrayOrderTag>();
+                if (tag != null && tag.Number == orderNumber)
+                {
+                    return tray;
+                }
+            }
+            return null;
         }
 
         /// <summary>진행 중 주문 가운데 번호가 가장 작은 것을 타깃으로 삼는다(Random 비의존 결정론적 규칙).</summary>
@@ -280,12 +430,25 @@ namespace Scripts.ServeMode
 
         private static string ResolveSeatName(Order order)
         {
-            // 손님이 착석한 좌석 이름을 기록용으로 남긴다. 실패해도 채점에는 영향이 없다.
+            // 손님이 **배정받은** 좌석 이름을 기록한다. 실패해도 채점에는 영향이 없다.
+            //
+            // 이전 구현은 "손님과 가장 가까운 좌석"을 찾았는데, 타깃을 고르는 시점에 손님은 아직
+            // 주문대 앞에 서 있어 매번 주문대에서 가장 가까운 좌석(Seat_04_West)이 나왔다.
+            // 그 탓에 "시드가 좌석을 못 바꾼다"는 잘못된 결론을 냈다(2026-07-29).
+            // 배정 좌석은 Customer의 private 필드라 프로젝트 관례대로 리플렉션으로 읽는다.
             Customer customer = order.Customer;
             if (customer == null)
             {
                 return "unknown";
             }
+
+            Seat assigned = ServeModeReflection.GetField<Seat>(customer, "_seat");
+            if (assigned != null)
+            {
+                return assigned.name;
+            }
+
+            // 좌석 미배정(대기 줄) 손님은 위치 기준으로 물러선다 — 기록용이므로 근사치로 충분하다.
 
             Seat[] seats = FindObjectsByType<Seat>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             Seat nearest = null;

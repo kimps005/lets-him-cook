@@ -69,6 +69,9 @@ namespace Scripts.VLA
         [Tooltip("Active 잔여 틱이 이 값 이하로 떨어지면 새 관측을 전송한다 (청크 32 기준 절반 제안)")]
         [SerializeField] private int _refillThreshold = 16;
 
+        [Tooltip("청크가 도착하는 즉시 교체한다(권장). 끄면 액티브 소진 후 교체 — 낡은 계획을 끝까지 쓴다.")]
+        [SerializeField] private bool _swapOnArrival = true;
+
         [Tooltip("추론 시작/정지 토글 키")]
         [SerializeField] private KeyCode _toggleKey = KeyCode.T;
 
@@ -77,6 +80,9 @@ namespace Scripts.VLA
 
         /// <summary>추론 구동 중 여부.</summary>
         public bool IsRunning { get; private set; }
+
+        /// <summary>a4(interact)가 상승 에지로 발화한 누적 횟수 — 평가 계측용(§5.4.2).</summary>
+        public int InteractFireCount { get; private set; }
 
         /// <summary>정책에 전달되는 서브태스크 지시문 (vla_spec §3 화이트리스트 문형).</summary>
         public string Instruction => _instruction;
@@ -264,6 +270,7 @@ namespace Scripts.VLA
             _requestInFlight = false;
             _underflowTicks = 0;
             _stalenessSkippedTicks = 0;
+            InteractFireCount = 0;
             _prevInteractFiring = false;
             _prevYaw = _movement.transform.eulerAngles.y;
             _prevTickTime = Time.time;
@@ -312,9 +319,21 @@ namespace Scripts.VLA
 
         // ─────────────────────── 틱 소비 (이중 버퍼) ───────────────────────
 
-        /// <summary>한 제어 틱: Active에서 행동 1개를 적용하고, 소진 시 Next로 스왑한다.</summary>
+        /// <summary>한 제어 틱: Active에서 행동 1개를 적용하고, 필요 시 Next로 스왑한다.</summary>
         private void ApplyTick()
         {
+            // 도착 즉시 교체 — 낡은 계획을 끝까지 소비하지 않는다 (§2.2 차단항목 #2).
+            //
+            // 기존 규칙(액티브 소진 후 교체)은 새 청크를 버퍼에 재워두는 동안 그 청크가 늙게 만든다:
+            //   요청 → RTT 0.7초 → 도착 → 액티브 소진까지 대기 0.9초 → 스왑 시점에 1.6~2.3초 묵음
+            //   → staleness 규칙이 앞 16~23틱을 버려 30틱 중 7~14틱만 쓰였다.
+            // 2026-07-29 평가에서 초당 9틱이 폐기됐고, 정책은 약 2초 전 화면 기준으로 조작하고 있었다.
+            // 도착 즉시 교체하면 폐기가 RTT분(약 7틱)으로 줄고 늘 가장 신선한 계획을 쓴다.
+            if (_swapOnArrival && _nextChunk != null && HasUsableTicks(_nextChunk))
+            {
+                SwapToNextChunk();
+            }
+
             if (_activeChunk == null || _activeCursor >= _activeChunk.chunk_len)
             {
                 if (_nextChunk != null)
@@ -336,6 +355,17 @@ namespace Scripts.VLA
                 _activeChunk.chunk_len,
                 _activeCursor));
             _activeCursor++;
+        }
+
+        /// <summary>
+        /// 이 청크가 staleness 스킵을 적용하고도 실행할 틱이 남는지 — 남지 않으면 교체가 손해다
+        /// (지금 액티브를 버리고 즉시 언더플로에 빠진다).
+        /// </summary>
+        private bool HasUsableTicks(ChunkMessage chunk)
+        {
+            float elapsed = Time.time - chunk.capture_time;
+            int skip = Mathf.Clamp(Mathf.FloorToInt(elapsed * _tickHz), 0, chunk.chunk_len);
+            return skip < chunk.chunk_len;
         }
 
         /// <summary>Next 청크를 Active로 올리며, 캡처 후 경과한 틱만큼 앞부분을 스킵한다 (staleness 규칙).</summary>
@@ -366,6 +396,7 @@ namespace Scripts.VLA
             if (firing && !_prevInteractFiring)
             {
                 _movement.TryInteract();
+                InteractFireCount++;
             }
             _prevInteractFiring = firing;
         }
@@ -380,10 +411,15 @@ namespace Scripts.VLA
                 return;
             }
 
-            int remaining = _activeChunk != null ? _activeChunk.chunk_len - _activeCursor : 0;
-            if (_activeChunk != null && remaining > _refillThreshold)
+            // 도착 즉시 교체 모드에서는 **항상 요청 1건을 띄워둔다**(파이프라인). 버퍼 잔여를 보고
+            // 미루면 그만큼 다음 계획이 늦게 도착해, 도착 시점에 이미 낡아 있다.
+            if (!_swapOnArrival)
             {
-                return;
+                int remaining = _activeChunk != null ? _activeChunk.chunk_len - _activeCursor : 0;
+                if (_activeChunk != null && remaining > _refillThreshold)
+                {
+                    return;
+                }
             }
 
             if (_frameCapture == null)

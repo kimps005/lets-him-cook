@@ -5,6 +5,7 @@ using Scripts.ServeMode;
 using Scripts.VLA;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Editor
 {
@@ -24,27 +25,37 @@ namespace Editor
         private const string MENU_ROOT = "Tools/VLA 평가/";
 
         [MenuItem(MENU_ROOT + "스모크 10회 시작", priority = 0)]
-        private static void RunSmoke() => Launch(10);
+        private static void RunSmoke() => Launch(10, oracleHint: false);
 
         [MenuItem(MENU_ROOT + "게이트 100회 시작", priority = 1)]
-        private static void RunGate() => Launch(100);
+        private static void RunGate() => Launch(100, oracleHint: false);
+
+        // oracle 진단(ai_prd §4.8): 정답 시각 힌트를 지시문에 합성해 실패 원인(인지 vs 제어)을
+        // 격리한다. **진단 전용** — 이 결과를 게이트 수치로 집계하면 안 된다.
+        [MenuItem(MENU_ROOT + "스모크 10회 (oracle 힌트) 시작", priority = 2)]
+        private static void RunSmokeOracle() => Launch(10, oracleHint: true);
 
         [MenuItem(MENU_ROOT + "배관만 조립 (수동 확인용)", priority = 20)]
         private static void AssembleOnly() => Assemble(out _, out _);
 
-        private static void Launch(int rollouts)
+        private static void Launch(int rollouts, bool oracleHint)
         {
             if (!Assemble(out TeleopEvalRunner runner, out TeleopEvalBatch batch))
             {
                 return;
             }
 
+            // 하네스 오브젝트가 플레이 세션 동안 살아남으므로, oracle 플래그는 **매번 명시 설정**한다.
+            // 켠 채로 두면 다음 일반 스모크가 oracle 상태를 물려받아 게이트 수치가 오염된다.
+            SetField(runner, "_oracleHintEnabled", oracleHint);
+
+            string suffix = oracleHint ? "_oracle" : string.Empty;
             string path = Path.Combine(
                 Application.persistentDataPath,
-                $"teleop_eval_{rollouts}회_{System.DateTime.Now:yyyyMMdd_HHmmss}.json");
+                $"teleop_eval_{rollouts}회{suffix}_{System.DateTime.Now:yyyyMMdd_HHmmss}.json");
             batch.Configure(runner, rollouts, path);
             batch.StartBatch();
-            Debug.Log($"[EvalLauncher] {rollouts}회 배치 시작 — 리포트 예정 경로: {path}");
+            Debug.Log($"[EvalLauncher] {rollouts}회 배치 시작{(oracleHint ? " (oracle 힌트)" : "")} — 리포트 예정 경로: {path}");
         }
 
         /// <summary>필요한 컴포넌트를 찾아 붙이고 참조를 연결한다.</summary>
@@ -106,6 +117,8 @@ namespace Editor
             // 카메라 컴포넌트는 **끈 채로 둔다** — 관측은 ObservationFrameCapture가 camera.Render()로
             // 수동 렌더한다. 켜면 게임 뷰에 중복 렌더가 걸려 비용만 는다.
 
+            MatchRecordingSilhouette(rig);
+
             GameObject harness = GameObject.Find(HARNESS_NAME) ?? new GameObject(HARNESS_NAME);
             var policy = harness.GetComponent<VlaInferenceClient>() ?? harness.AddComponent<VlaInferenceClient>();
             runner = harness.GetComponent<TeleopEvalRunner>() ?? harness.AddComponent<TeleopEvalRunner>();
@@ -119,10 +132,118 @@ namespace Editor
             SetField(runner, "_policy", policy);
             SetField(runner, "_policyRig", rig.transform);
             SetField(runner, "_wrongServeHandler", wrongServe);
+            // oracle 힌트의 가시성 판정 카메라 = 관측 카메라. 다른 카메라를 쓰면 판정 기하가
+            // 모델이 보는 프레임과 어긋나 힌트 의미가 학습 때와 달라진다.
+            SetField(runner, "_hintCamera", observation);
 
             Debug.Log($"[EvalLauncher] 조립 완료 — 리그={rig.name}, 카메라={observation.name}, 서버는 " +
                       "serve_xvla 기본 주소(ws://127.0.0.1:8765/infer)를 사용합니다.");
             return true;
+        }
+
+        /// <summary>
+        /// 관측 프레임의 자기 그림자를 녹화 조건과 일치시킨다 (2026-07-30 실측으로 발견한 갭).
+        ///
+        /// **녹화**: 조종 대상은 `Player`이고, `Player_BodyVisibility`가 1인칭에서 스킨을
+        /// `ShadowsOnly`로 바꾼다 — 몸은 안 보이지만 **그림자는 바닥에 드리운다**.
+        /// 한편 `TeleopWorkerRig`는 활성 스킨이 하나도 없어 씬에서 완전히 투명했다.
+        ///
+        /// **평가(수정 전)**: 조종 대상이 `TeleopWorkerRig`인데 스킨이 없어 그림자가 아예 없었다.
+        /// 같은 좌표·같은 자세로 렌더해 비교한 결과 아래를 볼수록 갈라졌다 —
+        /// 아래 15°에서 평균 4.48/255, 아래 35°에서 **7.65/255·픽셀 32%**가 어긋났고,
+        /// 차이가 몰린 곳이 배선대(빨간 매트)와 그 앞 바닥, 즉 트레이 획득 구간의 화면이다.
+        /// (근접평면 0.3↔0.05 차이는 같은 실측에서 0.07/255였으므로 건드리지 않는다.)
+        ///
+        /// 따라서 두 리그의 역할을 녹화와 **대칭**으로 맞춘다.
+        ///   조종 대상(TeleopWorkerRig) → 녹화 때 Player가 입던 스킨을 켜고 `ShadowsOnly`
+        ///   비조종 대상(Player)        → 렌더러를 끄고 그림자도 남기지 않는다
+        ///
+        /// `ServeModeCharacterSwap`(본편 런타임 경로) 대신 여기서 처리하는 이유: 거기서 스킨을 켜면
+        /// `TeleopWorkerRig`가 씬에 상시 보이게 되어 **향후 녹화 프레임에 엉뚱한 NPC로 찍힌다.**
+        /// 평가 전용 조립에 두면 되돌리기가 "플레이 중지"로 끝난다.
+        /// </summary>
+        private static void MatchRecordingSilhouette(GameObject rig)
+        {
+            var player = Object.FindFirstObjectByType<Player_Movement>();
+            if (player == null)
+            {
+                Debug.LogWarning("[EvalLauncher] Player를 찾지 못해 그림자 조건을 맞추지 못했습니다 — " +
+                                 "관측이 학습 분포와 어긋납니다.");
+                return;
+            }
+
+            // 녹화 실루엣의 정체는 "그 시점 Player의 활성 스킨"이다. ServeModeCharacterSwap이 런타임에
+            // 이식하므로 이름을 상수로 박지 않고 실제 활성 스킨에서 읽는다.
+            GameObject recordedSkin = FindActiveSkinRoot(player.transform);
+            if (recordedSkin == null)
+            {
+                Debug.LogWarning("[EvalLauncher] Player의 활성 스킨을 찾지 못했습니다 — " +
+                                 "ServeModeCharacterSwap이 아직 돌지 않았을 수 있습니다(플레이 시작 직후 확인).");
+                return;
+            }
+
+            Transform rigSkin = rig.transform.Find(recordedSkin.name);
+            if (rigSkin == null)
+            {
+                Debug.LogWarning($"[EvalLauncher] TeleopWorkerRig에 {recordedSkin.name} 스킨이 없어 " +
+                                 "그림자 실루엣을 일치시키지 못했습니다.");
+                return;
+            }
+
+            // 몸은 **사람에게 보이게** 켠다(On). 관측 카메라에서의 숨김(학습 분포 유지)은
+            // ServeModeObservationBodyMask가 그 카메라의 렌더 순간에만 ShadowsOnly로 바꿔 처리한다 —
+            // 전 카메라 ShadowsOnly(이전 방식)는 관전자에게 유령이라 실행 관찰이 불가능했다.
+            rigSkin.gameObject.SetActive(true);
+            Renderer[] rigRenderers = rigSkin.GetComponentsInChildren<Renderer>(true);
+            foreach (Renderer renderer in rigRenderers)
+            {
+                renderer.enabled = true;
+                renderer.shadowCastingMode = ShadowCastingMode.On;
+            }
+
+            UnityEngine.Camera observationCamera = FindObservationCamera();
+            if (observationCamera != null)
+            {
+                var mask = observationCamera.GetComponent<ServeModeObservationBodyMask>()
+                    ?? observationCamera.gameObject.AddComponent<ServeModeObservationBodyMask>();
+                mask.Initialize(observationCamera, rigRenderers);
+            }
+            else
+            {
+                Debug.LogWarning("[EvalLauncher] 관측 카메라를 찾지 못해 몸 마스크를 걸지 못했습니다 — " +
+                                 "관측 프레임에 학습에 없던 자기 몸이 찍힙니다.");
+            }
+
+            // 비조종 리그는 완전히 감춘다. `Player_BodyVisibility`는 shadowCastingMode만 만지므로
+            // enabled를 끄는 것과 충돌하지 않는다 (매 프레임 되살려 놓지 않는다).
+            int hidden = 0;
+            foreach (Renderer renderer in player.GetComponentsInChildren<Renderer>(true))
+            {
+                renderer.enabled = false;
+                hidden++;
+            }
+
+            Debug.Log($"[EvalLauncher] 그림자 실루엣 정렬 — TeleopWorkerRig가 {recordedSkin.name}" +
+                      $"(ShadowsOnly)를 착용, Player 렌더러 {hidden}개 숨김.");
+        }
+
+        /// <summary>rig 아래에서 켜져 있는 스킨의 최상위 컨테이너(rig 루트 직계 자식)를 찾는다.</summary>
+        /// <remarks><see cref="ServeModeCharacterSwap"/>의 동명 함수와 같은 규약이다.</remarks>
+        private static GameObject FindActiveSkinRoot(Transform rig)
+        {
+            foreach (SkinnedMeshRenderer renderer in rig.GetComponentsInChildren<SkinnedMeshRenderer>(false))
+            {
+                Transform current = renderer.transform;
+                while (current.parent != null && current.parent != rig)
+                {
+                    current = current.parent;
+                }
+                if (current.parent == rig)
+                {
+                    return current.gameObject;
+                }
+            }
+            return null;
         }
 
         /// <summary>관측 카메라를 찾는다 — 비활성 컴포넌트라 이름으로 뒤진다.</summary>

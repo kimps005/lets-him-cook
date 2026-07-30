@@ -2379,3 +2379,119 @@ Phase 1이 요구한 씬 변경(`VlaInferenceClient` 배치)을 **에디터 메�
   - **§1.1.8 #12 해소**: 관측 프레임 상하 방향 정상 확인(천장이 위)
 - **미결**: ① `ServingMat.CurrentTray` 기준 재측정 ② 조리 완료 트레이를 누가 배선대에 올리는지 확인 ③ 계측 기준점을 타깃 트레이로 정정 ④ 게이트 100회
 - **운영 교훈**: 플레이 모드 중 스크립트 수정·`execute_code`는 도메인 리로드로 런타임 조립분을 파괴한다(배치 10회 손실). 실행 중에는 콘솔 읽기만 한다
+
+### 🕒 [2026-07-30 01:35] - 조리·배선 규약 확인 (평가 미결 항목 해소)
+
+- **변경 목적**: 평가 러너가 조리 완료 트레이를 기다리는 것이 맞는지, 아니면 요리사 역할을 대행해야 하는지 확정한다
+- **수정/추가된 파일**: [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §5.4.5 "조리·배선 규약" 추가)
+- **세부 변경점**:
+  - **ServeMode에서는 주문 접수 후 몇 초 뒤 트레이가 자동으로 배선대에 올라온다** → 러너는 기다리기만 하면 되고, 현재 구현(`ServingMat.CurrentTray` 대기)이 정확하다. 요리사 대행 코드는 불필요
+  - **실제 게임플레이는 플레이어가 직접 조리해 올린다** — 평가 환경과 다르다. 도달률·서빙률은 "트레이가 준비된 상태" 전제의 수치임을 명시
+  - **학습분 239편도 ServeMode 녹화**이므로 학습·평가가 같은 조건을 공유한다(분포 불일치 없음)
+- **코드 변경 없음** (확인·문서 전용)
+
+### 🕒 [2026-07-30 02:30] - 평가 재측정 시도 — 하네스 결함 2건 추가 발견·수정, 리그 동일성 재확인
+
+- **변경 목적**: `ServingMat.CurrentTray` 기준으로 도달률을 재측정한다
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정 — 결함 #5·#6)
+- **세부 변경점(결함 2건)**:
+  - **#5 배선대·배식 대기열 미정리**: `ResetHall`이 손님만 정리했다. `OrderManager.HandleDayStarted`는 **번호만 리셋**하고 주문 큐를 비우지 않으며 `ServingCounterManager`는 `DayStarted`를 **구독하지 않는다.** 그 결과 주문이 누적(대기 10건)되고 이전 롤아웃 트레이가 선입선출 큐 앞자리를 막아 타깃 트레이가 매트에 오르지 못했다 → 조리 대기 90초 타임아웃. 게임 자신의 정리 절차인 **`ServingCounterManager.CollectAllTraysToStack()`** 을 리셋에 추가
+  - **#6 손에 든 트레이 파괴가 배식을 깨뜨렸다**: 리셋에서 `Destroy(held)`로 처리했더니 배식 디스패처가 그 인스턴스를 참조한 채 돌아 `"destroyed but you are still trying to access it"` 예외로 배식이 중단됐다. 트레이는 게임의 유한한 풀에서 나오므로 파괴 자체가 부적절하다 → **`TrayStation.ReturnTrayFrom(actor)`**(게임 자신의 반납 경로)로 교체, 실패 시에만 씬 밖으로 치운다
+- **관측 — "트레이를 들면 주행이 무너진다"**: 빈손 회차의 손님 최소거리는 0.02~1.12m인데 트레이를 든 회차는 1.97·2.50·9.35m였다. 다만 표본이 3~4회이고 #5·#6 결함과 섞여 있어 **결론 보류**
+- **리그 동일성 재확인 (사용자 가설 검증)**: 녹화는 `Player`, 평가는 `TeleopWorkerRig`이므로 카메라 높이 차이를 의심했으나 실측 결과 **완전 동일**했다 — `root.y=0.033 / anchor.local.y=2.350 / anchor.world.y=2.383 / cc.height=1.90 / center.y=0.95` 양쪽 일치. 손 뼈대(`Hand_Right_jnt`)의 카메라 기준 상대 위치도 `(0.676, −1.298, −0.150)` vs `(0.656, −1.298, −0.150)`로 x 2cm 차이뿐이다. **카메라 높이·손 자세 가설 모두 기각**
+- **다음 세션 시작점**: 결함 #5·#6 수정본으로 스모크 10회 재실행 → 트레이를 든 상태의 주행 성적을 표본 충분히 확보해 판정
+
+---
+
+## 📌 42단계: 학습·추론 부호/그림자 갭 실측 확정과 평가 하네스 안정화
+
+### 사용자 지시 프롬프트
+
+> 서브모드씬에서 이제 우리가 평가러너를 돌려야 하잖아 근데 우리가 녹화할때는 플레이어로 해서 녹화를 했으면 평가 러너를 돌릴때도 플레이어로 해서 돌려야 하는거 아니야? 플레이어 캐릭터를 복제해서 거기에 넣고 카메라도 플레이어 카메라랑 똑같이 복사해서 넣으면 녹화했던 환경이랑 똑같아서 문제점을 찾는데 더 쉬울거 같은데
+> / A/B/C 먼저 돌려줘 / ①④ 수정하고 스모크 10회 다시 돌려줘 / step_030000으로 진행해 / 2 → 1 순서로 진행해줘 / 응 하네스 수정하고 계측 추가해서 다시 돌려줘 / 응 진행해줘
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**"플레이어 복제" 제안의 검증 — 방향은 옳았고 실현형이 달랐다**
+
+복제는 3중으로 불가함을 확인했다: ① `Player_Movement`는 `Input.GetAxis` 직독이라 정책이 주입할 API가 없다 ② `TeleopEpisodeRecorder`의 유일성 검증 3건(`Player_Movement`/`Player_ItemPickup`/`CameraRig` 각 1개)이 깨져 녹화가 불가능해진다 ③ `ServingTray` 등의 싱글턴 캐싱(`FindFirstObjectByType` + `Camera.main`)이 비결정적으로 엉킨다. 대신 **"녹화 환경과 같게"의 실현형 = 눈·손 규약의 1:1 정렬**로 재정의하고 A/B/C 삼중 측정으로 갭을 실측했다.
+
+**A — s4 부호 확정 (33,901프레임 전량, 쿼터니언 역산 회귀)**
+
+- s4 ↔ 실제 앙각: 상관 **−1.0000** → 데이터는 "양수=아래" 확정 (§1.2.2 유지)
+- a3 ↔ Δ앙각: 상관 **+0.74** → **a3는 "양수=위"가 맞았다** — §1.2.2가 a3까지 반대로 본 것은 과잉 일반화였음을 정정
+- 핵심 발견: 레코더는 `CameraRig`(양수=아래), 추론은 `AICameraRig.PitchDegrees`(양수=위)를 써서 **추론 s4가 학습 대비 부호 반대**. `STATE: MEAN_STD` 통계(mean +9.64, std 10.02)로 환산하면 아래 20° 자세에서 **약 4σ 오염**이 매 관측 들어가고 있었다
+- 리플레이 교차 검증: 이 부호 오류만으로 pitch 오차 = 2·|s4|가 되어 **367편 전량이 허용 오차 1°를 통과 불가**(중앙값 47.8°). 실재생 1편의 보고값 38.406°가 산술로 소수점까지 재현됨
+
+**B — 눈은 픽셀 단위로 동일, 그림자만 달랐다**
+
+같은 포즈 렌더 비교: near clip 정렬 시 **평균 차이 0.00/255**. 유일한 실질 갭은 **자기 그림자** — 녹화는 Player 스킨이 `ShadowsOnly`로 그림자를 남기는데 평가 리그는 활성 스킨 0개. 아래 35°에서 픽셀 32% 차이(배선대·바닥 집중). near 0.3 차이는 0.07/255로 기각, JPEG q85 왕복은 1.44/255로 수용.
+
+**C — 리플레이 실측: 명령 재현은 완벽, pitch 오차는 부호 산술로 전액 설명**
+
+성공 에피소드 재생 결과 interact 발화 틱 완전 일치·actionMismatch 0. yaw 2.806°는 해당 에피소드의 a2 클램프 손실 총량 2.81°와 일치(라벨링 규약이지 리그 문제 아님). 가속 프로파일 우려는 기각 — 정지→전진 353건에서 s0이 첫 틱부터 3.500(스무딩이 10Hz 해상도에서 포화).
+
+**수정 4건 + 평가 전용 조립 원칙**
+
+① `VlaInferenceClient` s4 부호 정렬(1줄) ② `TeleopReplayPlayer` 시작 복원·종단 비교에 `ToSemanticPitch` 변환 ③ `TeleopEvalLauncher.MatchRecordingSilhouette` — 조종 리그에 `CH_Waitress`를 `ShadowsOnly` 착용 + Player 렌더러 숨김(본편 `ServeModeCharacterSwap`에 넣으면 녹화 프레임에 NPC로 찍히므로 평가 조립에 한정) ④ `.gitignore`에 `/runs/`(체크포인트 3.5GB 커밋 방지).
+
+**하네스 결함 2차 4건(#5~#8) — 측정 도구 자체가 멈추던 것들**
+
+A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하는 wedge를 발견, 4겹으로 차단했다: 틱 예외 격리+커서 재검사(#5), 배치의 자식 코루틴 분리+벽시계 상한 240초+`AbortRollout`(#6), 통계 로그 도배 차단(#7), async `StartInference`의 카운터 리셋 순서로 생긴 유령 발화(#8 — 유령 거리값이 직전 롤아웃 발화 수와 정확히 일치함을 검산으로 확정).
+
+**계측 확장과 병목 재정의**
+
+`heldTargetTray`/`firstHeldItemName`/`cookWaitSeconds`/`detail`/발화 시점 스냅샷(`firesHoldingTargetTray`·`minFireDistance`·`fireLog`)을 추가했다. 결과: 트레이 획득 7/10·손님 근접 0.74~1.25m은 각각 성립하는데 **서빙 반경 2.5m 내 트레이 보유 발화가 0회** — seed 900000의 최초 오배달(타깃 트레이를 들고 10m 지점 발화 → 그 자리 손님에게 서빙 확정)로 기계장치 전체가 작동함이 입증됐다. 실패는 배관이 아니라 "누구 앞에서 누르는가"라는 정책 판단으로 좁혀졌다(§8 사다리 영역). 부수 확정: `setup_failed`는 조리 대기 90초 타임아웃이며 요리사 NPC 타이밍은 시드로 고정되지 않는다.
+
+**모델 스택 순서 질의 응답 (PRD §6 근거)**
+
+"3종(STT·VLM·VLA)을 다 넣고 테스트하지 않는 이유"에 대해: PRD §6이 VLA 단독 검증(3단계)을 Qwen(5)·Whisper(6) 연결보다 앞에 두는 이유를 정리했다 — ① Qwen 연결은 지시문 문자열의 생산 주체만 바꾸고 VLA 입력 분포를 바꾸지 않는다(기본 경로가 힌트 `unavailable`) ② 로컬 8GB로는 3종 동거가 물리적으로 불가(A40 48GB 필요) ③ §11 손절 지점이 3단계에 설계돼 있다. 단 지연 임계값 동결·30분 게이트·타깃 소실 대응은 통합(5~7단계)에서만 가능함을 병기.
+
+### 🕒 [2026-07-30 15:10] - 부호·그림자 수정과 하네스 안정화, 계측판 스모크 완료
+
+- **변경 목적**: 42단계 상기 결정의 구현 — 학습·추론 관측 정렬, 평가 하네스의 자기 방어, 서빙 0% 원인의 계측 확정
+- **수정/추가된 파일**:
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정 — s4 부호 정렬, 틱 예외 격리, 커서 범위 재검사, 요청 3초 워치독, 로그 도배 차단, 카운터 리셋 순서)
+  - [TeleopReplayPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopReplayPlayer.cs) (수정 — `ToSemanticPitch` 변환 2곳)
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (수정 — `MatchRecordingSilhouette` 그림자 실루엣 정렬)
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정 — 타깃 트레이·발화 스냅샷 계측, `AbortRollout`)
+  - [TeleopEvalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalBatch.cs) (수정 — 자식 코루틴+벽시계 워치독, 신규 필드 로그·JSON, `detail` 이스케이프)
+  - [.gitignore](file:///C:/mainproject/.gitignore) (수정 — `/runs/` 제외)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — v0.34: §1.2.2 재실측 정정, §5.4.3 실측 보강, §5.4.5 2차 실측·하네스 결함 2차)
+- **세부 변경점**:
+  - 체크포인트 `t1/step_030000`(3.28GB)을 Modal 볼륨에서 회수, `train_meta.json`으로 `STATE: MEAN_STD`·`ACTION: IDENTITY`(#11 A안 반영) 확인. 정규화 통계의 s4 분포(mean +9.64)가 부호 진단을 교차 확인
+  - 스모크 3회 실측: 수정 전 도달 70%/아이템 1/10/발화 5회 → 수정 후 30~50%/5~7/10/41회. 도달률 변동은 추론 타이밍 비결정성에 의한 노이즈(같은 구성 2회가 30↔50%), 아이템 획득·발화 증가는 일관 재현
+  - 최초 오배달 1건 관측(seed 900000) — 서빙 기계장치 전체 작동 입증
+  - `TeleopActionChunk.At`의 `[0, 0)` 예외는 스왑 직후 커서=chunk_len 경로로 재현 가능성 확인(가드 추가). 근본 원인의 완전 확정은 미해결로 남김
+- **미결**: ① s4 부호 단독 효과 A/B(진행 중 — A 조건 배치 실행 중) ② 발화 위치 정책 문제는 §8 사다리(데이터 증량/Qwen 힌트) 결정 필요 ③ 조리 대기 타임아웃(시드 비고정)으로 롤아웃 2/10 손실 — 상한 연장 또는 요리사 NPC 대기 로직 검토
+
+### 🕒 [2026-07-30 15:30] - s4 부호 단독 효과 A/B 완료 — 발화 4배·획득 2배, 도달률 무관
+
+- **변경 목적**: 42단계 미결 ① 해소 — 부호 수정의 효과를 다른 변경(러너 개선·그림자·계측)과 분리해 측정한다
+- **수정/추가된 파일**:
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정 — A 측정용 부호 원상 후 **복원 완료**, 컴파일 확인)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §5.4.5에 A/B 결과표 추가)
+- **세부 변경점 (측정 결과, 시드 900000~900009 동일·코드 차이 s4 한 줄)**:
+  - A(버그)  : 도달 50% · 아이템 3/10 · 발화 5롤아웃 10회 · 서빙 0
+  - B(수정)×2: 도달 30/50% · 아이템 5/10·7/10 · 발화 8롤아웃 41회·41회 · 서빙 0
+  - **판정**: 도달률은 부호 무관(노이즈 대역 내). **발화 총량 4배·아이템 획득 약 2배가 B 2회에서 동일 재현** — 부호 수정은 상호작용 관여를 실질 개선. 서빙 0%(근거리 발화 부재)는 양쪽 동일 잔존 → §8 사다리 대상
+  - #8(유령 발화) 수정 검증: A 실행에서 t=0.0 유령 소멸, 발화 수 = 로그 항목 수 전 롤아웃 일치
+  - 부수 관측: A에서 `CupEmpty` 오픽업 1건(seed 900006) — 무조준 픽업 오작동의 첫 실측, 단 1건이라 조준 픽업 구현은 보류 유지
+
+### 🕒 [2026-07-30 16:10] - 지시문 형식 결함 수정, oracle 진단 완료 — 판정: 제어 문제, 사다리 1칸
+
+- **변경 목적**: 서빙 0%의 원인을 §4.8 oracle 진단으로 인지 vs 제어로 격리하고, 사다리 칸을 결정한다
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정 — 지시문에 `VISUAL_HINT` 접미사 상시 포함, oracle 힌트 계산·계측)
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (수정 — oracle 메뉴, 몸 마스크 부착, 힌트 카메라 배선)
+  - [TeleopEvalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalBatch.cs) (수정 — `hintStats` 로그·JSON)
+  - [ServeModeObservationBodyMask.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeObservationBodyMask.cs) (신규 — 관측 카메라 렌더 순간에만 몸 숨김, 관전·출시용)
+  - [vla_spec.md](file:///C:/mainproject/vla_spec.md) (수정 — §5.4.5 형식 결함·oracle 진단 기록)
+- **세부 변경점**:
+  - **지시문 형식 결함**: 학습은 항상 `{task} VISUAL_HINT={hint}` 합성(unavailable 포함) — 평가의 접미사 없는 문자열은 학습 분포 밖이었다. 수정 후 두 실행에서 **최초 서빙 성공 각 1건**(접미사 없는 40롤아웃 누적 0건 대비)
+  - **oracle 진단(n=10 ×2)**: 대조군(unavailable) 서빙 1/10 ↔ oracle(정답 힌트) 서빙 1/10 — **정답 위치를 알려줘도 서빙이 뚫리지 않는다**
+  - **판정: 제어(행동) 문제 → 사다리 1칸(데이터 증량).** 결핍 행동 = "타깃 트레이를 든 채 접근 유지 + 2.5m 내 발화"(oracle 900003: 트레이 보유 발화 21회 전부 18~25m 원거리). 한계 병기: 힌트 72~89% not_visible(탐색 유도 불가), oracle의 100% 정답 비율은 학습 30%와 다름
+  - 관전 개선: AI 몸이 사람 화면에 보이고 관측에는 안 들어가는 마스크 방식으로 전환(유령 문제 해소, 출시 동작과 동일 원리)
+  - 부수: 체크포인트 무결성 검증 1건 — "t1이 pos_weight=100으로 덮어써졌다"는 대화 내 미확인 주장(출처 불명)을 실측으로 반박(로컬 train_meta pos_weight=46.089, t1_backup 부재). 오늘 결과 유효
+- **미결**: ① 사다리 1칸 실행 계획(2차 트랜치 구성 — 서빙 접근 구간 보강)은 팀 결정 필요 ② 조리 대기 간헐 실패(매 배치 1~2회, 시드 비고정) 원인 미확정 ③ 오픽업 2건 누적(CupEmpty·Potato) — 조준 픽업 재론 여지

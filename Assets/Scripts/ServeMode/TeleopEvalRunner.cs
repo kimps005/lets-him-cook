@@ -26,17 +26,57 @@ namespace Scripts.ServeMode
         public float elapsedSeconds;
 
         // ── 단계 진단 계측 (§5.4.2) — "도달은 하는데 서빙이 0"일 때 어디서 막히는지 가른다
-        /// <summary>트레이를 한 번이라도 손에 넣었는가. false면 획득 단계에서 막힌 것이다.</summary>
+        /// <summary>
+        /// **아무 아이템이든** 한 번이라도 손에 넣었는가. false면 획득 단계에서 막힌 것이다.
+        /// 종류를 가리지 않으므로 이것만 보고 "트레이를 들었다"고 읽으면 안 된다 —
+        /// 타깃 트레이 여부는 <see cref="everHeldTargetTray"/>가 따로 답한다.
+        /// </summary>
         public bool everHeldItem;
 
-        /// <summary>트레이를 처음 든 시각(초). 못 들었으면 -1.</summary>
+        /// <summary>아이템을 처음 든 시각(초). 못 들었으면 -1.</summary>
         public float firstHoldSeconds;
+
+        /// <summary>
+        /// 처음 손에 넣은 아이템의 이름. 정책이 배선대 앞에서 무엇을 집는지 보려고 남긴다.
+        ///
+        /// 필요한 이유: `AI_Movement.TryPickup`은 **조준을 보지 않고 가슴높이 구체 2m 최근접**을 집는데,
+        /// 녹화(`Player_ItemPickup`)는 **화면 중앙 조준 레이 + 수평 3m**로 대상을 정했다. 두 규약이 달라
+        /// 정책이 타깃 트레이 대신 옆의 다른 아이템을 집을 수 있고, 그러면 손은 찼는데 서빙은
+        /// 영원히 실패한다(`ServingTray.TryServeFrom`이 번호·구성을 대조하므로).
+        /// </summary>
+        public string firstHeldItemName;
+
+        /// <summary>
+        /// 타깃 주문 번호가 붙은 <see cref="ServingTray"/>를 한 번이라도 들었는가.
+        /// 서빙이 성립할 수 있는 유일한 손 상태이므로, 이것이 false면 서빙 0은 당연한 결과다.
+        /// </summary>
+        public bool everHeldTargetTray;
+
+        /// <summary>타깃 트레이를 처음 든 시각(초). 못 들었으면 -1.</summary>
+        public float targetTrayHoldSeconds;
 
         /// <summary>배선대까지 최소 수평 거리 — 트레이를 가지러 가긴 했는지 본다.</summary>
         public float minDistanceToServingMat;
 
         /// <summary>a4가 상승 에지로 발화한 횟수 — 상호작용 시도 자체가 없는지 본다.</summary>
         public int interactFires;
+
+        // ── 발화 시점 스냅샷 (2026-07-30 추가)
+        // 기존 계측은 `minDistanceMeters`(롤아웃 전체 최소값)와 `interactFires`(총 횟수)가
+        // **서로 다른 시점**의 값이라, "트레이를 들고 손님 앞에서 눌렀는데 실패"인지
+        // "손님 근처엔 갔지만 누른 건 다른 곳에서"인지 구분할 수 없었다. 그 공백을 메운다.
+
+        /// <summary>타깃 트레이를 손에 든 상태로 발화한 횟수. 서빙이 성립할 수 있었던 시도 수다.</summary>
+        public int firesHoldingTargetTray;
+
+        /// <summary>발화 시점의 타깃 손님까지 수평 거리 중 최소값. 발화 이력이 없으면 -1.</summary>
+        public float minFireDistanceMeters;
+
+        /// <summary>발화 순간의 상태를 사람이 읽을 수 있게 앞쪽 몇 건만 압축 기록한다.</summary>
+        public string fireLog;
+
+        /// <summary>oracle 힌트 프레임 분포 요약 (예: "left 23% center 41% ..."). 미사용 시 빈 문자열.</summary>
+        public string hintStats;
 
         /// <summary>조리 완료를 기다린 시간(초). 정책 성능이 아니라 게임 진행 대기이므로 채점에서 제외한다.</summary>
         public float cookWaitSeconds;
@@ -72,6 +112,23 @@ namespace Scripts.ServeMode
         private const string SERVING_MAT_NAME = "ServingMat";
         private static readonly Vector2 START_OFFSET_FROM_MAT = new Vector2(1.1f, -1.1f);
 
+        /// <summary>발화 로그의 문자 수 상한 — 발화가 수십 회라 전부 적으면 리포트 한 줄이 못 읽게 길어진다.</summary>
+        private const int MAX_FIRE_LOG_LENGTH = 400;
+
+        // ── 힌트 규약 (§4.7 / train_xvla.py와 단일 의미) ──
+        // 학습은 지시문을 **항상** 이 템플릿으로 합성했다(unavailable 포함). 접미사 없는
+        // `serve customer N`은 학습에 존재하지 않는 문자열이므로 평가도 반드시 이 형식을 쓴다.
+        private const string HINT_TEMPLATE = "serve customer {0} VISUAL_HINT={1}";
+        private const string HINT_UNAVAILABLE = "unavailable";
+        private const string HINT_NOT_VISIBLE = "not_visible";
+
+        /// <summary>
+        /// 손님 힌트 조준 높이(루트 기준) — `TeleopEpisodeRecorder.CUSTOMER_HINT_AIM_HEIGHT` 복제.
+        /// 레코더 값이 private const라 여기서 복제한다(§5.4.4의 OPEN_HOUR와 같은 관례).
+        /// 실측 근거(12편 1,144스텝 전수 평가로 2.0m 선정)는 레코더 주석 참조.
+        /// </summary>
+        private const float CUSTOMER_HINT_AIM_HEIGHT = 2.0f;
+
         [SerializeField] private float _reachRadiusMeters = 1.2f;
 
         [Tooltip("에피소드 타임아웃(초).")]
@@ -99,6 +156,13 @@ namespace Scripts.ServeMode
         [Tooltip("선택 — 지정하면 롤아웃 시작 시 리그를 이 지점으로 옮긴다(yaw는 시드로 정한다).")]
         [SerializeField] private Transform _startAnchor;
 
+        [Header("oracle 진단 (ai_prd §4.8 — 진단 전용, 게이트 집계 제외)")]
+        [Tooltip("켜면 매 프레임 정답 시각 힌트를 계산해 지시문에 합성한다. 실패 원인(인지 vs 제어) 격리용.")]
+        [SerializeField] private bool _oracleHintEnabled;
+
+        [Tooltip("힌트 가시성 판정에 쓸 관측 카메라 — 레코더의 판정 기하와 동일해야 한다.")]
+        [SerializeField] private UnityEngine.Camera _hintCamera;
+
         private bool _wrongServeObserved;
         private string _wrongServeDetail;
 
@@ -110,7 +174,12 @@ namespace Scripts.ServeMode
                 seed = seed,
                 minDistanceMeters = float.PositiveInfinity,
                 minDistanceToServingMat = float.PositiveInfinity,
-                firstHoldSeconds = -1f
+                firstHoldSeconds = -1f,
+                targetTrayHoldSeconds = -1f,
+                firstHeldItemName = string.Empty,
+                minFireDistanceMeters = -1f,
+                fireLog = string.Empty,
+                hintStats = string.Empty
             };
 
             if (!TryValidateSetup(out string setupError))
@@ -165,7 +234,8 @@ namespace Scripts.ServeMode
             // 레코더도 같은 조건에서 시작했다 — `TeleopTaskTracker.BeginServe`가 타깃 번호를 받고
             // `TrayOrderTag.Number`가 일치하는 트레이를 집었을 때 접근 단계로 넘어간다.
             float cookWaitStarted = Time.time;
-            while (FindReadyTray(target.Number) == null)
+            ServingTray readyTray;
+            while ((readyTray = FindReadyTray(target.Number)) == null)
             {
                 if (Time.time - cookWaitStarted >= _cookWaitTimeoutSeconds)
                 {
@@ -185,7 +255,11 @@ namespace Scripts.ServeMode
             }
             result.cookWaitSeconds = Time.time - cookWaitStarted;
 
-            if (!_policy.TrySetInstruction($"serve customer {target.Number}"))
+            // 지시문은 힌트 접미사를 **반드시** 포함한다 — 학습이 항상 이 템플릿으로 합성했으므로
+            // (train_xvla.compose_task_strings) 접미사 없는 문자열은 학습 분포 밖이다.
+            // 기본은 unavailable(§4.7 기본 출시 경로), oracle 모드는 루프에서 매 프레임 갱신한다.
+            if (!_policy.TrySetInstruction(
+                    string.Format(HINT_TEMPLATE, target.Number, HINT_UNAVAILABLE)))
             {
                 result.terminationReason = "setup_failed";
                 result.detail = "지시문 설정에 실패했습니다.";
@@ -201,21 +275,107 @@ namespace Scripts.ServeMode
             AI_Movement movement = _policyRig.GetComponentInChildren<AI_Movement>();
             GameObject servingMat = GameObject.Find(SERVING_MAT_NAME);
 
+            // finally에서 읽어야 하므로 try 밖에 둔다 (예외로 중단돼도 발화 이력은 보존한다).
+            var fireLog = new System.Text.StringBuilder();
+
+            // oracle 힌트 계측 — 종료 후 요약해야 하므로 try 밖에 둔다.
+            int hintLeft = 0, hintCenter = 0, hintRight = 0, hintNotVisible = 0;
+
             try
             {
                 _policy.StartInference();
 
                 float started = Time.time;
+                int seenFires = 0;                       // 직전 프레임까지 관측한 발화 누적 수
+
+                // 마지막 힌트 캐시 — 값이 바뀔 때만 지시문을 재조립한다
+                string lastHint = HINT_UNAVAILABLE;
+
                 while (true)
                 {
                     float elapsed = Time.time - started;
                     result.elapsedSeconds = elapsed;
 
-                    // 트레이 획득 여부 — 서빙이 안 될 때 "못 집은 것"인지 "집고도 못 준 것"인지 가른다
-                    if (movement != null && movement.IsHoldingItem && !result.everHeldItem)
+                    // ── oracle 힌트 (§4.8) — 레코더의 판정 기하를 그대로 재현해 정답 힌트를 지시문에 합성
+                    if (_oracleHintEnabled)
                     {
-                        result.everHeldItem = true;
-                        result.firstHoldSeconds = elapsed;
+                        string hint = ComputeOracleHint(
+                            target, readyTray, movement, result.everHeldTargetTray);
+
+                        if (hint == "left") hintLeft++;
+                        else if (hint == "center") hintCenter++;
+                        else if (hint == "right") hintRight++;
+                        else hintNotVisible++;
+
+                        if (hint != lastHint)
+                        {
+                            _policy.TrySetInstruction(
+                                string.Format(HINT_TEMPLATE, target.Number, hint));
+                            lastHint = hint;
+                        }
+                    }
+
+                    // ── 발화 시점 스냅샷 — a4 발화가 새로 잡힌 프레임에 손·거리를 함께 기록한다.
+                    // `InteractFireCount`는 클라이언트가 상승 에지에서만 올리는 누적값이므로,
+                    // 증가분을 보면 "이 프레임에 눌렀다"를 알 수 있다.
+                    int fires = _policy.InteractFireCount;
+                    if (fires > seenFires)
+                    {
+                        PickupableItem fireHeld = movement != null ? movement.HeldItem : null;
+                        bool fireHasTargetTray = IsTargetTray(fireHeld, target.Number);
+                        Customer fireCustomer = target.Customer;
+                        float fireDistance = fireCustomer != null
+                            ? HorizontalDistance(_policyRig.position, fireCustomer.transform.position)
+                            : float.PositiveInfinity;
+
+                        if (fireHasTargetTray)
+                        {
+                            result.firesHoldingTargetTray += fires - seenFires;
+                        }
+
+                        if (!float.IsInfinity(fireDistance) &&
+                            (result.minFireDistanceMeters < 0f || fireDistance < result.minFireDistanceMeters))
+                        {
+                            result.minFireDistanceMeters = fireDistance;
+                        }
+
+                        // 로그는 앞 MAX_FIRE_LOG_ENTRIES건만 남긴다 — 발화가 수십 회라 전부 적으면
+                        // 리포트 한 줄이 지나치게 길어지고, 실패 양상은 앞부분만 봐도 드러난다.
+                        if (fireLog.Length > 0 && fireLog.Length < MAX_FIRE_LOG_LENGTH)
+                        {
+                            fireLog.Append(" | ");
+                        }
+                        if (fireLog.Length < MAX_FIRE_LOG_LENGTH)
+                        {
+                            fireLog.Append($"t={elapsed:F1} 손={(fireHeld != null ? fireHeld.name : "빈손")}");
+                            fireLog.Append(fireHasTargetTray ? "(타깃)" : string.Empty);
+                            fireLog.Append(float.IsInfinity(fireDistance)
+                                ? " 거리=-"
+                                : $" 거리={fireDistance:F2}m");
+                        }
+
+                        seenFires = fires;
+                    }
+
+                    // 획득 단계 진단 — "못 집은 것"인지, "집었지만 엉뚱한 것"인지, "맞게 집고도 못 준 것"인지
+                    // 세 가지를 가른다. 아이템 종류를 안 보면 두 번째와 세 번째가 구분되지 않는다.
+                    if (movement != null && movement.IsHoldingItem)
+                    {
+                        PickupableItem held = movement.HeldItem;
+
+                        if (!result.everHeldItem)
+                        {
+                            result.everHeldItem = true;
+                            result.firstHoldSeconds = elapsed;
+                            result.firstHeldItemName = held != null ? held.name : "unknown";
+                        }
+
+                        // 손이 바뀔 수 있으므로(집고 놓고 다시 집는다) 매 틱 확인해 한 번이라도 맞으면 기록한다.
+                        if (!result.everHeldTargetTray && IsTargetTray(held, target.Number))
+                        {
+                            result.everHeldTargetTray = true;
+                            result.targetTrayHoldSeconds = elapsed;
+                        }
                     }
 
                     if (servingMat != null)
@@ -274,12 +434,43 @@ namespace Scripts.ServeMode
             finally
             {
                 result.interactFires = _policy.InteractFireCount;   // 정지 전에 읽어야 0으로 초기화되지 않는다
+                result.fireLog = fireLog.ToString();
                 _wrongServeHandler.WrongServeConfirmed -= HandleWrongServe;
                 _policy.StopInference();
             }
 
+            if (_oracleHintEnabled)
+            {
+                int totalHintFrames = hintLeft + hintCenter + hintRight + hintNotVisible;
+                result.hintStats = totalHintFrames > 0
+                    ? $"left {100 * hintLeft / totalHintFrames}% center {100 * hintCenter / totalHintFrames}% " +
+                      $"right {100 * hintRight / totalHintFrames}% not_visible {100 * hintNotVisible / totalHintFrames}%"
+                    : "no_frames";
+            }
+
             result.reached = result.minDistanceMeters <= _reachRadiusMeters;
             onDone?.Invoke(result);
+        }
+
+        /// <summary>
+        /// 롤아웃이 외부에서 강제 종료될 때(배치의 벽시계 워치독) 남은 소유권을 정리한다.
+        ///
+        /// 코루틴을 `StopCoroutine`으로 끊으면 <c>finally</c> 블록이 실행되지 않으므로,
+        /// 추론이 구동 중인 채로 남아 다음 롤아웃의 <see cref="TryValidateSetup"/>이
+        /// "이미 추론이 구동 중입니다"로 즉시 실패한다 — 한 번의 정지가 남은 시드 전부를
+        /// setup_failed로 오염시킨다. 그 연쇄를 여기서 끊는다.
+        /// </summary>
+        public void AbortRollout()
+        {
+            if (_wrongServeHandler != null)
+            {
+                _wrongServeHandler.WrongServeConfirmed -= HandleWrongServe;
+            }
+
+            if (_policy != null && _policy.IsRunning)
+            {
+                _policy.StopInference();
+            }
         }
 
         private bool TryValidateSetup(out string error)
@@ -318,15 +509,52 @@ namespace Scripts.ServeMode
             ServeModeReflection.SetAutoProperty(tm, "Phase", DayPhase.Open);
             ServeModeReflection.SetField(tm, "_lastOrderNotified", false);
 
-            // 손에 든 트레이를 버린다 — 직전 롤아웃이 트레이를 든 채 끝나면 다음 롤아웃이
-            // "이미 트레이를 든 상태"로 시작해 학습 분포(빈손 시작)와 어긋난다.
+            // 배선대·배식 대기열을 비운다 (§5.4.5).
+            //
+            // `DayStarted`만으로는 부족하다 — `OrderManager.HandleDayStarted`는 번호만 리셋하고
+            // 주문 큐를 비우지 않으며, `ServingCounterManager`는 그 이벤트를 구독하지 않는다.
+            // 그대로 두면 이전 롤아웃의 트레이가 선입선출 큐 앞자리를 막아 타깃 주문의 트레이가
+            // 매트에 오르지 못하고, 조리 대기가 타임아웃된다(2026-07-30 재측정에서 관측: 대기 10건).
+            // `CollectAllTraysToStack`은 트레이 회수 + 배식 대기열·디스패처 정리를 함께 수행한다.
+            ServingCounterManager counter = FindFirstObjectByType<ServingCounterManager>(FindObjectsInactive.Include);
+            if (counter != null)
+            {
+                counter.CollectAllTraysToStack();
+            }
+            else
+            {
+                Debug.LogWarning("[EvalRunner] ServingCounterManager를 찾지 못해 배선대를 정리하지 못했습니다.");
+            }
+
+            // 손에 든 트레이를 **게임의 반납 경로로** 되돌린다 — 직전 롤아웃이 트레이를 든 채 끝나면
+            // 다음 롤아웃이 "이미 트레이를 든 상태"로 시작해 학습 분포(빈손 시작)와 어긋난다.
+            //
+            // ⚠️ 파괴(Destroy)로 처리하면 안 된다: 트레이는 게임의 유한한 풀에서 나오고,
+            // `ServingCounterManager`의 배식 디스패처가 그 인스턴스를 참조한 채 돌고 있어
+            // "destroyed but you are still trying to access it" 예외로 배식이 중단된다
+            // (2026-07-30 재측정에서 관측). `TrayStation.ReturnTrayFrom`이 게임 자신의 반납 절차다.
             AI_Movement movement = _policyRig != null ? _policyRig.GetComponentInChildren<AI_Movement>() : null;
             if (movement != null && movement.IsHoldingItem)
             {
-                PickupableItem held = movement.TakeHeldItem();
-                if (held != null)
+                var actor = movement.GetComponent<AIActor>();
+                TrayStation station = FindFirstObjectByType<TrayStation>(FindObjectsInactive.Include);
+                bool returned = false;
+
+                if (actor != null && station != null)
                 {
-                    Destroy(held.gameObject);
+                    returned = station.ReturnTrayFrom(actor).Success;
+                }
+
+                if (!returned)
+                {
+                    // 트레이가 아닌 아이템(재료 등)이거나 스택이 가득한 경우 — 손만 비운다.
+                    // 파괴 대신 씬 밖으로 치우면 게임 쪽 참조가 살아 있어도 예외가 나지 않는다.
+                    PickupableItem held = movement.TakeHeldItem();
+                    if (held != null)
+                    {
+                        held.transform.SetParent(null, true);
+                        held.transform.position = new Vector3(0f, -50f, 0f);
+                    }
                 }
             }
         }
@@ -404,6 +632,102 @@ namespace Scripts.ServeMode
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// 정답 시각 힌트를 계산한다 — `TeleopEpisodeRecorder`의 판정 기하를 그대로 재현한다
+        /// (조준점·뷰포트 경계·가림 레이캐스트·좌/중/우 임계값 0.4/0.6). 재현이 어긋나면
+        /// oracle 진단이 학습 때의 힌트 의미와 다른 것을 넣게 되어 진단 자체가 무효가 된다.
+        ///
+        /// 단계 판정: 레코더는 `TeleopTaskTracker.CurrentStage`로 갈랐지만 평가에는 트래커가 없으므로
+        /// (§5.4.3 A안) **"타깃 트레이를 아직 못 들었다 = 획득 단계"** 로 근사한다. 트레이를 들었다가
+        /// 놓친 경우도 레코더처럼 손님 힌트를 유지한다(트래커의 lock이 그렇게 동작한다).
+        /// </summary>
+        private string ComputeOracleHint(
+            Order target,
+            ServingTray readyTray,
+            AI_Movement movement,
+            bool everHeldTargetTray)
+        {
+            if (_hintCamera == null)
+            {
+                return HINT_UNAVAILABLE;
+            }
+
+            // 획득 단계: 조준 대상 = 타깃 트레이(오프셋 0). 트레이가 사라졌으면 배선대로 물러선다.
+            // 이후 단계: 조준 대상 = 타깃 손님(+2.0m).
+            Transform hintTarget;
+            float aimHeightOffset = 0f;
+            bool holdingTargetNow = movement != null && IsTargetTray(movement.HeldItem, target.Number);
+
+            if (!everHeldTargetTray && !holdingTargetNow)
+            {
+                hintTarget = readyTray != null
+                    ? readyTray.transform
+                    : GameObject.Find(SERVING_MAT_NAME)?.transform;
+            }
+            else
+            {
+                Customer customer = target.Customer;
+                hintTarget = customer != null ? customer.transform : null;
+                aimHeightOffset = CUSTOMER_HINT_AIM_HEIGHT;
+            }
+
+            if (hintTarget == null)
+            {
+                return HINT_NOT_VISIBLE;
+            }
+
+            // 이하 레코더 `TryEvaluateVisibleDirection`과 동일 연산.
+            Vector3 targetPosition = hintTarget.position + Vector3.up * aimHeightOffset;
+            Vector3 viewport = _hintCamera.WorldToViewportPoint(targetPosition);
+            if (viewport.z <= 0f ||
+                viewport.x < 0f || viewport.x > 1f ||
+                viewport.y < 0f || viewport.y > 1f)
+            {
+                return HINT_NOT_VISIBLE;
+            }
+
+            Vector3 origin = _hintCamera.transform.position;
+            Vector3 ray = targetPosition - origin;
+            if (Physics.Raycast(
+                    origin,
+                    ray.normalized,
+                    out RaycastHit hit,
+                    ray.magnitude,
+                    ~0,
+                    QueryTriggerInteraction.Ignore) &&
+                hit.transform != hintTarget &&
+                !hit.transform.IsChildOf(hintTarget) &&
+                !hintTarget.IsChildOf(hit.transform))
+            {
+                return HINT_NOT_VISIBLE;
+            }
+
+            return viewport.x < 0.4f
+                ? "left"
+                : viewport.x > 0.6f ? "right" : "center";
+        }
+
+        /// <summary>
+        /// 손에 든 아이템이 타깃 주문 번호의 서빙 트레이인지 판정한다 —
+        /// <see cref="ServingTray.TryServeFrom"/>이 서빙을 허용하는 유일한 손 상태다.
+        /// </summary>
+        private static bool IsTargetTray(PickupableItem held, int targetOrderNumber)
+        {
+            if (held == null)
+            {
+                return false;
+            }
+
+            // 트레이가 아니면(재료·완성 음식 등) 서빙 분기 자체에 들어가지 못한다.
+            if (held.GetComponent<ServingTray>() == null)
+            {
+                return false;
+            }
+
+            TrayOrderTag tag = held.GetComponent<TrayOrderTag>();
+            return tag != null && tag.Number == targetOrderNumber;
         }
 
         /// <summary>진행 중 주문 가운데 번호가 가장 작은 것을 타깃으로 삼는다(Random 비의존 결정론적 규칙).</summary>

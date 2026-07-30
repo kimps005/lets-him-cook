@@ -28,6 +28,9 @@ namespace Scripts.ServeMode
         [Tooltip("결과 JSON 저장 경로. 비우면 persistentDataPath에 저장한다.")]
         [SerializeField] private string _outputPath = string.Empty;
 
+        [Tooltip("롤아웃 하나의 벽시계 상한(초). 러너 내부 대기(주문 20 + 조리 90 + 타임아웃 60)의 합에 여유를 둔다.")]
+        [SerializeField] private float _rolloutWallClockCapSeconds = 240f;
+
         private readonly List<TeleopEvalResult> _results = new List<TeleopEvalResult>();
 
         public bool IsRunning { get; private set; }
@@ -65,17 +68,37 @@ namespace Scripts.ServeMode
                 TeleopEvalResult captured = default;
                 bool done = false;
 
-                yield return _runner.RunRollout(seed, r => { captured = r; done = true; });
+                // 롤아웃을 **자식 코루틴으로 분리**한다. `yield return 내부열거자`로 실행하면
+                // 롤아웃의 예외가 배치 코루틴까지 함께 죽여 남은 시드가 통째로 사라지고 리포트도
+                // 생성되지 않는다(2026-07-30 A/B 시도에서 22분간 정지 후 리포트 없음).
+                // 분리하면 예외는 자식만 끝내고, 아래 벽시계 상한이 배치를 계속 진행시킨다.
+                Coroutine rollout = StartCoroutine(
+                    _runner.RunRollout(seed, r => { captured = r; done = true; }));
+
+                // 벽시계 상한 — 러너 내부의 모든 대기(주문·조리·타임아웃)의 합에 여유를 더한 값이다.
+                // `Time.time` 기반 판정이 어떤 이유로든 걸리지 않을 때의 최후 방어선이다.
+                float deadline = Time.realtimeSinceStartup + _rolloutWallClockCapSeconds;
+                while (!done && Time.realtimeSinceStartup < deadline)
+                {
+                    yield return null;
+                }
 
                 if (!done)
                 {
-                    // 러너가 콜백 없이 끝나는 경로는 없지만, 방어적으로 실패로 기록한다.
+                    StopCoroutine(rollout);
+                    _runner.AbortRollout();   // 추론을 확실히 정지시켜 다음 롤아웃이 오염되지 않게 한다
                     captured = new TeleopEvalResult
                     {
                         seed = seed,
-                        terminationReason = "no_callback",
-                        minDistanceMeters = float.PositiveInfinity
+                        terminationReason = "watchdog",
+                        detail = $"롤아웃이 벽시계 상한 {_rolloutWallClockCapSeconds:F0}초를 넘겨 강제 종료했습니다.",
+                        minDistanceMeters = float.PositiveInfinity,
+                        minDistanceToServingMat = float.PositiveInfinity,
+                        firstHoldSeconds = -1f,
+                        targetTrayHoldSeconds = -1f,
+                        minFireDistanceMeters = -1f
                     };
+                    Debug.LogError($"[EvalBatch] seed={seed} {captured.detail}");
                 }
 
                 _results.Add(captured);
@@ -84,10 +107,17 @@ namespace Scripts.ServeMode
                     $"타깃={captured.targetOrderNumber}({captured.targetSeatId}) " +
                     $"도달={(captured.reached ? "O" : "X")} 서빙={(captured.served ? "O" : "X")} " +
                     $"최소거리={FormatDistance(captured.minDistanceMeters)} " +
-                    $"트레이={(captured.everHeldItem ? $"O({captured.firstHoldSeconds:F1}s)" : "X")} " +
+                    // "트레이"가 아니라 "아이템"으로 적는다 — everHeldItem은 종류를 가리지 않는다.
+                    $"아이템={(captured.everHeldItem ? $"O({captured.firstHoldSeconds:F1}s,{captured.firstHeldItemName})" : "X")} " +
+                    $"타깃트레이={(captured.everHeldTargetTray ? $"O({captured.targetTrayHoldSeconds:F1}s)" : "X")} " +
                     $"배선대최근접={FormatDistance(captured.minDistanceToServingMat)} " +
-                    $"상호작용={captured.interactFires}회 " +
-                    $"{captured.elapsedSeconds:F1}s [{captured.terminationReason}]");
+                    $"상호작용={captured.interactFires}회(타깃트레이보유 {captured.firesHoldingTargetTray}회) " +
+                    $"발화최근접={FormatDistance(captured.minFireDistanceMeters)} " +
+                    $"조리대기={captured.cookWaitSeconds:F1}s " +
+                    $"{captured.elapsedSeconds:F1}s [{captured.terminationReason}]" +
+                    (string.IsNullOrEmpty(captured.detail) ? string.Empty : $" — {captured.detail}") +
+                    (string.IsNullOrEmpty(captured.hintStats) ? string.Empty : $"\n    힌트: {captured.hintStats}") +
+                    (string.IsNullOrEmpty(captured.fireLog) ? string.Empty : $"\n    발화: {captured.fireLog}"));
 
                 // 다음 롤아웃 전에 한 프레임 쉬어 종료 처리(추론 정지·이벤트 해제)가 반영되게 한다.
                 yield return null;
@@ -124,7 +154,7 @@ namespace Scripts.ServeMode
         private void WriteReport(float wallSeconds)
         {
             int n = _results.Count;
-            int reached = 0, served = 0, wrongServe = 0, heldTray = 0, anyInteract = 0;
+            int reached = 0, served = 0, wrongServe = 0, heldItem = 0, heldTargetTray = 0, anyInteract = 0;
             var reasons = new Dictionary<string, int>();
             float distanceSum = 0f;
             int distanceCount = 0;
@@ -134,7 +164,8 @@ namespace Scripts.ServeMode
                 if (r.reached) reached++;
                 if (r.served) served++;
                 if (r.wrongServe) wrongServe++;
-                if (r.everHeldItem) heldTray++;
+                if (r.everHeldItem) heldItem++;
+                if (r.everHeldTargetTray) heldTargetTray++;
                 if (r.interactFires > 0) anyInteract++;
 
                 string reason = string.IsNullOrEmpty(r.terminationReason) ? "unknown" : r.terminationReason;
@@ -156,7 +187,11 @@ namespace Scripts.ServeMode
             log.AppendLine($"  서빙 성공률   {served}/{n} = {Ratio(served, n):P1}  95% CI [{serveLow:P1}, {serveHigh:P1}]");
             log.AppendLine($"  오배달        {wrongServe}/{n}");
             log.AppendLine($"  평균 최소거리 {(distanceCount > 0 ? (distanceSum / distanceCount).ToString("F2") : "-")}m");
-            log.AppendLine($"  트레이 획득   {heldTray}/{n}      상호작용 시도 {anyInteract}/{n}");
+            // 획득 단계를 두 줄로 나눠 적는다 — 아이템은 집었는데 타깃 트레이가 아닌 경우가
+            // "손은 찼지만 서빙은 구조적으로 불가능"한 상태이고, 한 줄로 합치면 그것이 가려진다.
+            log.AppendLine($"  아이템 획득   {heldItem}/{n}      타깃 트레이 획득 {heldTargetTray}/{n}");
+            log.AppendLine($"  상호작용 시도 {anyInteract}/{n}      " +
+                           $"타깃 트레이 보유 발화 {_results.FindAll(r => r.firesHoldingTargetTray > 0).Count}/{n}");
             foreach (KeyValuePair<string, int> kv in reasons)
             {
                 log.AppendLine($"  종료사유 {kv.Key}: {kv.Value}");
@@ -214,10 +249,21 @@ namespace Scripts.ServeMode
                 sb.Append($"\"seat\": \"{r.targetSeatId}\", \"reached\": {Bool(r.reached)}, ");
                 sb.Append($"\"served\": {Bool(r.served)}, \"wrongServe\": {Bool(r.wrongServe)}, ");
                 sb.Append($"\"minDistance\": {distance}, \"seconds\": {Num(r.elapsedSeconds)}, ");
-                sb.Append($"\"heldTray\": {Bool(r.everHeldItem)}, \"firstHoldSeconds\": {Num(r.firstHoldSeconds)}, ");
+                // `heldItem`은 종류 무관, `heldTargetTray`가 서빙 가능 여부를 답하는 필드다.
+                sb.Append($"\"heldItem\": {Bool(r.everHeldItem)}, \"firstHoldSeconds\": {Num(r.firstHoldSeconds)}, ");
+                sb.Append($"\"firstHeldItemName\": \"{Escape(r.firstHeldItemName)}\", ");
+                sb.Append($"\"heldTargetTray\": {Bool(r.everHeldTargetTray)}, ");
+                sb.Append($"\"targetTrayHoldSeconds\": {Num(r.targetTrayHoldSeconds)}, ");
                 string matDistance = float.IsInfinity(r.minDistanceToServingMat) ? "null" : Num(r.minDistanceToServingMat);
                 sb.Append($"\"minDistanceToMat\": {matDistance}, \"interactFires\": {r.interactFires}, ");
-                sb.Append($"\"reason\": \"{r.terminationReason}\"}}");
+                sb.Append($"\"cookWaitSeconds\": {Num(r.cookWaitSeconds)}, ");
+                // 발화 시점 스냅샷 — minDistance(전체 최소)와 달리 "누른 순간"의 상태다.
+                sb.Append($"\"firesHoldingTargetTray\": {r.firesHoldingTargetTray}, ");
+                string fireDistance = r.minFireDistanceMeters < 0f ? "null" : Num(r.minFireDistanceMeters);
+                sb.Append($"\"minFireDistance\": {fireDistance}, ");
+                sb.Append($"\"fireLog\": \"{Escape(r.fireLog)}\", ");
+                sb.Append($"\"hintStats\": \"{Escape(r.hintStats)}\", ");
+                sb.Append($"\"reason\": \"{r.terminationReason}\", \"detail\": \"{Escape(r.detail)}\"}}");
                 sb.AppendLine(i < _results.Count - 1 ? "," : string.Empty);
             }
             sb.AppendLine("  ]");
@@ -228,6 +274,25 @@ namespace Scripts.ServeMode
         private static double Ratio(int part, int total) => total > 0 ? (double)part / total : 0.0;
         private static string Num(double v) => v.ToString("F4", CultureInfo.InvariantCulture);
         private static string Bool(bool v) => v ? "true" : "false";
+
+        /// <summary>
+        /// JSON 문자열 값으로 안전하게 넣는다 — `detail`은 사람이 쓴 한글 문장이라 따옴표·역슬래시·
+        /// 개행이 섞일 수 있고, 그대로 붙이면 리포트 전체가 파싱 불가가 된다(직접 조립 JSON이므로 필수).
+        /// </summary>
+        private static string Escape(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return string.Empty;
+            }
+
+            return value
+                .Replace("\\", "\\\\")
+                .Replace("\"", "\\\"")
+                .Replace("\r", string.Empty)
+                .Replace("\n", " ")
+                .Replace("\t", " ");
+        }
         private static string FormatDistance(float d) => float.IsInfinity(d) ? "-" : $"{d:F2}m";
     }
 }

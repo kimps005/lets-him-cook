@@ -786,13 +786,30 @@ namespace AI.Teleop
                     _teleopMovement,
                     "_verticalVelocity",
                     0f);
-                _teleopCameraRig.SetPitchDegrees(_manifest.startCameraPitch);
+                _teleopCameraRig.SetPitchDegrees(
+                    ToSemanticPitch(_manifest.startCameraPitch));
                 _teleopCameraRig.SnapToAnchor();
             }
             finally
             {
                 _characterController.enabled = controllerWasEnabled;
             }
+        }
+
+        /// <summary>
+        /// 데이터셋의 `camera_pitch`(**양수 = 아래**, vla_spec §1.2.2)를 카메라 리그의 의미론적 pitch
+        /// (**양수 = 위**, <see cref="TeleopFirstPersonCameraRig.PitchDegrees"/>)로 변환한다.
+        /// </summary>
+        /// <remarks>
+        /// 두 규약의 부호가 반대다. 레코더는 `CameraRig.PitchDegrees`(양수=아래)를 기록하는데
+        /// 리플레이가 구동하는 리그는 양수=위이므로, 시작 자세 복원과 종단 비교 양쪽에서 변환이 필요하다.
+        /// 변환이 없던 동안 리플레이는 **재현이 완벽해도 pitch 오차를 2·|pitch|로 계산**했다 —
+        /// 2026-07-30 실측에서 녹화분 367편 전량이 허용 오차 1°를 통과할 수 없었고(중앙값 47.8°),
+        /// 재생 1편의 보고값 38.406°가 이 부호 오류만으로 소수점까지 재현됐다.
+        /// </remarks>
+        private static float ToSemanticPitch(float datasetCameraPitch)
+        {
+            return -datasetCameraPitch;
         }
 
         private void ResetReplayCounters()
@@ -872,7 +889,7 @@ namespace AI.Teleop
                 _terminalStep.debugWorldYaw,
                 _teleopMovement.transform.eulerAngles.y));
             float pitchError = Mathf.Abs(
-                _terminalStep.observation.cameraPitch -
+                ToSemanticPitch(_terminalStep.observation.cameraPitch) -
                 _teleopCameraRig.PitchDegrees);
             bool interactMatches = TickListsEqual(
                 _expectedInteractTicks,

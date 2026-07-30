@@ -130,11 +130,18 @@ namespace Scripts.VLA
         private AICameraRig _cameraRig;
         private CharacterController _characterController;
 
+        /// <summary>in-flight 요청을 방치로 판정하는 시간(초). 로컬 실측 RTT 0.7~1.0초의 3배 여유값이다.</summary>
+        private const float REQUEST_TIMEOUT_SECONDS = 3f;
+
         // ─── 계측 ───
         private int _underflowTicks;
         private int _stalenessSkippedTicks;
         private float _lastRoundTripMs;
         private float _nextStatsLogTime;
+        private float _lastRequestSentTime = -1f;
+        private int _timedOutRequests;
+        private int _chunksSinceLastLog;
+        private bool _stalledLogEmitted;
 
         private ObservationFrameCapture _frameCapture;
 
@@ -228,7 +235,22 @@ namespace Scripts.VLA
             // 10Hz 고정 제어 틱 — 틱 사이는 직전 행동 유지(zero-order hold, §2.2)
             if (Time.time >= _nextTickTime)
             {
-                ApplyTick();
+                // 틱 처리 예외를 여기서 격리한다. 격리하지 않으면 예외가 Update를 탈출해
+                // 아래 TryRequestObservation이 영구히 실행되지 않고, 클라이언트가
+                // "IsRunning=true인데 서버와 끊긴 채 언더플로만 쌓는" 상태로 굳는다
+                // (2026-07-30 A/B 시도에서 22분간 정지한 실제 사례).
+                try
+                {
+                    ApplyTick();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError($"[VlaInferenceClient] 틱 적용 실패 — 청크를 폐기하고 정지합니다: {ex.Message}");
+                    _activeChunk = null;
+                    _activeCursor = 0;
+                    EnterUnderflow();
+                }
+
                 float period = 1f / _tickHz;
                 _nextTickTime += period;
                 if (Time.time >= _nextTickTime)
@@ -237,6 +259,7 @@ namespace Scripts.VLA
                 }
             }
 
+            WatchdogRequestInFlight();
             TryRequestObservation();
             LogStatsPeriodically();
         }
@@ -250,6 +273,12 @@ namespace Scripts.VLA
             {
                 return;
             }
+
+            // 발화 카운터는 **await 전에** 리셋한다. 이 메서드는 async라 아래 접속 대기 동안
+            // 호출자(평가 러너)의 코루틴이 먼저 돌기 시작하는데, 리셋이 접속 뒤에 있으면 러너가
+            // 직전 롤아웃의 잔여 카운트를 읽어 "t=0.0 유령 발화"로 오인하고, 그만큼 기준선이
+            // 부풀어 이후 실제 발화 스냅샷을 놓친다 (2026-07-30 스모크에서 롤아웃 2~10 전부 관측).
+            InteractFireCount = 0;
 
             _socket = new ClientWebSocket();
             _cancellation = new CancellationTokenSource();
@@ -266,11 +295,15 @@ namespace Scripts.VLA
             }
 
             _activeChunk = null;
+            _activeCursor = 0;
             _nextChunk = null;
             _requestInFlight = false;
+            _lastRequestSentTime = -1f;
+            _timedOutRequests = 0;
+            _chunksSinceLastLog = 0;
+            _stalledLogEmitted = false;
             _underflowTicks = 0;
             _stalenessSkippedTicks = 0;
-            InteractFireCount = 0;
             _prevInteractFiring = false;
             _prevYaw = _movement.transform.eulerAngles.y;
             _prevTickTime = Time.time;
@@ -336,15 +369,21 @@ namespace Scripts.VLA
 
             if (_activeChunk == null || _activeCursor >= _activeChunk.chunk_len)
             {
-                if (_nextChunk != null)
-                {
-                    SwapToNextChunk();
-                }
-                else
+                if (_nextChunk == null)
                 {
                     // 언더플로: 정지 후 보충을 기다린다 (TODO: 감속 램프로 교체 — §4.6)
-                    _movement.SetMoveInput(Vector2.zero);
-                    _underflowTicks++;
+                    EnterUnderflow();
+                    return;
+                }
+
+                SwapToNextChunk();
+
+                // 스왑 뒤에도 범위 밖일 수 있다 — staleness 스킵이 청크를 통째로 삼키면
+                // 커서가 chunk_len과 같아진다(`SwapToNextChunk`의 skip 상한이 chunk_len이다).
+                // 이 상태로 At()을 부르면 ArgumentOutOfRangeException이 터진다(실제 발생).
+                if (_activeChunk == null || _activeCursor >= _activeChunk.chunk_len)
+                {
+                    EnterUnderflow();
                     return;
                 }
             }
@@ -355,6 +394,40 @@ namespace Scripts.VLA
                 _activeChunk.chunk_len,
                 _activeCursor));
             _activeCursor++;
+        }
+
+        /// <summary>이동 입력을 0으로 만들고 언더플로 틱을 집계한다 (버퍼가 비었을 때의 유일한 처리).</summary>
+        private void EnterUnderflow()
+        {
+            _movement.SetMoveInput(Vector2.zero);
+            _underflowTicks++;
+        }
+
+        /// <summary>
+        /// in-flight 요청이 응답 없이 방치되는 것을 감지해 재요청을 허용한다.
+        ///
+        /// `_requestInFlight`는 응답 수신(<see cref="DrainReceivedMessages"/>) 또는 전송 예외에서만
+        /// 내려간다. 소켓이 조용히 죽거나 응답이 유실되면 두 경로 모두 발생하지 않아 플래그가 영구히
+        /// true로 남고, 새 관측을 절대 보내지 않는 교착이 된다 — 2026-07-30 A/B 시도에서 RTT가
+        /// 702ms에 고정된 채 언더플로만 1,560틱까지 쌓이고 서버 접촉이 22분간 0건이었다.
+        /// </summary>
+        private void WatchdogRequestInFlight()
+        {
+            if (!_requestInFlight || _lastRequestSentTime < 0f)
+            {
+                return;
+            }
+
+            if (Time.time - _lastRequestSentTime < REQUEST_TIMEOUT_SECONDS)
+            {
+                return;
+            }
+
+            Debug.LogWarning(
+                $"[VlaInferenceClient] 요청 응답이 {REQUEST_TIMEOUT_SECONDS}초 넘게 없어 재요청을 허용합니다 " +
+                $"(RTT 최근값 {_lastRoundTripMs:F0}ms, 언더플로 누적 {_underflowTicks}틱).");
+            _requestInFlight = false;
+            _timedOutRequests++;
         }
 
         /// <summary>
@@ -443,7 +516,14 @@ namespace Scripts.VLA
                 localVelocity.x,                                     // local_strafe_velocity  (m/s)
                 Mathf.DeltaAngle(_prevYaw, currentYaw) / dt,         // yaw_angular_velocity   (deg/s)
                 _movement.IsHoldingItem ? 1f : 0f,                   // hand_occupied          (0|1)
-                _cameraRig.PitchDegrees,                             // camera_pitch           (deg, 양수=위)
+
+                // camera_pitch — 데이터셋 규약은 **양수 = 아래쪽**이다 (vla_spec §1.2.2).
+                // 2026-07-30 실측: 녹화 33,901프레임 전량에서 기록값 = −(실제 카메라 앙각),
+                // 회귀 기울기 −1.0000 / 상관 −1.0000으로 오차 없이 확인했다.
+                // 레코더는 `CameraRig.PitchDegrees`(양수=아래)를 기록하는데 `AICameraRig.PitchDegrees`는
+                // 양수=위로 노출하므로, 부호를 뒤집지 않으면 학습과 반대 방향의 상태가 들어간다.
+                // a3(pitch 행동)는 양수=위가 데이터와 일치하므로(상관 +0.74) 여기서만 정렬한다.
+                -_cameraRig.PitchDegrees,                            // camera_pitch           (deg, 양수=아래)
             };
             _prevYaw = currentYaw;
             _prevTickTime = now;
@@ -458,6 +538,7 @@ namespace Scripts.VLA
             };
 
             _requestInFlight = true;
+            _lastRequestSentTime = Time.time;   // 방치 감지 기준점 (WatchdogRequestInFlight)
             _ = SendAsync(JsonUtility.ToJson(message));
         }
 
@@ -550,6 +631,7 @@ namespace Scripts.VLA
                 _lastRoundTripMs = (Time.time - chunk.capture_time) * 1000f;
                 _nextChunk = chunk;
                 _requestInFlight = false;
+                _chunksSinceLastLog++;   // 정지 구간 판정용 (LogStatsPeriodically)
             }
         }
 
@@ -561,9 +643,23 @@ namespace Scripts.VLA
             }
             _nextStatsLogTime = Time.time + _statsLogInterval;
 
+            // 청크가 한 건도 오지 않는 구간은 **한 번만** 알리고 이후 침묵한다.
+            // 배치 평가 중 이 로그가 5초마다 쌓여 Unity 콘솔 버퍼를 채우고 `[EvalBatch]` 진단
+            // 라인을 밀어낸 적이 있다 (2026-07-30 — 롤아웃별 결과가 소실돼 추적이 불가능해졌다).
+            // 언더플로 틱 수로 중복을 판정하면 안 된다 — 정지 중에는 그 값이 계속 증가하므로
+            // 정작 도배가 필요 없는 구간에서 걸러지지 않는다.
+            bool stalled = _chunksSinceLastLog == 0;
+            if (stalled && _stalledLogEmitted)
+            {
+                return;
+            }
+            _stalledLogEmitted = stalled;
+            _chunksSinceLastLog = 0;
+
             int remaining = _activeChunk != null ? _activeChunk.chunk_len - _activeCursor : 0;
             Debug.Log($"[VlaInferenceClient] RTT {_lastRoundTripMs:F0}ms | 버퍼 잔여 {remaining}틱 | " +
-                      $"언더플로 누적 {_underflowTicks}틱 | staleness 스킵 누적 {_stalenessSkippedTicks}틱");
+                      $"언더플로 누적 {_underflowTicks}틱 | staleness 스킵 누적 {_stalenessSkippedTicks}틱 | " +
+                      $"요청 타임아웃 {_timedOutRequests}회");
         }
     }
 }

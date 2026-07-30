@@ -28,8 +28,8 @@ namespace Scripts.ServeMode
         [Tooltip("결과 JSON 저장 경로. 비우면 persistentDataPath에 저장한다.")]
         [SerializeField] private string _outputPath = string.Empty;
 
-        [Tooltip("롤아웃 하나의 벽시계 상한(초). 러너 내부 대기(주문 20 + 조리 90 + 타임아웃 60)의 합에 여유를 둔다.")]
-        [SerializeField] private float _rolloutWallClockCapSeconds = 240f;
+        [Tooltip("롤아웃 하나의 벽시계 상한(초). 러너 내부 대기(주문 20 + 조리 45 + 타임아웃 60)의 합에 여유를 둔다.")]
+        [SerializeField] private float _rolloutWallClockCapSeconds = 180f;
 
         private readonly List<TeleopEvalResult> _results = new List<TeleopEvalResult>();
 

@@ -223,8 +223,8 @@ namespace Editor
                 hidden++;
             }
 
-            Debug.Log($"[EvalLauncher] 그림자 실루엣 정렬 — TeleopWorkerRig가 {recordedSkin.name}" +
-                      $"(ShadowsOnly)를 착용, Player 렌더러 {hidden}개 숨김.");
+            Debug.Log($"[EvalLauncher] 몸 가시성 정렬 — TeleopWorkerRig가 {recordedSkin.name} 착용" +
+                      $"(사람 화면 표시, 관측 렌더 순간만 ShadowsOnly 마스크), Player 렌더러 {hidden}개 숨김.");
         }
 
         /// <summary>rig 아래에서 켜져 있는 스킨의 최상위 컨테이너(rig 루트 직계 자식)를 찾는다.</summary>

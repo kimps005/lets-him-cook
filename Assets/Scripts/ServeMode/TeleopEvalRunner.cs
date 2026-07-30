@@ -142,7 +142,9 @@ namespace Scripts.ServeMode
         [SerializeField] private float _orderWaitTimeoutSeconds = 20f;
 
         [Tooltip("요리사 NPC가 음식을 배선대에 올릴 때까지 기다리는 상한(초). 이 대기는 채점에서 제외된다.")]
-        [SerializeField] private float _cookWaitTimeoutSeconds = 90f;
+        // 45초 근거: n=100 실측(2026-07-30)에서 정상 도착이 평균 18.4초·최대 22.1초였다 — 최대의 2배 여유.
+        // 90초는 4배 과잉이라 고장 롤아웃마다 45초를 헛기다렸다(18회 × 45초 ≈ 13분 손실).
+        [SerializeField] private float _cookWaitTimeoutSeconds = 45f;
 
         [Header("연결")]
         [SerializeField] private ManualCustomerSpawner _spawner;
@@ -240,7 +242,11 @@ namespace Scripts.ServeMode
                 if (Time.time - cookWaitStarted >= _cookWaitTimeoutSeconds)
                 {
                     result.terminationReason = "setup_failed";
-                    result.detail = $"{_cookWaitTimeoutSeconds}초 안에 주문 #{target.Number}의 음식이 배선대에 오르지 않았습니다.";
+                    // 정지 순간의 배선 파이프라인 상태를 함께 남긴다 — n=100(2026-07-30)에서 18회가
+                    // "자리 배치까지는 성공, 매트 이동만 미발화"로 좁혀졌는데, 이동 조건 중 무엇이
+                    // 거짓이었는지(매트 점유? 선두 자리 비움?)는 이 스냅샷 없이는 확정할 수 없다.
+                    result.detail = $"{_cookWaitTimeoutSeconds}초 안에 주문 #{target.Number}의 음식이 배선대에 오르지 않았습니다. "
+                        + DescribeServingPipeline(target.Number);
                     onDone?.Invoke(result);
                     yield break;
                 }
@@ -604,6 +610,104 @@ namespace Scripts.ServeMode
 
             Vector3 p = mat.transform.position;
             return new Vector3(p.x + START_OFFSET_FROM_MAT.x, _policyRig.position.y, p.z + START_OFFSET_FROM_MAT.y);
+        }
+
+        /// <summary>
+        /// 조리 대기 타임아웃 순간의 배선 파이프라인 상태를 한 줄로 요약한다 (고장 진단 스냅샷).
+        ///
+        /// 매트 이동(`ServingCounterManager.AdvanceQueue`)의 발화 조건은
+        /// "매트 비어 있음(`CurrentTray == null`) + 선두 자리 점유(`_placedTrays[0] != null`)" 둘뿐이다.
+        /// 90초(현 45초)간 미발화했다면 둘 중 하나가 내내 거짓이었다는 뜻이므로,
+        /// 그 순간의 매트 점유·자리 배열·스택·디스패처 상태를 찍으면 원인이 그대로 드러난다.
+        /// 프로젝트 관례대로 본편 private 상태는 <see cref="ServeModeReflection"/>으로 읽는다.
+        /// </summary>
+        private string DescribeServingPipeline(int targetOrderNumber)
+        {
+            try
+            {
+                var sb = new System.Text.StringBuilder("[스냅샷] ");
+
+                // ① 매트 점유 — 유령 CurrentTray가 남아 있으면 여기서 바로 보인다
+                ServingMat mat = FindFirstObjectByType<ServingMat>(FindObjectsInactive.Include);
+                if (mat != null)
+                {
+                    ServingTray current = mat.CurrentTray;
+                    if (current == null)
+                    {
+                        sb.Append("매트=비어있음");
+                    }
+                    else
+                    {
+                        TrayOrderTag currentTag = current.GetComponent<TrayOrderTag>();
+                        sb.Append($"매트={current.name}(No.{(currentTag != null ? currentTag.Number : -1)})");
+                    }
+                }
+                else
+                {
+                    sb.Append("매트=미발견");
+                }
+
+                // ② 배치 자리 3칸 — 선두([0])가 비었는지, 타깃 트레이가 어디 있는지
+                ServingCounterManager counter =
+                    FindFirstObjectByType<ServingCounterManager>(FindObjectsInactive.Include);
+                if (counter != null)
+                {
+                    var placed = ServeModeReflection.GetField<PickupableItem[]>(counter, "_placedTrays");
+                    sb.Append(" | 자리=[");
+                    for (int i = 0; i < placed.Length; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        if (placed[i] == null)
+                        {
+                            sb.Append("빈칸");
+                            continue;
+                        }
+                        TrayOrderTag tag = placed[i].GetComponent<TrayOrderTag>();
+                        sb.Append($"{placed[i].name}(No.{(tag != null ? tag.Number : -1)})");
+                    }
+                    sb.Append("]");
+
+                    var stacked =
+                        ServeModeReflection.GetField<System.Collections.Generic.List<PickupableItem>>(
+                            counter, "_stackedTrays");
+                    var pending =
+                        ServeModeReflection.GetField<System.Collections.Generic.Queue<Order>>(
+                            counter, "_pendingServeOrders");
+                    var dispatcher = ServeModeReflection.GetField<Coroutine>(counter, "_dispatcher");
+                    float matReadySince = ServeModeReflection.GetField<float>(counter, "_matReadySince");
+                    sb.Append($" | 스택={stacked.Count} 대기열={pending.Count} " +
+                              $"디스패처={(dispatcher != null ? "동작" : "정지")} " +
+                              $"이동타이머={(matReadySince < 0f ? "미가동" : $"{Time.time - matReadySince:F1}s")}");
+                }
+
+                // ③ 타깃 트레이의 실제 위치 — 씬 어딘가에 존재는 하는지, 어디에 붙어 있는지
+                TrayOrderTag[] tags = FindObjectsByType<TrayOrderTag>(
+                    FindObjectsInactive.Include, FindObjectsSortMode.None);
+                bool found = false;
+                foreach (TrayOrderTag tag in tags)
+                {
+                    if (tag.Number != targetOrderNumber)
+                    {
+                        continue;
+                    }
+                    found = true;
+                    Transform parent = tag.transform.parent;
+                    sb.Append($" | 타깃트레이={tag.name} 부모={(parent != null ? parent.name : "없음")} " +
+                              $"위치={tag.transform.position:F1}");
+                    break;
+                }
+                if (!found)
+                {
+                    sb.Append($" | 타깃트레이=번호 {targetOrderNumber} 태그 없음");
+                }
+
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                // 진단 실패가 롤아웃 기록 자체를 막으면 안 된다 — 실패 사유만 남기고 계속 간다.
+                return $"[스냅샷 실패: {ex.Message}]";
+            }
         }
 
         /// <summary>

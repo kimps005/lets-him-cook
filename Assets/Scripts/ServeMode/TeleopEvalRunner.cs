@@ -237,8 +237,63 @@ namespace Scripts.ServeMode
             // `TrayOrderTag.Number`가 일치하는 트레이를 집었을 때 접근 단계로 넘어간다.
             float cookWaitStarted = Time.time;
             ServingTray readyTray;
+
+            // ── 태그 소멸 즉시 감지 (2026-07-31, setup_failed 18% 조사 — §5.4.5) ──
+            // n=100에서 실패 18회 전부 "자리 배치까지 성공한 태그가 조리 대기 중 번호째 소멸"로
+            // 좁혀졌다. 소멸을 타임아웃까지 기다리지 않고 발생 프레임에 잡아 스냅샷을 남기면,
+            // 같은 시각의 TrayOrderTag.ResetTag 호출 스택 로그와 대조해 소멸 주체를 특정할 수 있다.
+            bool tagEverSighted = false;   // sightedTag는 파괴 시 유사 null이 되므로 별도 플래그로 구분
+            TrayOrderTag sightedTag = null;
+            string sightedTrayName = null;
+            float sightedAt = 0f;
+
             while ((readyTray = FindReadyTray(target.Number)) == null)
             {
+                if (!tagEverSighted)
+                {
+                    // 타깃 번호가 배정된 태그를 최초 포착한다 (트레이 약 11개 × 조리 대기 구간만 탐색)
+                    foreach (TrayOrderTag tag in FindObjectsByType<TrayOrderTag>(FindObjectsSortMode.None))
+                    {
+                        if (tag.Number == target.Number)
+                        {
+                            tagEverSighted = true;
+                            sightedTag = tag;
+                            sightedTrayName = tag.gameObject.name;
+                            sightedAt = Time.time;
+                            Debug.Log($"[EvalRunner] 타깃 태그 포착: No.{target.Number} → {sightedTrayName} "
+                                + $"(조리 대기 {Time.time - cookWaitStarted:F1}s, t={Time.time:F2})");
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    // 포착했던 태그가 매트에 오르기 전에 사라졌는지 판정한다.
+                    // 정상 경로에서는 번호가 유지된 채 매트로 이동(잠금)하므로, 번호 상실은 전부 이상 소멸이다.
+                    string vanishKind = null;
+                    if (sightedTag == null)
+                    {
+                        vanishKind = "오브젝트/컴포넌트 파괴";
+                    }
+                    else if (sightedTag.Number != target.Number)
+                    {
+                        vanishKind = "번호 리셋 (현재 "
+                            + (sightedTag.Number == TrayOrderTag.NUMBER_NONE ? "없음" : $"No.{sightedTag.Number}") + ")";
+                    }
+
+                    if (vanishKind != null)
+                    {
+                        result.terminationReason = "setup_failed";
+                        result.detail = $"조리 대기 중 타깃 태그 소멸 — {sightedTrayName}의 No.{target.Number}가 "
+                            + $"포착 {Time.time - sightedAt:F1}s 뒤 소멸({vanishKind}, t={Time.time:F2}). "
+                            + "직전 [TrayOrderTag] 태그 리셋 로그의 호출 스택과 대조할 것. "
+                            + DescribeServingPipeline(target.Number);
+                        Debug.LogWarning($"[EvalRunner] {result.detail}");
+                        onDone?.Invoke(result);
+                        yield break;
+                    }
+                }
+
                 if (Time.time - cookWaitStarted >= _cookWaitTimeoutSeconds)
                 {
                     result.terminationReason = "setup_failed";
@@ -515,25 +570,15 @@ namespace Scripts.ServeMode
             ServeModeReflection.SetAutoProperty(tm, "Phase", DayPhase.Open);
             ServeModeReflection.SetField(tm, "_lastOrderNotified", false);
 
-            // 배선대·배식 대기열을 비운다 (§5.4.5).
-            //
-            // `DayStarted`만으로는 부족하다 — `OrderManager.HandleDayStarted`는 번호만 리셋하고
-            // 주문 큐를 비우지 않으며, `ServingCounterManager`는 그 이벤트를 구독하지 않는다.
-            // 그대로 두면 이전 롤아웃의 트레이가 선입선출 큐 앞자리를 막아 타깃 주문의 트레이가
-            // 매트에 오르지 못하고, 조리 대기가 타임아웃된다(2026-07-30 재측정에서 관측: 대기 10건).
-            // `CollectAllTraysToStack`은 트레이 회수 + 배식 대기열·디스패처 정리를 함께 수행한다.
-            ServingCounterManager counter = FindFirstObjectByType<ServingCounterManager>(FindObjectsInactive.Include);
-            if (counter != null)
-            {
-                counter.CollectAllTraysToStack();
-            }
-            else
-            {
-                Debug.LogWarning("[EvalRunner] ServingCounterManager를 찾지 못해 배선대를 정리하지 못했습니다.");
-            }
-
             // 손에 든 트레이를 **게임의 반납 경로로** 되돌린다 — 직전 롤아웃이 트레이를 든 채 끝나면
             // 다음 롤아웃이 "이미 트레이를 든 상태"로 시작해 학습 분포(빈손 시작)와 어긋난다.
+            //
+            // ⚠️ 반드시 `CollectAllTraysToStack`보다 **먼저** 실행해야 한다 (2026-07-31 확정):
+            // 회수가 먼저 돌면 AI가 든 트레이를 손 참조를 비우지 않은 채 스택에 넣고, 뒤이은
+            // 반납이 `IsHoldingItem=true`로 성공해 **같은 트레이가 스택에 이중 등록**된다("스택 12" 실측).
+            // 중복 항목은 다음 롤아웃 배식에서 한 트레이를 두 주문에 배정해 타깃 번호를 덮어쓰고,
+            // 조리 대기 기아(`setup_failed` 18/100) 또는 에피소드 중 타깃 강탈을 일으킨다.
+            // 반납을 먼저 하면 손이 비워진 채 1회만 등록되고, 회수의 `Contains` 검사가 재등록을 막는다.
             //
             // ⚠️ 파괴(Destroy)로 처리하면 안 된다: 트레이는 게임의 유한한 풀에서 나오고,
             // `ServingCounterManager`의 배식 디스패처가 그 인스턴스를 참조한 채 돌고 있어
@@ -562,6 +607,23 @@ namespace Scripts.ServeMode
                         held.transform.position = new Vector3(0f, -50f, 0f);
                     }
                 }
+            }
+
+            // 배선대·배식 대기열을 비운다 (§5.4.5).
+            //
+            // `DayStarted`만으로는 부족하다 — `OrderManager.HandleDayStarted`는 번호만 리셋하고
+            // 주문 큐를 비우지 않으며, `ServingCounterManager`는 그 이벤트를 구독하지 않는다.
+            // 그대로 두면 이전 롤아웃의 트레이가 선입선출 큐 앞자리를 막아 타깃 주문의 트레이가
+            // 매트에 오르지 못하고, 조리 대기가 타임아웃된다(2026-07-30 재측정에서 관측: 대기 10건).
+            // `CollectAllTraysToStack`은 트레이 회수 + 배식 대기열·디스패처 정리를 함께 수행한다.
+            ServingCounterManager counter = FindFirstObjectByType<ServingCounterManager>(FindObjectsInactive.Include);
+            if (counter != null)
+            {
+                counter.CollectAllTraysToStack();
+            }
+            else
+            {
+                Debug.LogWarning("[EvalRunner] ServingCounterManager를 찾지 못해 배선대를 정리하지 못했습니다.");
             }
         }
 

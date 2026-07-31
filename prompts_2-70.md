@@ -2550,3 +2550,87 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - **트랜치 혼입 발견**: 2차 녹화분 218편이 `tranche1_merged`에 합류 중(날짜별 07-27 7 / 07-28 212 / 07-30 218). 경계 규칙 확정 — **폴더명 날짜 ≤07-28 = 1차, ≥07-30 = 2차** (07-29 없음 확인). 1차 변환본은 별도 보존돼 곡선 앞 점 안전
   - 2차 변환 시 준수 3건 기록: 새 repo-id로 변환(`tranche1_lerobot` 덮어쓰기 금지) / 2차 단독 검수는 `--since 2026-07-30` / 경계 규칙을 변환 명령과 함께 기록. 재발 방지로 다음 트랜치는 별도 원본 폴더 권고
   - 패키지 샘플이 처음에 07-30(2차)분으로 뽑혀 **1차(07-28)분으로 교체** — 전달 샘플은 변환된 학습 데이터셋의 일원이어야 하기 때문. 민감정보 하드코딩 없음 검사 통과
+
+### 🕒 [2026-07-31 10:40] - `setup_failed` 범인 특정 — 롤아웃 정리의 트레이 이중 반납 (스택 중복 등록)
+
+- **변경 목적**: 태그 소멸 즉시 감지 계측을 넣어 `setup_failed` 18%의 소멸 주체를 특정한다 (07-30 미결 ① 이행)
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정 — `ResetTag()`에 번호 보유 시 호출 스택 로그, 조사 종료 후 제거 예정)
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정 — 조리 대기 루프에 타깃 태그 포착·소멸 즉시 감지, 소멸 시 45s 대기 없이 스냅샷과 함께 즉시 종료)
+- **세부 변경점**:
+  - **범인 확정 (스모크 10회 재현, 시드 900000~900009)**: 롤아웃 정리 순서 결함 — `CollectAllTraysToStack()`(TeleopEvalRunner.cs:583)이 AI가 든 트레이를 손 참조를 비우지 않은 채 스택에 회수 → 직후 `ReturnTrayFrom(actor)`(:606)가 `IsHoldingItem=true`로 성공해 **같은 트레이를 스택에 두 번째 Add**. 콘솔 물증 `[TrayStation] 트레이 반납 (스택 12)` 2회 (트레이 총 11개인데 12)
+  - **발현 메커니즘**: 다음 롤아웃 배식이 중복 항목을 두 주문에 배정 → 두 번째 배정(`SpawnCompletedTray`)이 첫 번째 번호를 덮어씀(예: No.1→No.3, ServingTray_11 리셋 로그로 확인) → `FindReadyTray(타깃)` 기아 → `setup_failed`. 트리거 = **직전 롤아웃이 트레이를 든 채 종료**(n=100의 트레이 보유 종료율과 18% 정합, "실패 시드가 실행마다 다름"도 설명됨)
+  - **추가 발견 — 평가 오염**: 덮어쓰기가 조리 대기 통과 후 일어나면 `setup_failed` 대신 **에피소드 중 타깃 강탈**(매트/손의 트레이가 자리로 소환·개번호)로 나타나 timeout/wrong_serve로 집계됨. 이번 스모크에서 롤아웃 2·7이 이 경로로 오염 — **n=100 기준선의 정책 실패 일부는 하네스 결함**
+  - 스펙의 "본편 잔존 참조의 뒤늦은 반납" 가설은 기각 — 본편이 아니라 러너 정리 코드 자체의 순서 결함
+- **수정 방향 (제안, 미적용)**: 정리 순서 교체 — 손 반납(`ReturnTrayFrom`)을 **먼저**, `CollectAllTraysToStack()`을 **나중에**. 반납이 손을 비우고 1회 Add하며, 회수의 `Contains` 중복 검사가 재등록을 막는다. 러너 한정 수정이라 본편 무접촉
+
+### 🕒 [2026-07-31 11:35] - 이중 반납 수정 적용 + 스모크 검증 통과, 임시 계측 제거
+
+- **변경 목적**: 특정된 범인(롤아웃 정리의 트레이 이중 반납)을 수정하고 재발 없음을 스모크로 검증한다
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정 — 정리 순서 교체: 손 반납(`ReturnTrayFrom`)을 `CollectAllTraysToStack()`보다 **먼저** 실행. 순서 제약을 주석으로 명문화. 조리 대기 중 태그 소멸 즉시 감지는 하네스 안전망으로 존치)
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정 — 임시 계측(리셋 호출 스택 로그) 제거, 원상 복구)
+- **세부 변경점 (검증 스모크, 시드 900000~900009, 수정 후)**:
+  - **"스택 12"(중복 등록) 0회 / 태그 소멸 0회 / `setup_failed` 0회** — 10/10 완주
+  - 트리거 조건(트레이 든 채 종료)이 롤아웃 3·6·7·10 등에서 반복 발생했는데도 재발 없음
+  - 건강 신호: 매 롤아웃 경계 리셋에 **No.01이 항상 포함** — 타깃 번호가 에피소드 끝까지 생존 (수정 전에는 덮어써져 경계 리셋 목록에서 사라졌음)
+- **주의(다음 n=100 해석)**: 이 버그는 `setup_failed` 손실 외에 **에피소드 중 타깃 강탈**(timeout/wrong_serve로 오집계)도 일으켰으므로, 07-30 n=100 기준선(서빙 4.0%·도달 24.0%)은 하네스 결함 오염분을 포함한다. 2차 트랜치 비교 시 **수정된 하네스로 기준선 재측정** 권고
+
+## 📌 43단계: 2차 트랜치 재변환(459편)과 데이터셋 배포 채널 HuggingFace Hub 전환
+
+**사용자 지시 프롬프트 (요지)**
+- "지금 에피소드를 더 늘렸으니까 이제 이거 돌려보고 싶어 … 내가 modal 사이트에서 직접 돌려 보고 싶으니까 학습 스크립트 셀 별로 나눠서 줘봐"
+- "우리가 만든 학습 데이터셋들을 어디에 올려서 받아오는식으로는 못해? 우리가 지금 구글드라이브에 올려놨는데"
+- "그럼 허깅페이스로 갈래 업로드부터 셀까지 다시 정리해줘" → "그럼 재변환부터 돌려줘"
+
+**기술적 해결책 및 ADR 요약**
+- **Modal 노트북 셀 구성 확정**: 기존 `modal_train.py`(@app.function 기반)는 노트북에서 못 쓰므로, 동일 로직을 셀 6개(의존성 설치 → 환경/데이터 준비 → 계약 검증 → 100 step 프로브 → 본 학습 → 결과 확인)로 재구성. §7.4 재개 불가 특성상 "프로브로 소요 확정 후 본 학습" 순서를 규약화
+- **배포 채널 ADR**: 구글드라이브(zip+gdown) 대비 HuggingFace Hub 채택 — ① LeRobotDataset의 네이티브 저장소라 어댑터 코드 소멸 ② git 기반 커밋 히스토리로 트랜치 버전 관리(§7.4 재학습 규약과 정합) ③ 체크포인트 업로드용 HF 토큰 흐름이 이미 존재. 소스 3개(`train_xvla`·`unity_action_space`·`convert_to_lerobot`)도 같은 repo `src/`에 동봉해 데이터-코드 버전을 한 커밋에 결속
+- **팀 공유 ADR**: 개인 계정 private repo는 팀원별 권한 관리 불가 → **HF Organization `TeamMechu`(Classroom)** 생성, 멤버 초대 후 org 소유 private repo로 운영
+- **2차 재변환**: `tranche1_lerobot`(07-28, 239편)이 07-30 신규 세션을 미포함한 사실을 수정 시각 대조로 발견 → `tranche2_lerobot`으로 전체 재변환. 선별: 채택 459편(serve 429 / collect_and_return_tray 30) / 제외 126편(전량 `not_valid_for_bc` = 레코더가 녹화 시점에 BC 부적합 표시한 테이크). 산출: 프레임 50,679개 / 2.5GB / pos_weight 51.5. 로컬에서 §7.3 계약 검증 통과 확인 후 업로드 진행
+
+### 🕒 [2026-07-31 11:55] - 2차 트랜치 재변환 실행과 HF 업로드 준비
+
+- **변경 목적**: 에피소드 증량분(07-30 세션)을 포함한 2차 학습 데이터셋을 만들고, 팀이 공유 가능한 배포 채널(HF Hub)로 전환한다
+- **수정/추가된 파일**:
+  - [tranche2_lerobot](file:///C:/mainproject/TeleopData/tranche2_lerobot) (신규 — 459편/50,679프레임/2.5GB, `--repo-id unity/serve_teleop_t2`로 변환)
+  - [hf_upload/src](file:///C:/mainproject/TeleopData/hf_upload/src) (신규 — 웹 업로드용 소스 3개 스테이징 사본)
+- **세부 변경점**:
+  - 재변환 전 dry-run으로 선별 결과 확정(채택 459/제외 126, 누락 프레임 0) 후 본 변환 실행
+  - LeRobot v3.0은 프레임 이미지를 parquet 인라인 저장 — `images/` 디렉토리가 비는 것은 정상(tranche1도 동일 구조)임을 확인
+  - 변환 산출물 로컬 계약 검증(§7.3) 통과: 청크 30, pos_weight 51.5 (1차 46.0 → 재계산 반영)
+  - HF org `TeamMechu` 생성·데이터셋 repo(private) 생성 안내, repo 루트에 `meta/`·`data/`·`src/` 배치 규약 확정 (사용자가 웹 UI로 업로드 수행)
+  - 태스크 불균형 기록: serve 429 vs collect 30 — collect 성능 미달 시 최우선 의심 지점
+
+## 📌 44단계: SmolVLA(0.45B) 대조 학습기 구현 — 모델 크기 비교 실험 착수
+
+**사용자 지시 프롬프트 (요지)**
+- "팀원이 x-vla 0.9b으로 학습 시켜본다해서 나는 다른 모델을 학습 시켜 볼까 하는데 뭐가 좋을까" → "그럼 smolvla로 갈게 학습 스크립트 만들어줘" / "참고로 학습은 modal 사이트에서 내가 직접 돌릴거야"
+
+**기술적 해결책 및 ADR 요약**
+- **모델 선정 ADR**: SmolVLA 0.45B 채택 — ① 같은 언어 조건 VLA라 X-VLA 0.9B와 비교가 성립 ② lerobot 0.4.4 네이티브라 파이프라인 재사용률 최대 ③ L40S 여유·비용 절반. 2B급은 lerobot 생태계에 부재(0.45B→0.9B→π₀ 3.3B로 건너뜀), π₀는 A100-80GB 필요로 이번 범위에서 제외
+- **§2.1 손실 번안 ADR**: SmolVLA는 flow matching(속도장 회귀)이라 로짓 BCE 불가 → interact 채널의 원소별 MSE에 pos_weight 가중(타깃 1인 프레임 ×51.5)으로 번안. 손실은 실행 5채널만 집계(패딩 27채널 혼입 시 interact 신호 1/32 희석)
+- **§1.2.1 번안**: ACTION 정규화를 기본 MEAN_STD에서 IDENTITY로 강제 — a4의 0/1이 유지돼야 추론 시 0.5 임계값이 성립. STATE는 MEAN_STD 동일
+- **upstream 버그 우회**: 스톡 forward가 패딩 마스크를 존재하지 않는 `actions_id_pad` 키로 찾아 마스크가 무시됨 → 서브클래스 forward에서 실제 키 `action_is_pad` 사용
+- **구조 결정**: `UnitySmolVLAPolicy(SmolVLAPolicy)` 서브클래스로 집계만 교체(파라미터 무추가 → 베이스 가중치 strict 로드 유지). 공통 로직(힌트 합성·계약 검증·저장)은 train_xvla에서 import(DRY). CLI·metrics.csv 스키마를 train_xvla와 동일하게 유지해 두 실험 곡선을 그대로 겹쳐 볼 수 있게 함. chunk_size 50(베이스 고정값)·train_expert_only(베이스 권장 레시피)는 유지
+
+### 🕒 [2026-07-31 12:10] - train_smolvla.py 구현 및 로컬 2-step 스모크 검증 통과
+
+- **변경 목적**: 팀원의 X-VLA 0.9B 학습과 병행할 SmolVLA 0.45B 대조 실험용 학습기를 만든다 (본 학습은 사용자가 Modal 노트북에서 직접 실행)
+- **수정/추가된 파일**:
+  - [train_smolvla.py](file:///C:/mainproject/vla_server/train_smolvla.py) (신규 — SmolVLA 파인튜닝 학습기, §7.4 가드·§7.5 동반 저장 포함)
+  - [hf_upload/src](file:///C:/mainproject/TeleopData/hf_upload/src) (수정 — train_smolvla.py 스테이징 추가, HF repo `src/` 업로드 대상)
+- **세부 변경점**:
+  - 스모크 검증(RTX 5060, 배치 2, 2 step): 계약 검증 → 가중치 로드 → 학습 스텝 → 손실 분리 로깅(cont 0.67/inter 2.37) → 체크포인트+전후처리기 저장까지 전 구간 통과
+  - 스모크 중 발견·수정 2건: ① SmolVLM 프로세서의 `num2words` 의존성 누락(로컬 설치, 노트북 셀 1에도 추가 필요) ② SmolVLA 옵티마이저 프리셋이 파라미터 리스트를 요구(X-VLA와 달리 named dict 불가) → `policy.get_optim_params()`로 교체
+  - 추론 연결 시 주의 기록: 체크포인트의 interact 출력은 sigmoid가 아닌 연속 회귀값 — 서빙에서 0.5 임계값 이진화 필요, SmolVLA용 로더 별도 작성 필요
+
+### 🕒 [2026-07-31 13:05] - SmolVLA Modal 실행 정의 추가 + 2-GPU 프로브 실측 (L40S 확정)
+
+- **변경 목적**: 사용자가 Modal에서 직접 돌릴 SmolVLA 본 학습의 GPU를 실측으로 확정한다
+- **수정/추가된 파일**:
+  - [modal_train_smolvla.py](file:///C:/mainproject/vla_server/modal_train_smolvla.py) (신규 — HF Hub→볼륨 `fetch_dataset` + SmolVLA `train`, `huggingface` 시크릿은 fetch에만 부착)
+- **세부 변경점**:
+  - `fetch_dataset`으로 `TeamMechu/serve-teleop-dataset`(459편/50,679프레임) → 볼륨 `/data/tranche2` 캐시 완료 (시크릿 토큰의 org 접근 권한 정상)
+  - 100 step 프로브 실측: **L40S 2.82 it/s vs RTX PRO 6000 2.66 it/s** — 0.45B는 큰 GPU를 못 채워 성능 역전 없음. 30k 환산 L40S 약 3.0시간·$11대 vs RTX 약 3.1시간·$15대 → **본 학습 L40S 확정**
+  - 두 GPU의 100 step 손실 곡선 일치(cont 0.317 / inter 1.38~1.42) — 구현 재현성 방증. interact 손실 2.37(스모크 초기)→1.4로 감소 추세 확인

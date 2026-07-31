@@ -477,9 +477,23 @@ namespace Scripts.ServeMode
                 {
                     yield return new WaitForSeconds(_serveDelayAfterSeated);
 
-                    // 자리가 없으면 났을 때까지 기다린다
-                    while (System.Array.IndexOf(_placedTrays, null) < 0)
+                    // 자리와 트레이 스택이 모두 준비될 때까지 기다린다 (2026-07-31 대칭화).
+                    // 종전에는 자리만 기다리고 스택 고갈은 기다리지 않아, 빈 스택에서
+                    // SpawnCompletedTray가 조기 반환하는데도 아래 Dequeue가 주문을 소비했다
+                    // — 그 주문은 영구 스킵되어 "번호 건너뛰기"로 관측되던 결함.
+                    // 손님이 떠나면 자원 대기를 접는다 — 아래 최종 확인이 배식을 건너뛰고
+                    // 큐는 계속 흐른다 (빈 스택 하나가 뒤 주문 전체를 볼모로 잡지 않게).
+                    if (_stackedTrays.Count == 0)
                     {
+                        Debug.Log($"[ServingCounterManager] 트레이 스택이 비어 주문 #{order.Number} 배식을 보류합니다 — 빈 트레이를 회수해 주세요.");
+                    }
+                    while (System.Array.IndexOf(_placedTrays, null) < 0 || _stackedTrays.Count == 0)
+                    {
+                        Customer waiting = order.Customer;
+                        if (waiting == null || waiting.State != CustomerState.WaitingForFood)
+                        {
+                            break;
+                        }
                         yield return null;
                     }
 

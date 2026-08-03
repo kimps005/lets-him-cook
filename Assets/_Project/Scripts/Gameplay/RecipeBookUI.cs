@@ -66,6 +66,7 @@ namespace Gameplay
         private Font _font;
         private Scripts.UI.Crosshair_UI _crosshair;
         private UI.InGameSettingsController _settings;
+        private Scripts.Home_Entrance _home; // 방 안에서는 Tab을 가구 주문 창(RoomShopUI)에 양보한다
 
         private void Awake()
         {
@@ -77,6 +78,7 @@ namespace Gameplay
             _crosshair = FindFirstObjectByType<Scripts.UI.Crosshair_UI>();
             // ESC 설정창 상태를 매 프레임 확인해야 하므로 Find는 여기서 한 번만 수행한다
             _settings = FindFirstObjectByType<UI.InGameSettingsController>();
+            _home = FindFirstObjectByType<Scripts.Home_Entrance>();
 
             if (_burgerMenus == null || _burgerMenus.Length == 0)
             {
@@ -95,6 +97,13 @@ namespace Gameplay
                 {
                     SetBookOpen(false);
                 }
+                return;
+            }
+
+            // 내 방 안에서는 같은 Tab이 가구 주문 창 몫이다 — 여기서 입력을 소비하지 않고 넘긴다.
+            // (방으로 들어가는 전환은 암전 중에 일어나므로 책이 펼쳐진 채 넘어갈 일은 없다)
+            if (_home != null && _home.IsInRoom)
+            {
                 return;
             }
 

@@ -1,61 +1,60 @@
-using Gameplay;
+using System.Text;
 using UnityEngine;
 
 namespace Scripts.ServeMode
 {
     /// <summary>
-    /// 서빙 모드 재료통 재고 채우기 — 실전 플레이에서는 요리사가 재료를 입고해 두므로,
-    /// 수집 화면에서도 주방 재료통이 채워져 있어야 데이터가 실전과 같아진다.
-    /// 시작 시(그리고 매일 아침) 각 재료통을 무작위 수준(60~100%)으로 채워
-    /// "영업 중 자연스러운 재고 상태"의 다양성을 데이터에 담는다.
-    /// 본편 공개 API(IngredientBin.AddStock — 택배 입고가 쓰는 통로)만 사용한다 (기존 코드 무수정).
+    /// 서빙 모드 재료통 재고 셔플 — 실전 플레이에서는 요리사가 재료를 계속 꺼내 쓰므로
+    /// 재료통의 수량과 쌓인 높이가 쉼 없이 변한다. 수집 화면의 재고가 늘 같으면 정책이
+    /// 그 배경을 상수로 외우게 되어, 재고가 변하는 실제 플레이에서 분포 밖 입력을 만난다.
+    /// 그래서 통마다 독립적으로 0~100%를 뽑아 재고를 다시 맞춘다 — 텅 빈 통과 가득 찬 통이
+    /// 섞이면서 배경 다양성이 데이터에 담긴다.
+    /// 재추첨 시점: 시작 시 / 에피소드 종료 직후 / 매일 아침 / 운영자 F6.
+    /// 본편 코드는 수정하지 않는다 — 채우기는 공개 API(AddStock, 택배 입고가 쓰는 통로)를
+    /// 쓰고, 덜어내기는 공개 API가 없어 ServeModeReflection으로 private을 호출한다.
     /// </summary>
-    public class ServeModeBinStocker : MonoBehaviour
+    public class ServeModeBinStocker : ServeModeStockShuffler
     {
-        [Header("재고 수준 (최대치 대비 비율)")]
-        [Range(0f, 1f)]
-        [SerializeField] private float _minFillRatio = 0.6f;
-
-        [Range(0f, 1f)]
-        [SerializeField] private float _maxFillRatio = 1f;
-
-        private System.Collections.IEnumerator Start()
+        /// <summary>
+        /// 모든 재료통의 재고를 통마다 독립적으로 0~최대치 사이 무작위 개수로 다시 맞춘다.
+        /// 비율이 아니라 개수를 직접 뽑으므로 소수점이 생기지 않는다 (항상 자연수).
+        /// 탐색 순서를 InstanceID로 고정해 같은 시드에서 같은 배치가 재현되게 한다
+        /// (vla_spec §5.4 — 에피소드 무작위는 전부 UnityEngine.Random 전역이어야 한다).
+        /// </summary>
+        public override void Shuffle()
         {
-            // IngredientBin.Start()가 초기화하면서 자식(재고 모형)을 전부 정리하므로,
-            // 모든 Start가 끝난 "다음 프레임"에 입고해야 채운 재고가 지워지지 않는다
-            yield return null;
-            StockAllBins();
-
-            // 매일 아침(다음날 전환) 입고 — 본편의 아침 택배 배달에 해당하는 연출
-            if (TimeManager.Instance != null)
+            var summary = new StringBuilder();
+            int binCount = 0;
+            foreach (IngredientBin bin in Object.FindObjectsByType<IngredientBin>(FindObjectsSortMode.InstanceID))
             {
-                TimeManager.Instance.DayStarted += StockAllBins;
+                // 상한이 배타적이므로 +1 — 0개(텅 빔)와 최대치(가득)가 모두 뽑힌다
+                int target = Random.Range(0, bin.MaxCount + 1);
+                SetStock(bin, target);
+
+                summary.Append(binCount++ > 0 ? ", " : string.Empty);
+                summary.Append($"{bin.DisplayName} {target}/{bin.MaxCount}");
             }
+            Debug.Log($"[ServeModeBinStocker] 재료통 {binCount}곳 재고 셔플 (0~100%) — {summary}");
         }
 
-        private void OnDestroy()
+        /// <summary>
+        /// 한 통의 재고를 목표 개수에 맞춘다. 모자라면 공개 입고 API로 채우고, 남으면
+        /// 낱개씩 덜어낸다 — 덜어내기는 초과 수납분부터 소진하고 앞줄 위에서 빼며
+        /// 빈 줄 당김(CompactRows)까지 본편 로직이 처리하므로 직접 계산하지 않는다.
+        /// </summary>
+        private static void SetStock(IngredientBin bin, int target)
         {
-            if (TimeManager.Instance != null)
+            int delta = target - bin.Count;
+            if (delta > 0)
             {
-                TimeManager.Instance.DayStarted -= StockAllBins;
+                bin.AddStock(delta);
+                return;
             }
-        }
 
-        /// <summary>모든 재료통을 무작위 목표 수준까지 채운다 (이미 그 이상이면 유지).</summary>
-        private void StockAllBins()
-        {
-            int stockedBins = 0;
-            foreach (IngredientBin bin in Object.FindObjectsByType<IngredientBin>(FindObjectsSortMode.None))
+            for (int i = 0; i < -delta; i++)
             {
-                int target = Mathf.RoundToInt(bin.MaxCount * Random.Range(_minFillRatio, _maxFillRatio));
-                int shortage = target - bin.Count;
-                if (shortage > 0)
-                {
-                    bin.AddStock(shortage);
-                    stockedBins++;
-                }
+                ServeModeReflection.Invoke(bin, "RemoveTopStockVisual");
             }
-            Debug.Log($"[ServeModeBinStocker] 재료통 {stockedBins}곳 입고 완료");
         }
     }
 }

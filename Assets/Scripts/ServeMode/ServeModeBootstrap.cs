@@ -24,9 +24,12 @@ namespace Scripts.ServeMode
         private const KeyCode KEY_TOGGLE_RECORDING = KeyCode.F4;
         private const KeyCode KEY_TOGGLE_TASK_TYPE = KeyCode.F5;
         private const KeyCode KEY_TOGGLE_ORDER_DIRECTION = KeyCode.F1;
+        private const KeyCode KEY_SHUFFLE_STOCK = KeyCode.F6;
 
         private ManualCustomerSpawner _spawner;
         private ServingCounterManager _counter;
+        private ServeModeBinStocker _binStocker;
+        private ServeModeShelfStocker _shelfStocker;
         private TeleopEpisodeRecorder _recorder;
         private TeleopReplayPlayer _replay;
 
@@ -54,7 +57,8 @@ namespace Scripts.ServeMode
             GetOrAdd<ServeModeTrayIconSync>();   // 트레이 아이콘을 적재 상태에 맞게 갱신
             GetOrAdd<ServeModeCharacterSwap>();  // 플레이어 ↔ AI 직원 스킨 교체
             GetOrAdd<ServeModeCookNpc>();        // 주방 요리사 NPC (스킨 교체 후 AI rig 구동)
-            GetOrAdd<ServeModeBinStocker>();     // 재료통 재고 채움 (매일 아침 무작위 60~100%)
+            _binStocker = GetOrAdd<ServeModeBinStocker>();     // 재료통 재고 셔플 (통마다 무작위 0~100%)
+            _shelfStocker = GetOrAdd<ServeModeShelfStocker>(); // 창고 선반 재고 셔플 (칸마다 무작위 0~100%)
             GetOrAdd<ServeModePlayerTweaks>();   // 댄스/달리기/점프 비활성화 + 스태미너 UI 숨김
             GetOrAdd<ServeModeWrongServeHandler>(); // 오배식 트레이: 받아 먹고 화내며 퇴장 (빈 트레이 남김)
             _recorder = GetOrAdd<TeleopEpisodeRecorder>();
@@ -102,6 +106,10 @@ namespace Scripts.ServeMode
             if (Input.GetKeyDown(KEY_TOGGLE_ORDER_DIRECTION))
             {
                 ToggleOrderDirection();
+            }
+            if (Input.GetKeyDown(KEY_SHUFFLE_STOCK))
+            {
+                ShuffleStock();
             }
 
             // Recorder는 flush 시작 이벤트를 별도로 발행하지 않으므로 공개 상태도 함께 반영한다.
@@ -479,6 +487,31 @@ namespace Scripts.ServeMode
             }
 
             RefreshRecordingUi();
+        }
+
+        /// <summary>
+        /// F6: 주방 재료통과 창고 선반의 재고를 한 번에 0~100% 무작위 개수로 다시 뽑는다.
+        /// 녹화·저장·리플레이 중에는 무시한다 — 진행 중인 에피소드 화면에서 재고가 튀면
+        /// 그 프레임들이 실제 플레이에 없는 장면이 되어 데이터가 오염된다(F1·F5와 동일 규약).
+        /// </summary>
+        private void ShuffleStock()
+        {
+            bool isRecording = _recorder != null && _recorder.IsRecording;
+            bool isFinalizing = _recorder != null && _recorder.IsFinalizing;
+            bool isReplaying = _replay != null && _replay.IsReplaying;
+            if (isRecording || isFinalizing || isReplaying)
+            {
+                return;
+            }
+
+            if (_binStocker != null)
+            {
+                _binStocker.Shuffle();
+            }
+            if (_shelfStocker != null)
+            {
+                _shelfStocker.Shuffle();
+            }
         }
 
         private void SetRecorderStatus(string message)

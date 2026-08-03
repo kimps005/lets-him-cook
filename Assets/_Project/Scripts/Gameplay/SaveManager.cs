@@ -27,6 +27,8 @@ namespace Gameplay
         private const string KEY_DAY = "_Day";
         private const string KEY_HOUR = "_Hour";
         private const string KEY_PHASE = "_Phase"; // DayPhase 를 int 로 캐스팅해 저장
+        private const string KEY_MONEY = "_Money"; // 보유 현금($)
+        private const string KEY_ROOM = "_Room";   // 내 방 상태(벽 색 + 가구 배치) JSON
 
         /// <summary>
         /// 이어하기(Continue)로 게임에 진입했는지 여부.
@@ -123,10 +125,20 @@ namespace Gameplay
             PlayerPrefs.SetInt(Key(slot, KEY_DAY), tm.Day);
             PlayerPrefs.SetFloat(Key(slot, KEY_HOUR), tm.CurrentHour);
             PlayerPrefs.SetInt(Key(slot, KEY_PHASE), (int)tm.Phase);
+            PlayerPrefs.SetFloat(Key(slot, KEY_MONEY), MoneyManager.Balance);
+
+            // 방 꾸미기 상태 — 방(RoomDecor)이 없는 씬에서 저장할 수도 있으므로 있을 때만 기록한다.
+            // (기존 값을 지우지 않는다 — 다른 씬에서 저장했다고 방이 초기화되면 안 된다)
+            var decor = Object.FindFirstObjectByType<RoomDecor>();
+            if (decor != null)
+            {
+                PlayerPrefs.SetString(Key(slot, KEY_ROOM), decor.CaptureStateJson());
+            }
+
             PlayerPrefs.SetInt(Key(slot, KEY_HAS_SAVE), 1);
             PlayerPrefs.Save();
 
-            Debug.Log($"[SaveManager] 슬롯 {slot + 1} 저장 완료 — {tm.Day}일차 {tm.GetClockText()} ({tm.Phase})");
+            Debug.Log($"[SaveManager] 슬롯 {slot + 1} 저장 완료 — {tm.Day}일차 {tm.GetClockText()} ({tm.Phase}), 잔액 ${MoneyManager.Balance:0.##}");
             return true;
         }
 
@@ -150,6 +162,32 @@ namespace Gameplay
             return true;
         }
 
+        /// <summary>
+        /// 지정 슬롯에 저장된 보유 현금을 돌려준다. 세이브가 없으면 시작 종잣돈을 돌려준다.
+        /// (TimeManager 가 진행도를 복원할 때 함께 호출한다)
+        /// </summary>
+        public static float GetSavedMoney(int slot)
+        {
+            if (!HasSave(slot))
+            {
+                return MoneyManager.STARTING_BALANCE;
+            }
+            return PlayerPrefs.GetFloat(Key(slot, KEY_MONEY), MoneyManager.STARTING_BALANCE);
+        }
+
+        /// <summary>
+        /// 지정 슬롯의 방 상태 JSON을 돌려준다. 없으면 빈 문자열.
+        /// (RoomDecor 가 방을 되살릴 때 호출한다)
+        /// </summary>
+        public static string GetSavedRoomJson(int slot)
+        {
+            if (!HasSave(slot))
+            {
+                return string.Empty;
+            }
+            return PlayerPrefs.GetString(Key(slot, KEY_ROOM), string.Empty);
+        }
+
         /// <summary>지정 슬롯의 세이브를 삭제한다.</summary>
         public static void DeleteSave(int slot)
         {
@@ -158,6 +196,8 @@ namespace Gameplay
             PlayerPrefs.DeleteKey(Key(slot, KEY_DAY));
             PlayerPrefs.DeleteKey(Key(slot, KEY_HOUR));
             PlayerPrefs.DeleteKey(Key(slot, KEY_PHASE));
+            PlayerPrefs.DeleteKey(Key(slot, KEY_MONEY));
+            PlayerPrefs.DeleteKey(Key(slot, KEY_ROOM));
             PlayerPrefs.Save();
             Debug.Log($"[SaveManager] 슬롯 {slot + 1} 세이브 삭제됨");
         }

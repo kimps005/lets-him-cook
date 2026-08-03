@@ -92,6 +92,17 @@ namespace Gameplay
 
         private bool _lastOrderNotified;
         private bool _midnightNotified;
+        private bool _isClockPaused;
+
+        /// <summary>
+        /// 시계를 멈춘다/재개한다 — 취침 정산서를 띄운 동안처럼 "플레이어가 조작할 수 없는
+        /// 구간"에서 시각이 흘러가지 않게 한다. Time.timeScale과 달리 시계만 멈추므로
+        /// 정산서의 인쇄 연출·카운트업은 그대로 진행된다.
+        /// </summary>
+        public void SetClockPaused(bool paused)
+        {
+            _isClockPaused = paused;
+        }
 
         private void Awake()
         {
@@ -131,6 +142,9 @@ namespace Gameplay
 
             Day = Mathf.Max(1, day);
             CurrentHour = hour;
+            // 보유 현금도 함께 되살린다 — 일세·일급이 매일 누적되는 구조라 잔액이 이어지지 않으면
+            // 이어하기가 사실상 새 게임이 된다 (방 상태는 RoomDecor가 스스로 복원한다)
+            MoneyManager.RestoreBalance(SaveManager.GetSavedMoney(SaveManager.CurrentSlot));
             // 저장된 정수가 정의되지 않은 enum 값이 되지 않도록 유효 범위로 방어
             Phase = (DayPhase)Mathf.Clamp(phaseInt, (int)DayPhase.Preparation, (int)DayPhase.Closed);
 
@@ -159,6 +173,14 @@ namespace Gameplay
             if (!Mathf.Approximately(Time.timeScale, targetTimeScale))
             {
                 Time.timeScale = targetTimeScale;
+            }
+
+            // 시계 정지 구간(정산서 표시 중, 집 안에 있는 동안)에서는 시각을 진행시키지 않는다 —
+            // 플레이어가 정산서를 닫지 않고 있는 사이에 혼자 아침이 지나 영업이 시작되던 버그 방지.
+            // 배속 키 처리 뒤에 두어야 정지 중에 F9를 떼도 timeScale이 정상 복원된다.
+            if (_isClockPaused)
+            {
+                return;
             }
 
             // 마감 단계: 자정까지 시계가 계속 흐른다 — 24시 전에 취침(SleepToNextDay)하지 않으면

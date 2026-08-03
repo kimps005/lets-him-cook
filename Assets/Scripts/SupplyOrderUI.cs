@@ -15,8 +15,39 @@ namespace Scripts
     /// </summary>
     public class SupplyOrderUI : MonoBehaviour
     {
-        private const float PANEL_WIDTH = 560f;
-        private const float ROW_HEIGHT = 40f;
+        // 태블릿 쇼핑 페이지 치수 (1920×1080 기준) — 내 방 가구 상점(RoomShopUI)과 같은 시각 언어를 쓴다
+        private const float TABLET_WIDTH = 1300f;
+        private const float TABLET_HEIGHT = 820f;
+        private const float BEZEL = 26f;
+        private const float TOP_BAR_HEIGHT = 62f;
+        private const float SIDE_WIDTH = 180f;
+        private const float FOOTER_HEIGHT = 78f;
+        private const float CARD_WIDTH = 190f;
+        private const float CARD_HEIGHT = 190f; // 3행이 하단 합계 바에 물리지 않는 최대 높이
+        private const float CARD_GAP = 10f;
+        private const int GRID_COLUMNS = 5;
+        private const float RAISE_SECONDS = 0.32f;
+        private const float RAISE_TILT = 7f;
+
+        // 팔레트 — 가구 상점은 초록, 재료 마트는 주황으로 구분한다
+        private static readonly Color COLOR_BEZEL = new Color(0.13f, 0.14f, 0.16f);
+        private static readonly Color COLOR_PAGE = new Color(0.98f, 0.98f, 0.99f);
+        private static readonly Color COLOR_BRAND = new Color(0.93f, 0.49f, 0.15f);
+        private static readonly Color COLOR_SIDE = new Color(0.95f, 0.95f, 0.96f);
+        private static readonly Color COLOR_CARD_LINE = new Color(0.89f, 0.89f, 0.91f);
+        private static readonly Color COLOR_TEXT = new Color(0.16f, 0.17f, 0.19f);
+        private static readonly Color COLOR_SUB = new Color(0.50f, 0.53f, 0.57f);
+        private static readonly Color COLOR_PRICE = new Color(0.90f, 0.24f, 0.24f);
+        private static readonly Color COLOR_HAND = new Color(0.87f, 0.71f, 0.58f);
+
+        // 재료명 → 썸네일 파일명(로마자). 한글 파일명을 Resources 경로로 쓰지 않기 위한 매핑이다
+        private static readonly Dictionary<string, string> THUMB_NAMES = new Dictionary<string, string>
+        {
+            { "밑 빵", "BunBottom" }, { "윗 빵", "BunTop" }, { "패티", "Patty" },
+            { "치즈", "Cheese" }, { "생베이컨", "Bacon" }, { "양상추", "Lettuce" },
+            { "토마토", "Tomato" }, { "양파", "Onion" }, { "피클", "Pickle" },
+            { "감자", "Potato" }, { "음료", "Drink" },
+        };
 
         /// <summary>주문 행 하나의 표시 정보 — 키오스크가 선반 칸(ShelfSlot)을 재료명으로 집계해 만든다.</summary>
         public class RowInfo
@@ -33,7 +64,9 @@ namespace Scripts
         private const float NOTICE_SHOW_SECONDS = 1.5f; // 초과 주문 안내가 유지되는 시간
 
         private Canvas _canvas;
-        private RectTransform _panel;
+        private RectTransform _panel;   // 태블릿 화면(쇼핑 페이지) 영역
+        private RectTransform _tablet;  // 아래에서 들어 올려지는 태블릿 본체
+        private float _raiseProgress;
         private Font _font;
         private Player_Movement _playerMovement;
         private Behaviour _cameraRig;
@@ -62,6 +95,8 @@ namespace Scripts
 
         private void Update()
         {
+            UpdateRaiseAnimation();
+
             // 초과 주문 안내가 끝나면 합계 표시로 되돌린다
             if (_noticeTimer > 0f)
             {
@@ -109,6 +144,7 @@ namespace Scripts
             }
 
             Destroy(_canvas.gameObject);
+            _tablet = null;
             _quantityTexts.Clear();
             SetPlayerControlLocked(false);
             IsOpen = false;
@@ -180,6 +216,20 @@ namespace Scripts
 
         // ─────────────────────────── UI 조립 ───────────────────────────
 
+        /// <summary>태블릿이 화면 아래에서 손에 들려 올라오는 연출 (가구 상점과 동일 규약).</summary>
+        private void UpdateRaiseAnimation()
+        {
+            if (_tablet == null || _raiseProgress >= 1f)
+            {
+                return;
+            }
+
+            _raiseProgress = Mathf.Clamp01(_raiseProgress + Time.unscaledDeltaTime / RAISE_SECONDS);
+            float eased = 1f - (1f - _raiseProgress) * (1f - _raiseProgress); // easeOut
+            _tablet.anchoredPosition = new Vector2(0f, Mathf.Lerp(-(TABLET_HEIGHT + 240f), 0f, eased));
+            _tablet.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(RAISE_TILT, 0f, eased));
+        }
+
         private void BuildCanvas()
         {
             var canvasGo = new GameObject("SupplyOrderCanvas");
@@ -194,47 +244,142 @@ namespace Scripts
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
 
-            // 중앙 패널: 제목 + 재료 행들 + 합계 줄 + 하단 버튼 2개
-            float panelHeight = 96f + _rows.Count * ROW_HEIGHT + 40f + 64f;
-            _panel = CreateRect("Panel", _canvas.transform as RectTransform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(PANEL_WIDTH, panelHeight));
-            _panel.gameObject.AddComponent<Image>().color = new Color(0.1f, 0.12f, 0.14f, 0.96f);
+            var canvasRect = _canvas.transform as RectTransform;
+            RectTransform dim = CreateRect("Dim", canvasRect, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(2200f, 1300f));
+            dim.gameObject.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.45f);
 
-            CreateText(_panel, "재료 신청 — 내일 아침 가게 앞 배달", 26, FontStyle.Bold, Color.white,
-                new Vector2(0.5f, 1f), new Vector2(0f, -34f), new Vector2(PANEL_WIDTH - 40f, 40f), TextAnchor.MiddleCenter);
+            // 태블릿 본체 (아래에서 올라오는 대상)
+            _tablet = CreateRect("Tablet", canvasRect, new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -(TABLET_HEIGHT + 240f)), new Vector2(TABLET_WIDTH, TABLET_HEIGHT));
+            _tablet.gameObject.AddComponent<Image>().color = COLOR_BEZEL;
+            _raiseProgress = 0f;
+            BuildHands();
 
+            float pageWidth = TABLET_WIDTH - BEZEL * 2f;
+            float pageHeight = TABLET_HEIGHT - BEZEL * 2f;
+            _panel = CreateRect("Screen", _tablet, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(pageWidth, pageHeight));
+            _panel.gameObject.AddComponent<Image>().color = COLOR_PAGE;
+
+            // 상단 브랜드 바
+            RectTransform bar = CreateRect("TopBar", _panel, new Vector2(0.5f, 1f),
+                new Vector2(0f, -TOP_BAR_HEIGHT * 0.5f), new Vector2(pageWidth, TOP_BAR_HEIGHT));
+            bar.gameObject.AddComponent<Image>().color = COLOR_BRAND;
+            CreateText(bar, "  COOK  마트 — 재료 신청", 30, FontStyle.Bold, Color.white,
+                new Vector2(0.5f, 0.5f), new Vector2(20f, 0f), new Vector2(pageWidth - 40f, 44f), TextAnchor.MiddleLeft);
+            CreateText(bar, "내일 아침 가게 앞 배달  ", 22, FontStyle.Normal, Color.white,
+                new Vector2(0.5f, 0.5f), new Vector2(-20f, 0f), new Vector2(pageWidth - 40f, 44f), TextAnchor.MiddleRight);
+
+            // 좌측 카테고리 (재료는 한 갈래뿐이라 표시 전용)
+            RectTransform side = CreateRect("Category", _panel, new Vector2(0f, 1f),
+                new Vector2(SIDE_WIDTH * 0.5f, -TOP_BAR_HEIGHT - (pageHeight - TOP_BAR_HEIGHT) * 0.5f),
+                new Vector2(SIDE_WIDTH, pageHeight - TOP_BAR_HEIGHT));
+            side.gameObject.AddComponent<Image>().color = COLOR_SIDE;
+            CreateText(side, "CATEGORY", 20, FontStyle.Bold, COLOR_SUB,
+                new Vector2(0.5f, 1f), new Vector2(0f, -30f), new Vector2(SIDE_WIDTH - 24f, 28f), TextAnchor.MiddleLeft);
+            RectTransform tab = CreateRect("Tab_All", side, new Vector2(0.5f, 1f), new Vector2(0f, -78f),
+                new Vector2(SIDE_WIDTH - 20f, 48f));
+            tab.gameObject.AddComponent<Image>().color = new Color(1f, 1f, 1f, 0.95f);
+            CreateText(tab, "전체 재료", 26, FontStyle.Normal, COLOR_TEXT,
+                new Vector2(0.5f, 0.5f), new Vector2(14f, 0f), new Vector2(SIDE_WIDTH - 40f, 40f), TextAnchor.MiddleLeft);
+
+            // 상품 카드 그리드
+            float gridLeft = SIDE_WIDTH + 20f;
+            float gridTop = -TOP_BAR_HEIGHT - 18f;
             for (int i = 0; i < _rows.Count; i++)
             {
-                BuildRow(_rows[i], -78f - i * ROW_HEIGHT);
+                int col = i % GRID_COLUMNS;
+                int rowIndex = i / GRID_COLUMNS;
+                var position = new Vector2(
+                    gridLeft + CARD_WIDTH * 0.5f + col * (CARD_WIDTH + CARD_GAP),
+                    gridTop - CARD_HEIGHT * 0.5f - rowIndex * (CARD_HEIGHT + CARD_GAP));
+                BuildCard(_rows[i], position);
             }
 
-            // 합계 줄: 재료비 합계 · 보유 현금 (수량 변경 시마다 갱신)
-            _totalText = CreateText(_panel, "", 20, FontStyle.Bold, new Color(1f, 0.85f, 0.35f),
-                new Vector2(0.5f, 1f), new Vector2(0f, -78f - _rows.Count * ROW_HEIGHT - 16f),
-                new Vector2(PANEL_WIDTH - 40f, 34f), TextAnchor.MiddleCenter);
+            // 하단: 합계 + 확정/닫기
+            RectTransform footer = CreateRect("Footer", _panel, new Vector2(0.5f, 0f),
+                new Vector2(0f, FOOTER_HEIGHT * 0.5f), new Vector2(pageWidth, FOOTER_HEIGHT));
+            footer.gameObject.AddComponent<Image>().color = new Color(0.94f, 0.94f, 0.95f);
+
+            _totalText = CreateText(footer, "", 24, FontStyle.Bold, COLOR_TEXT,
+                new Vector2(0.5f, 0.5f), new Vector2(24f, 0f), new Vector2(pageWidth - 400f, 36f), TextAnchor.MiddleLeft);
             UpdateTotalText();
 
-            // 하단 버튼: 신청 확정 / 닫기
-            CreateButton(_panel, "신청 확정", new Vector2(-90f, 40f - panelHeight), new Vector2(160f, 44f),
-                new Color(0.2f, 0.55f, 0.3f), Confirm);
-            CreateButton(_panel, "닫기", new Vector2(90f, 40f - panelHeight), new Vector2(160f, 44f),
-                new Color(0.45f, 0.45f, 0.5f), Close);
+            CreateButton(footer, "신청 확정", new Vector2(pageWidth * 0.5f - 220f, 0f), new Vector2(160f, 46f),
+                COLOR_BRAND, Confirm);
+            CreateButton(footer, "닫기", new Vector2(pageWidth * 0.5f - 50f, 0f), new Vector2(120f, 46f),
+                new Color(0.62f, 0.64f, 0.67f), Close);
         }
 
-        /// <summary>재료 한 종의 행: 이름(재고 · 개당 원가) · [-] 수량 [+]</summary>
-        private void BuildRow(RowInfo row, float y)
+        /// <summary>태블릿 좌우 아래를 감싸 쥔 두 손 (가구 상점과 동일).</summary>
+        private void BuildHands()
         {
-            CreateText(_panel, $"{row.Name}  (창고 {row.Stock}/{row.MaxCount}) · 개당 ${row.UnitCost:0.##}", 18, FontStyle.Normal, new Color(0.9f, 0.9f, 0.9f),
-                new Vector2(0f, 1f), new Vector2(24f + 150f, y), new Vector2(300f, ROW_HEIGHT), TextAnchor.MiddleLeft);
+            float edgeX = TABLET_WIDTH * 0.5f - 14f;
+            float edgeY = -TABLET_HEIGHT * 0.5f + 84f;
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                RectTransform palm = CreateRect("Palm", _tablet, new Vector2(0.5f, 0.5f),
+                    new Vector2(edgeX * sign, edgeY - 44f), new Vector2(74f, 168f));
+                palm.gameObject.AddComponent<Image>().color = COLOR_HAND;
+                RectTransform thumb = CreateRect("Thumb", _tablet, new Vector2(0.5f, 0.5f),
+                    new Vector2((edgeX - 26f) * sign, edgeY), new Vector2(40f, 84f));
+                thumb.gameObject.AddComponent<Image>().color = COLOR_HAND;
+            }
+        }
 
-            CreateButton(_panel, "-", new Vector2(-PANEL_WIDTH * 0.5f + 380f, y), new Vector2(36f, 30f),
-                new Color(0.5f, 0.3f, 0.3f), () => ChangeQuantity(row, -1));
+        /// <summary>재료 한 종의 상품 카드: 썸네일 · 이름 · 창고 재고 · 단가 · [-] 수량 [+]</summary>
+        private void BuildCard(RowInfo row, Vector2 position)
+        {
+            RectTransform card = CreateRect("Card_" + row.Name, _panel, new Vector2(0f, 1f), position,
+                new Vector2(CARD_WIDTH, CARD_HEIGHT));
+            card.gameObject.AddComponent<Image>().color = COLOR_CARD_LINE; // 테두리 대용 바탕
 
-            Text quantityText = CreateText(_panel, _quantities[row.Name].ToString(), 20, FontStyle.Bold, Color.white,
-                new Vector2(0f, 1f), new Vector2(430f, y), new Vector2(60f, ROW_HEIGHT), TextAnchor.MiddleCenter);
+            RectTransform inner = CreateRect("Inner", card, new Vector2(0.5f, 0.5f), Vector2.zero,
+                new Vector2(CARD_WIDTH - 2f, CARD_HEIGHT - 2f));
+            inner.gameObject.AddComponent<Image>().color = Color.white;
+
+            RectTransform thumb = CreateRect("Thumb", inner, new Vector2(0.5f, 1f), new Vector2(0f, -46f),
+                new Vector2(CARD_WIDTH - 24f, 80f));
+            Image thumbImage = thumb.gameObject.AddComponent<Image>();
+            Sprite sprite = LoadThumbnail(row.Name);
+            if (sprite != null)
+            {
+                thumbImage.sprite = sprite;
+                thumbImage.preserveAspect = true;
+            }
+            else
+            {
+                thumbImage.color = new Color(0.92f, 0.92f, 0.93f); // 썸네일이 없으면 빈 자리로 둔다
+            }
+
+            var topAnchor = new Vector2(0.5f, 1f);
+            CreateText(inner, row.Name, 20, FontStyle.Bold, COLOR_TEXT,
+                topAnchor, new Vector2(0f, -98f), new Vector2(CARD_WIDTH - 16f, 24f), TextAnchor.MiddleCenter);
+            CreateText(inner, $"창고 {row.Stock}/{row.MaxCount}", 16, FontStyle.Normal, COLOR_SUB,
+                topAnchor, new Vector2(0f, -119f), new Vector2(CARD_WIDTH - 16f, 20f), TextAnchor.MiddleCenter);
+            CreateText(inner, $"개당 ${row.UnitCost:0.##}", 18, FontStyle.Bold, COLOR_PRICE,
+                topAnchor, new Vector2(0f, -139f), new Vector2(CARD_WIDTH - 16f, 22f), TextAnchor.MiddleCenter);
+
+            // 수량 조절 — 로직(ChangeQuantity)은 그대로 두고 모양만 카드에 맞춘다.
+            // 카드 안 요소는 전부 카드 위쪽 끝(topAnchor) 기준으로 배치한다
+            CreateButton(inner, "-", new Vector2(-58f, -168f), new Vector2(34f, 30f),
+                new Color(0.85f, 0.86f, 0.88f), () => ChangeQuantity(row, -1), COLOR_TEXT, topAnchor);
+
+            Text quantityText = CreateText(inner, _quantities[row.Name].ToString(), 22, FontStyle.Bold, COLOR_TEXT,
+                topAnchor, new Vector2(0f, -168f), new Vector2(60f, 30f), TextAnchor.MiddleCenter);
             _quantityTexts[row.Name] = quantityText;
 
-            CreateButton(_panel, "+", new Vector2(-PANEL_WIDTH * 0.5f + 480f, y), new Vector2(36f, 30f),
-                new Color(0.3f, 0.5f, 0.3f), () => ChangeQuantity(row, +1));
+            CreateButton(inner, "+", new Vector2(58f, -168f), new Vector2(34f, 30f),
+                COLOR_BRAND, () => ChangeQuantity(row, +1), Color.white, topAnchor);
+        }
+
+        /// <summary>재료명에 해당하는 썸네일 스프라이트를 Resources에서 불러온다. 없으면 null.</summary>
+        private static Sprite LoadThumbnail(string ingredientName)
+        {
+            if (!THUMB_NAMES.TryGetValue(ingredientName, out string file))
+            {
+                return null;
+            }
+            return Resources.Load<Sprite>("UI/Ingredients/" + file);
         }
 
         private void ChangeQuantity(RowInfo row, int delta)
@@ -286,19 +431,28 @@ namespace Scripts
             text.fontStyle = style;
             text.color = color;
             text.alignment = alignment;
+            text.raycastTarget = false; // 글자가 버튼 클릭을 가로채지 않게 한다
+            // 박스보다 줄 높이가 크면 Unity가 글자를 통째로 잘라낸다 — 한글에서 특히 잘 걸린다
+            text.verticalOverflow = VerticalWrapMode.Overflow;
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
             return text;
         }
 
-        private void CreateButton(RectTransform parent, string label, Vector2 position, Vector2 size, Color color, Action onClick)
+        /// <summary>
+        /// 버튼 하나를 만든다. anchorPoint를 (0.5, 1)로 주면 부모 위쪽 끝 기준으로 배치되어
+        /// 카드처럼 위에서 아래로 쌓는 레이아웃에 쓸 수 있다 (기본값은 부모 중앙 기준).
+        /// </summary>
+        private void CreateButton(RectTransform parent, string label, Vector2 position, Vector2 size, Color color,
+            Action onClick, Color? labelColor = null, Vector2? anchorPoint = null)
         {
-            RectTransform rect = CreateRect("Button_" + label, parent, new Vector2(0.5f, 1f), position, size);
+            RectTransform rect = CreateRect("Button_" + label, parent, anchorPoint ?? new Vector2(0.5f, 0.5f), position, size);
             Image image = rect.gameObject.AddComponent<Image>();
             image.color = color;
 
             Button button = rect.gameObject.AddComponent<Button>();
             button.onClick.AddListener(() => onClick());
 
-            CreateText(rect, label, 20, FontStyle.Bold, Color.white,
+            CreateText(rect, label, 20, FontStyle.Bold, labelColor ?? Color.white,
                 new Vector2(0.5f, 0.5f), Vector2.zero, size, TextAnchor.MiddleCenter);
         }
     }

@@ -20,13 +20,14 @@ namespace Scripts
         private const float ANCHOR_MATCH_RADIUS = 0.2f; // 돌아온 아이템을 자리에 다시 연결하는 허용 거리
         private const float COLUMN_MATCH_RADIUS = 0.25f; // 같은 세로줄(스택) 판정 수평 거리 (줄 간격 0.6의 절반 이하)
 
-        // 낱개 원가($) — 밸런스 문서 §2 (묶음 5개 가격 ÷ 5). 감자·음료는 정가 $5의 마진 90% 역산($0.5)
+        // 낱개 원가($) — 밸런스 문서 §2 기준가(묶음 5개 가격 ÷ 5)의 3배.
+        // 고정 지출(일세·직원 일급) 도입에 맞춰 재료 마진을 조여 난이도를 올린 값이다.
         private static readonly Dictionary<string, float> UNIT_COSTS = new Dictionary<string, float>
         {
-            { "밑 빵", 0.1f }, { "윗 빵", 0.1f },
-            { "패티", 0.4f }, { "치즈", 0.4f }, { "생베이컨", 0.4f },
-            { "양상추", 0.2f }, { "토마토", 0.2f }, { "양파", 0.2f }, { "피클", 0.2f },
-            { "감자", 0.5f }, { "음료", 0.5f },
+            { "밑 빵", 0.3f }, { "윗 빵", 0.3f },
+            { "패티", 1.2f }, { "치즈", 1.2f }, { "생베이컨", 1.2f },
+            { "양상추", 0.6f }, { "토마토", 0.6f }, { "양파", 0.6f }, { "피클", 0.6f },
+            { "감자", 1.5f }, { "음료", 1.5f },
         };
 
         // 가공 없이 재료통으로 직행하는 재료 — 선반에 5개 묶음 단위로 진열되고 묶음째 운반된다
@@ -75,10 +76,10 @@ namespace Scripts
         private readonly List<float> _siblingLabelYs = new List<float>(); // 같은 선반의 다른 층 라벨 y (최근접 층 판정용)
         private float _rescanTimer;
 
-        /// <summary>재료명으로 낱개 원가를 조회한다. 미등록 재료는 $0.2 폴백.</summary>
+        /// <summary>재료명으로 낱개 원가를 조회한다. 미등록 재료는 $0.6 폴백(기준가 $0.2의 3배).</summary>
         public static float GetUnitCost(string ingredientName)
         {
-            return UNIT_COSTS.TryGetValue(ingredientName, out float cost) ? cost : 0.2f;
+            return UNIT_COSTS.TryGetValue(ingredientName, out float cost) ? cost : 0.6f;
         }
 
         /// <summary>

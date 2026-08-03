@@ -22,6 +22,12 @@ namespace Scripts
         [SerializeField] private CanvasGroup _fadeCanvasGroup;
         [SerializeField] private Transform _exitPoint;
 
+        [Header("내 방 (비워두면 기존처럼 현관 앞에서 아침을 맞는다)")]
+        [Tooltip("정산서를 닫은 뒤 플레이어가 서 있을 방 안 지점")]
+        [SerializeField] private Transform _roomSpawnPoint;
+        [Tooltip("이 지점 근처에서 F를 누르면 방을 나가 가게 앞으로 돌아간다")]
+        [SerializeField] private Transform _roomDoor;
+
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
         [SerializeField] private float _interactDistance = 3f;
@@ -30,10 +36,18 @@ namespace Scripts
         [SerializeField] private float _fadeDuration = 0.4f;
 
         private const float PANEL_WIDTH = 560f;            // 정산서(영수증) 패널 폭
-        private const float PANEL_HEIGHT = 620f;           // 정산서(영수증) 패널 높이
+        private const float PANEL_BOTTOM_PAD = 34f;        // 마지막 줄 아래 여백 (패널 높이는 줄 수에 맞춰 자동 계산)
         private const float REVEAL_INTERVAL = 0.8f;        // 한 줄씩 나타나는 간격(초)
-        private const float REVENUE_COUNT_SECONDS = 1f;    // 매출 카운트업에 걸리는 시간(초)
-        private const float ROBBERY_ROW_STEP = 56f;        // 도난 줄이 추가될 때 늘어나는 영수증 높이
+
+        // 정산서 줄 높이/간격 — 커서가 위에서부터 이 값들을 누적해 각 줄의 y를 정한다
+        private const float ROW_HEIGHT = 44f;
+        private const float TEXT_HEIGHT = 34f;
+        private const float TITLE_HEIGHT = 48f;
+        private const float DOTS_HEIGHT = 28f;
+
+        // 고정 지출 — 매출과 무관하게 매일 빠져나간다 (잔액이 모자라면 마이너스가 된다)
+        private const float WAGE_PER_CUSTOMER = 2f; // 직원 일급: 서빙 1건당 $2
+        private const float DAILY_RENT = 10f;       // 일세 $10
 
         // 셔터 연출 치수. 낙하 시간은 효과음의 충격 지점(파형 실측 0.99초)에 맞춰 고정한다 —
         // 코루틴 시작과 동시에 클립을 재생하면 착지 순간에 "쾅"이 정확히 겹친다.
@@ -50,20 +64,39 @@ namespace Scripts
         private const string DING_SFX_PATH = "Audio/SummaryDing";
         private const float DING_PITCH = 0.749f;
 
+        // 매출 카운트업 효과음 — 원본 클립에서 상승감이 가장 좋은 10~15초 구간만 잘라 쓴다.
+        // 숫자가 올라가는 시간을 이 구간 길이와 같게 묶어, 소리가 끊기거나 남지 않게 한다.
+        private const string COUNTUP_SFX_PATH = "Audio/RevenueCountUp";
+        private const float COUNTUP_SFX_START = 10f;
+        private const float COUNTUP_SFX_END = 13f;
+        private const float REVENUE_COUNT_SECONDS = COUNTUP_SFX_END - COUNTUP_SFX_START;
+
         private const float MIDNIGHT_ROBBERY_RATIO = 0.15f; // 노숙 중 도둑맞는 보유 현금 비율
 
         private CharacterController _controller;
         private Player_Movement _movement;
         private Scripts.Camera.CameraRig _cameraRig; // 쓰러짐 연출 동안 시점 제어(LateUpdate 덮어쓰기)를 잠시 끈다
         private bool _isTransitioning;
+        private bool _isInRoom; // 방 안에서 아침을 맞은 상태 — 문으로 나갈 때까지 시계가 멈춰 있다
+
+        /// <summary>
+        /// 플레이어가 지금 내 방 안에 있는지 여부.
+        /// 같은 Tab 키를 방에서는 가구 주문 창(RoomShopUI), 가게에서는 레시피 북(RecipeBookUI)이
+        /// 나눠 쓰기 위한 판정 기준이다.
+        /// </summary>
+        public bool IsInRoom => _isInRoom;
         private Canvas _summaryCanvas;
+        private Canvas _exitConfirmCanvas; // "집 밖으로 나가시겠습니까?" 확인 팝업
         private Text _savingText;
         private Font _font;
 
         private RectTransform _shutterRect;  // FadeCanvas 아래 전체화면 검정 패널 — 셔터판으로 재사용
         private AudioSource _shutterAudio;
         private AudioSource _dingAudio;      // 피치가 달라 셔터와 소스를 분리한다 (한 소스에 피치를 갈아끼우면 상태가 취약해진다)
+        private AudioSource _countUpAudio;   // 매출 카운트업 동안만 재생하는 상승음
         private float _stolenAmount;         // 정산서에 표시할 도난 금액 (노숙한 날만 0보다 크다)
+        private float _wageAmount;           // 오늘 지급한 직원 일급
+        private float _rentAmount;           // 오늘 낸 일세
 
         // 한 줄씩 나타낼 정산서 요소들 (위에서부터 순서대로)과 매출 카운트업 대상
         private readonly List<GameObject> _revealItems = new List<GameObject>();
@@ -100,6 +133,7 @@ namespace Scripts
 
             _shutterAudio = CreateSfxSource(SHUTTER_SFX_PATH, 1f);
             _dingAudio = CreateSfxSource(DING_SFX_PATH, DING_PITCH);
+            _countUpAudio = CreateSfxSource(COUNTUP_SFX_PATH, 1f);
 
             // 자정(24:00)까지 귀가하지 않으면 길가에서 쓰러지는 강제 취침 연출로 이어진다
             if (Gameplay.TimeManager.Instance != null)
@@ -129,6 +163,13 @@ namespace Scripts
 
         private void Update()
         {
+            // 확인 팝업이 떠 있으면 예/아니오 외의 입력은 받지 않는다
+            if (_exitConfirmCanvas != null)
+            {
+                UpdateExitConfirm();
+                return;
+            }
+
             // 연출 중이거나 필수 참조가 없으면 입력을 받지 않는다.
             if (_isTransitioning || _player == null || _fadeCanvasGroup == null || _exitPoint == null)
             {
@@ -137,6 +178,18 @@ namespace Scripts
 
             if (!Input.GetKeyDown(_interactKey))
             {
+                return;
+            }
+
+            // 방 안에 있는 동안은 현관이 아니라 방문(門)만 반응한다.
+            // 거리만 보면 문을 등지고 있어도 나가지므로, 화면 중앙 레이가 실제로 문에 닿았는지까지 본다
+            // (재료통·선반과 동일한 조준 규약). 확인 팝업을 띄운 뒤 예를 골라야 실제로 나간다.
+            if (_isInRoom)
+            {
+                if (IsAimingAtRoomDoor())
+                {
+                    ShowExitConfirm();
+                }
                 return;
             }
 
@@ -173,6 +226,157 @@ namespace Scripts
 
             yield return ShutterDownRoutine();
             yield return SleepAndSummaryRoutine(false);
+        }
+
+        /// <summary>
+        /// 화면 중앙 레이가 방문(門)에 닿았는지 판정한다.
+        /// 문 오브젝트는 RoomDoorPoint의 형제 "Door" — 콜라이더를 맞혀야 나가기가 뜬다.
+        /// </summary>
+        private bool IsAimingAtRoomDoor()
+        {
+            if (_roomDoor == null || UnityEngine.Camera.main == null)
+            {
+                return false;
+            }
+
+            Transform doorMesh = _roomDoor.parent != null ? _roomDoor.parent.Find("Door") : null;
+            if (doorMesh == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = UnityEngine.Camera.main.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            return Physics.Raycast(aimRay, out RaycastHit hit, _interactDistance * 2f, ~0, QueryTriggerInteraction.Ignore)
+                && hit.collider.transform == doorMesh;
+        }
+
+        /// <summary>
+        /// "집 밖으로 나가시겠습니까?" 확인 팝업을 띄운다.
+        /// 실수로 하루를 시작해 버리는 일이 없도록 예를 눌러야만 나간다 (Y/F = 예, N/Esc = 아니오).
+        /// </summary>
+        private void ShowExitConfirm()
+        {
+            if (_exitConfirmCanvas != null)
+            {
+                return;
+            }
+
+            if (_font == null)
+            {
+                _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            }
+
+            var canvasGo = new GameObject("ExitConfirmCanvas");
+            canvasGo.transform.SetParent(transform, false);
+            _exitConfirmCanvas = canvasGo.AddComponent<Canvas>();
+            _exitConfirmCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            _exitConfirmCanvas.sortingOrder = 900;
+
+            var scaler = canvasGo.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.matchWidthOrHeight = 0.5f;
+
+            var canvasRect = _exitConfirmCanvas.transform as RectTransform;
+            RectTransform box = CreateRect("Box", canvasRect, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560f, 220f));
+            box.gameObject.AddComponent<Image>().color = new Color(0.12f, 0.13f, 0.16f, 0.96f);
+
+            CreateText(box, "집 밖으로 나가시겠습니까?", 32, FontStyle.Bold, new Color(0.94f, 0.94f, 0.96f),
+                new Vector2(0f, -70f), new Vector2(500f, 44f), TextAnchor.MiddleCenter);
+            CreateText(box, "[Y] 예        [N] 아니오", 26, FontStyle.Normal, new Color(0.66f, 0.70f, 0.76f),
+                new Vector2(0f, -140f), new Vector2(500f, 36f), TextAnchor.MiddleCenter);
+        }
+
+        /// <summary>확인 팝업이 떠 있는 동안의 입력 처리 — 예/아니오만 받는다.</summary>
+        private void UpdateExitConfirm()
+        {
+            if (Input.GetKeyDown(KeyCode.Y))
+            {
+                CloseExitConfirm();
+                StartCoroutine(LeaveRoomRoutine());
+            }
+            else if (Input.GetKeyDown(KeyCode.N) || Input.GetKeyDown(KeyCode.Escape))
+            {
+                CloseExitConfirm();
+            }
+        }
+
+        private void CloseExitConfirm()
+        {
+            if (_exitConfirmCanvas != null)
+            {
+                Destroy(_exitConfirmCanvas.gameObject);
+                _exitConfirmCanvas = null;
+            }
+        }
+
+        /// <summary>
+        /// 방을 나가는 시퀀스: 짧은 암전 → 가게 앞(출구 지점)으로 이동 → 밝아지며 시계 재개.
+        /// 셔터 "쾅" 연출은 하루 마감의 신호라 방 안팎 이동에는 어울리지 않아 단순 페이드를 쓴다.
+        /// </summary>
+        private IEnumerator LeaveRoomRoutine()
+        {
+            _isTransitioning = true;
+
+            if (_movement != null)
+            {
+                _movement.enabled = false;
+            }
+
+            yield return FadeRoutine(0f, 1f);
+            TeleportPlayer(_exitPoint);
+            _isInRoom = false;
+            yield return FadeRoutine(1f, 0f);
+
+            // 집 밖으로 나온 이 시점부터 다시 시간이 흐른다
+            if (Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.SetClockPaused(false);
+            }
+
+            if (_movement != null)
+            {
+                _movement.enabled = true;
+            }
+
+            _isTransitioning = false;
+        }
+
+        /// <summary>화면 암전 알파를 from에서 to로 부드럽게 옮긴다 (짧은 장소 이동용).</summary>
+        private IEnumerator FadeRoutine(float from, float to)
+        {
+            float elapsed = 0f;
+            while (elapsed < _fadeDuration)
+            {
+                elapsed += Time.deltaTime;
+                _fadeCanvasGroup.alpha = Mathf.Lerp(from, to, elapsed / _fadeDuration);
+                yield return null;
+            }
+            _fadeCanvasGroup.alpha = to;
+        }
+
+        /// <summary>
+        /// 플레이어를 지정 지점으로 순간이동시킨다 (수평 방향도 그 지점을 따라간다).
+        /// CharacterController는 내부에 위치를 캐싱하므로 껐다 켜야 이동이 정상 반영된다.
+        /// </summary>
+        private void TeleportPlayer(Transform target)
+        {
+            if (target == null)
+            {
+                return;
+            }
+
+            if (_controller != null)
+            {
+                _controller.enabled = false;
+            }
+
+            _player.SetPositionAndRotation(target.position, Quaternion.Euler(0f, target.eulerAngles.y, 0f));
+
+            if (_controller != null)
+            {
+                _controller.enabled = true;
+            }
         }
 
         /// <summary>연출용 효과음 AudioSource를 런타임에 붙인다. 클립을 못 찾으면 null을 반환한다.</summary>
@@ -218,26 +422,22 @@ namespace Scripts
         /// </summary>
         private IEnumerator SleepAndSummaryRoutine(bool forcedByMidnight)
         {
+            // 정산서를 닫고 집 밖으로 나올 때까지 시계를 멈춘다 — 플레이어가 F를 누르지 않는
+            // 동안 혼자 시각이 흘러 아침을 넘기고 영업이 시작되던 버그를 막는다.
+            if (Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.SetClockPaused(true);
+            }
+
             // 집에 들어가 잔 경우에만, 화면이 검은 동안 플레이어를 현관 출구 지점으로 옮기고
             // 집에서 나온 방향(출구의 정면)을 보게 한다.
             // 노숙(자정 쓰러짐)은 길에서 그대로 아침을 맞아야 하므로 쓰러진 자리와 방향을 유지한다 —
             // 여기서 옮기면 길에서 기절했는데 집 앞에서 깨어나는 모순이 생긴다.
             if (!forcedByMidnight)
             {
-                // CharacterController는 내부에 위치를 캐싱하므로, 껐다 켜야 텔레포트가 정상 반영된다.
-                if (_controller != null)
-                {
-                    _controller.enabled = false;
-                }
-
-                _player.SetPositionAndRotation(
-                    _exitPoint.position,
-                    Quaternion.Euler(0f, _exitPoint.eulerAngles.y, 0f));
-
-                if (_controller != null)
-                {
-                    _controller.enabled = true;
-                }
+                // 내 방이 배선돼 있으면 방 안에서, 없으면 기존처럼 현관 앞에서 아침을 맞는다.
+                _isInRoom = _roomSpawnPoint != null;
+                TeleportPlayer(_isInRoom ? _roomSpawnPoint : _exitPoint);
             }
 
             // 자정 강제 취침: 처리하지 못한 주문을 실패로 확정한다 — 정산서 조립 전에
@@ -262,6 +462,14 @@ namespace Scripts
                 // 도난액은 잔액의 15%를 반올림한 값이라 잔액을 넘을 수 없다 — TrySpend는 실패하지 않는다
                 MoneyManager.TrySpend(_stolenAmount);
             }
+
+            // 고정 지출: 직원 일급과 일세. 잔액이 모자라도 반드시 나가는 항목이므로
+            // ForceSpend로 마이너스 잔액을 허용한다 (선택 지출인 재료 신청과 다른 규약).
+            // 일급은 "서빙 1건당 $2"지만 AI 직원이 아직 연결되지 않아 오늘 온 손님 수로 대신 센다.
+            _wageAmount = DailyStats.CustomerCount * WAGE_PER_CUSTOMER;
+            _rentAmount = DAILY_RENT;
+            MoneyManager.ForceSpend(_wageAmount);
+            MoneyManager.ForceSpend(_rentAmount);
 
             // 정산서는 취침 처리(SleepToNextDay)가 오늘 통계를 리셋하기 "전"에 조립해야 한다.
             BuildSummaryCanvas();
@@ -295,6 +503,13 @@ namespace Scripts
             }
 
             yield return ShutterUpRoutine();
+
+            // 방에서 깨어났다면 시계는 방문을 열고 나갈 때(LeaveRoomRoutine) 다시 흐른다.
+            // 노숙한 날은 길에서 바로 아침이므로 여기서 곧장 재개한다.
+            if (!_isInRoom && Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.SetClockPaused(false);
+            }
 
             if (_movement != null)
             {
@@ -465,58 +680,70 @@ namespace Scripts
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
 
-            // 노숙한 날만 도난 줄이 한 줄 늘어나므로, 그만큼 영수증 종이를 키우고 아래 요소를 밀어낸다
-            float robberyOffset = _stolenAmount > 0f ? ROBBERY_ROW_STEP : 0f;
-
-            // 영수증 종이 패널 (미색) — 종이는 먼저 보이고, 내용이 위에서부터 인쇄된다
+            // 영수증 종이 패널 (미색) — 종이는 먼저 보이고, 내용이 위에서부터 인쇄된다.
+            // 높이는 줄을 다 쌓은 뒤 커서 위치로 확정한다 (도난/일급/일세로 줄 수가 달라지므로).
             var canvasRect = _summaryCanvas.transform as RectTransform;
-            RectTransform panel = CreateRect("Receipt", canvasRect, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(PANEL_WIDTH, PANEL_HEIGHT + robberyOffset));
+            RectTransform panel = CreateRect("Receipt", canvasRect, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(PANEL_WIDTH, 0f));
             panel.gameObject.AddComponent<Image>().color = new Color(0.96f, 0.93f, 0.85f, 0.98f);
 
-            Color ink = new Color(0.18f, 0.15f, 0.12f);    // 영수증 잉크색
-            Color faint = new Color(0.5f, 0.45f, 0.4f);    // 옅은 보조색
-            Color theft = new Color(0.62f, 0.16f, 0.12f);  // 도난 줄 — 환불/차감처럼 붉은 잉크
+            Color ink = new Color(0.18f, 0.15f, 0.12f);      // 영수증 잉크색
+            Color faint = new Color(0.5f, 0.45f, 0.4f);      // 옅은 보조색
+            Color expense = new Color(0.62f, 0.16f, 0.12f);  // 차감 줄(도난·일급·일세) — 붉은 잉크
             const string dots = "····························································";
 
             _revealItems.Clear();
             _dingItems.Clear();
             int day = Gameplay.TimeManager.Instance != null ? Gameplay.TimeManager.Instance.Day : 1;
 
+            // 커서: 패널 위쪽 끝에서 아래로 누적한 거리. 줄을 추가할 때마다 TakeRow가 밀어 내린다.
+            float cursor = 0f;
+
             AddRevealItem(CreateText(panel, "LET's HIM COOK!", 26, FontStyle.Bold, faint,
-                new Vector2(0f, -46f), new Vector2(PANEL_WIDTH - 100f, 34f), TextAnchor.MiddleCenter));
+                new Vector2(0f, TakeRow(ref cursor, 30f, TEXT_HEIGHT)), new Vector2(PANEL_WIDTH - 100f, TEXT_HEIGHT), TextAnchor.MiddleCenter));
+
+            // 제목이 찍히는 순간 "띵" — 정산서가 떴다는 신호
             AddRevealItem(CreateText(panel, $"{day}일차 영업 정산서", 38, FontStyle.Bold, ink,
-                new Vector2(0f, -100f), new Vector2(PANEL_WIDTH - 100f, 48f), TextAnchor.MiddleCenter));
-            AddRevealItem(CreateText(panel, dots, 22, FontStyle.Normal, faint,
-                new Vector2(0f, -148f), new Vector2(PANEL_WIDTH - 80f, 28f), TextAnchor.MiddleCenter));
-
-            // 집계 세 줄만 "띵" 소리를 낸다. 매출 줄은 숫자 카운트업이라는 자체 연출이 있고,
-            // 도난 줄은 손해 보는 항목이라 경쾌한 알림음이 톤에 맞지 않는다.
-            AddRevealItem(CreateStatRow(panel, "오늘 온 손님", $"{DailyStats.CustomerCount}명", -206f, ink, false), true);
-            AddRevealItem(CreateStatRow(panel, "성공한 주문", $"{DailyStats.CompletedOrderCount}건", -262f, ink, false), true);
-            AddRevealItem(CreateStatRow(panel, "실패한 주문", $"{DailyStats.FailedOrderCount}건", -318f, ink, false), true);
+                new Vector2(0f, TakeRow(ref cursor, 12f, TITLE_HEIGHT)), new Vector2(PANEL_WIDTH - 100f, TITLE_HEIGHT), TextAnchor.MiddleCenter), true);
 
             AddRevealItem(CreateText(panel, dots, 22, FontStyle.Normal, faint,
-                new Vector2(0f, -370f), new Vector2(PANEL_WIDTH - 80f, 28f), TextAnchor.MiddleCenter));
+                new Vector2(0f, TakeRow(ref cursor, 10f, DOTS_HEIGHT)), new Vector2(PANEL_WIDTH - 80f, DOTS_HEIGHT), TextAnchor.MiddleCenter));
+
+            // 집계 세 줄도 "띵"을 낸다. 차감 줄들은 손해 보는 항목이라 경쾌한 알림음이 톤에 맞지 않는다.
+            AddRevealItem(CreateStatRow(panel, "오늘 온 손님", $"{DailyStats.CustomerCount}명", TakeRow(ref cursor, 22f, ROW_HEIGHT), ink, false), true);
+            AddRevealItem(CreateStatRow(panel, "성공한 주문", $"{DailyStats.CompletedOrderCount}건", TakeRow(ref cursor, 12f, ROW_HEIGHT), ink, false), true);
+            AddRevealItem(CreateStatRow(panel, "실패한 주문", $"{DailyStats.FailedOrderCount}건", TakeRow(ref cursor, 12f, ROW_HEIGHT), ink, false), true);
+
+            AddRevealItem(CreateText(panel, dots, 22, FontStyle.Normal, faint,
+                new Vector2(0f, TakeRow(ref cursor, 16f, DOTS_HEIGHT)), new Vector2(PANEL_WIDTH - 80f, DOTS_HEIGHT), TextAnchor.MiddleCenter));
 
             // 매출 줄: 0에서 시작해 RevealSummaryRoutine이 실제 값까지 다라락 올린다
             _revenueTarget = DailyStats.Revenue;
-            RectTransform revenueRow = CreateStatRow(panel, "오늘 매출", "$0", -428f, ink, true);
+            RectTransform revenueRow = CreateStatRow(panel, "오늘 매출", "$0", TakeRow(ref cursor, 22f, ROW_HEIGHT), ink, true);
             _revenueRow = revenueRow.gameObject;
             _revenueValueText = revenueRow.Find("Value").GetComponent<Text>();
             AddRevealItem(revenueRow);
 
-            // 노숙한 날: 매출 바로 아래에 도둑맞은 금액을 붉은 잉크로 인쇄한다
-            // (돈이 이유 없이 줄어든 것처럼 보이지 않도록 플레이어에게 사유를 알린다)
+            // 매출 아래로 차감 항목을 붉은 잉크로 인쇄한다 —
+            // 돈이 이유 없이 줄어든 것처럼 보이지 않도록 플레이어에게 사유를 알린다
             if (_stolenAmount > 0f)
             {
-                AddRevealItem(CreateStatRow(panel, "도난", $"-${_stolenAmount:0.##}", -482f, theft, false));
+                AddRevealItem(CreateStatRow(panel, "도난", $"-${_stolenAmount:0.##}", TakeRow(ref cursor, 10f, ROW_HEIGHT), expense, false));
             }
+            AddRevealItem(CreateStatRow(panel, "직원 일급", $"-${_wageAmount:0.##}", TakeRow(ref cursor, 10f, ROW_HEIGHT), expense, false));
+            AddRevealItem(CreateStatRow(panel, "일세", $"-${_rentAmount:0.##}", TakeRow(ref cursor, 10f, ROW_HEIGHT), expense, false));
 
             AddRevealItem(CreateText(panel, dots, 22, FontStyle.Normal, faint,
-                new Vector2(0f, -482f - robberyOffset), new Vector2(PANEL_WIDTH - 80f, 28f), TextAnchor.MiddleCenter));
+                new Vector2(0f, TakeRow(ref cursor, 16f, DOTS_HEIGHT)), new Vector2(PANEL_WIDTH - 80f, DOTS_HEIGHT), TextAnchor.MiddleCenter));
+
+            // 차감까지 반영된 최종 잔액 — 마이너스면 붉은 잉크로 경고한다
+            AddRevealItem(CreateStatRow(panel, "잔액", $"${MoneyManager.Balance:0.##}",
+                TakeRow(ref cursor, 10f, ROW_HEIGHT), MoneyManager.Balance < 0f ? expense : ink, true));
 
             AddRevealItem(CreateText(panel, "이어서 하려면 [F] 를 누르세요", 22, FontStyle.Normal, faint,
-                new Vector2(0f, -556f - robberyOffset), new Vector2(PANEL_WIDTH - 80f, 32f), TextAnchor.MiddleCenter));
+                new Vector2(0f, TakeRow(ref cursor, 30f, 32f)), new Vector2(PANEL_WIDTH - 80f, 32f), TextAnchor.MiddleCenter));
+
+            // 줄을 다 쌓았으니 종이 높이를 확정한다 (줄들은 패널 위쪽 앵커라 위치가 유지된다)
+            panel.sizeDelta = new Vector2(PANEL_WIDTH, cursor + PANEL_BOTTOM_PAD);
 
             // 우상단 저장 표시 (패널 밖, 화면 코너) — 인쇄 연출과 무관하게 즉시 보인다
             RectTransform savingRect = CreateRect("SavingText", canvasRect, new Vector2(1f, 1f), new Vector2(-40f, -40f), new Vector2(360f, 30f));
@@ -528,6 +755,18 @@ namespace Scripts
             _savingText.fontStyle = FontStyle.Bold;
             _savingText.color = new Color(1f, 0.95f, 0.8f);
             _savingText.alignment = TextAnchor.UpperRight;
+        }
+
+        /// <summary>
+        /// 커서를 gap만큼 내린 뒤 높이 height인 줄을 차지하고, 그 줄의 중심 y(패널 위쪽 기준 음수)를 돌려준다.
+        /// 조건부 줄(도난·일급·일세)이 늘어도 아래 줄들이 자동으로 밀리게 하는 레이아웃 규약이다.
+        /// </summary>
+        private static float TakeRow(ref float cursor, float gap, float height)
+        {
+            cursor += gap;
+            float centerY = -(cursor + height * 0.5f);
+            cursor += height;
+            return centerY;
         }
 
         /// <summary>
@@ -582,6 +821,14 @@ namespace Scripts
             // 한 프레임 쉬고 시작한다 — 시작하자마자 값이 중간까지 점프해 보이는 문제 방지
             yield return null;
 
+            // 상승음을 10초 지점부터 재생한다 — 카운트업 시간이 구간 길이(5초)와 같게 묶여 있어
+            // 숫자가 다 오르는 순간 소리도 함께 끝난다
+            if (_countUpAudio != null)
+            {
+                _countUpAudio.time = COUNTUP_SFX_START;
+                _countUpAudio.Play();
+            }
+
             float elapsed = 0f;
             while (elapsed < REVENUE_COUNT_SECONDS)
             {
@@ -589,7 +836,8 @@ namespace Scripts
                 elapsed += Mathf.Min(Time.deltaTime, 1f / 30f);
                 if (_revenueValueText == null)
                 {
-                    yield break; // 정산서가 이미 닫혔다
+                    StopCountUpAudio(); // 정산서가 이미 닫혔다 — 소리가 남지 않게 끊는다
+                    yield break;
                 }
 
                 float value = Mathf.Lerp(0f, _revenueTarget, elapsed / REVENUE_COUNT_SECONDS);
@@ -597,9 +845,22 @@ namespace Scripts
                 yield return null;
             }
 
-            if (_revenueValueText != null)
+            _revenueValueText.text = $"${_revenueTarget:0.##}"; // 보간 오차 없이 정확한 값으로 마무리
+
+            // 숫자가 다 올랐다는 마무리 신호: 상승음을 끊고 "띵"을 울린다
+            StopCountUpAudio();
+            if (_dingAudio != null)
             {
-                _revenueValueText.text = $"${_revenueTarget:0.##}"; // 보간 오차 없이 정확한 값으로 마무리
+                _dingAudio.Play();
+            }
+        }
+
+        /// <summary>매출 상승음을 즉시 끊는다 (구간 끝 도달, 또는 정산서가 먼저 닫힌 경우).</summary>
+        private void StopCountUpAudio()
+        {
+            if (_countUpAudio != null)
+            {
+                _countUpAudio.Stop();
             }
         }
 

@@ -910,3 +910,184 @@
   - 띵 꼬리(0.481s) 여유가 19ms → **319ms**로 늘어, 피치를 더 내릴 여지가 생김(이 간격에서는 -13.8반음까지 겹치지 않음)
 - **짚어둘 점**: `SleepAndSummaryRoutine`은 `RevealSummaryRoutine`이 끝난 **뒤에** F/좌클릭 대기를 시작한다. 즉 인쇄가 다 끝나기 전에는 넘길 수 없어, 매일 밤 최소 9초를 기다리게 된다. 필요하면 인쇄 중 입력 시 전체를 즉시 표시하는 스킵을 넣을 수 있음(현재 미구현)
 - **검증**: 컴파일 error 0건. 항목별 등장 시각을 계산해 총 소요와 띵 간격 검산
+
+## 📌 16단계: 서빙 모드 재료통 재고 셔플 (VLA 학습용 배경 도메인 랜덤화)
+
+**사용자 지시 프롬프트 원문**
+> 지금 우리가 AI를 학습시켜서 AI가 서빙과 트레이 수거를 자동으로 할 수 있게 serve mode를 만들어서 학습 시키려고 녹화도 하고 그랬잖아. 근데 문제가 재료보관함 안의 재료들 배치 순서를 좀 바꿨고, 생각해보니 지금 serve mode씬에서는 재료보관함에 있는 재료들 수가 변하지 않고 그대로더라고. 근데 실제에선 사람이 만들면서 재료들 수나 높이 같은것도 다 바뀔테니까 AI가 실제 상황에 갔을 때 헤맬 것 같아. 어떻게 생각해? 그래서 계속 재료보관함 재료 수나, 높이가 변하는 셔플모드를 만들까 하는데 어떻게 생각해? 그리고 창고쪽도 바뀌어야할 것 같기도하고...
+>
+> 근데 트레이 하나 서빙할때마다 찍어서 그 한번 찍을때마다 바뀌어야할 것 같긴해... 그리고 60%말고 아예 0~60% 사이로 해야될듯? (…) 그리고 음 지금 F1~12 사이에 남는 단축키 뭐 있어? 버튼 누르면 랜덤으로 바뀌게할까해서 재료마다 다 다르게 랜덤으로 0~100% 사이로 배치되게 해줘.
+>
+> 내가 f6 누르면 바뀌게 해줘. 그리고 만약에 50%가 나왔는데 그게 애매하게 재료 3.5 개 뭐 이런식이면 반올림해서 자연수로만 해라.
+>
+> (범위 선택에 대한 답) 일단은 주방 재료보관함만 하는데, 창고 창고 선반은 %로 하지말고 갯수로 하던가.
+
+**기술적 해결책 및 아키텍처 의사결정(ADR)**
+- **문제 재정의 (셔플 부재가 아니라 분포 결손)**: `ServeModeBinStocker`는 이미 존재했고 60~100% 무작위 입고를 하고 있었다. 그럼에도 "안 변한다"고 관측된 실제 원인은 셋이다. ① 서빙 모드에는 **소비자가 없다** — `ServeModeCookNpc`는 스테이션 사이를 걸어다니는 연출만 하고 `IngredientBin.TakeFrom`을 한 번도 호출하지 않는다 ② 재추첨 트리거가 `TimeManager.DayStarted` 하나뿐이라 **F3을 누르기 전까지 한 세션 수십 편이 동일 재고** ③ 하한 60%라 분포의 아래쪽 절반이 통째로 결손. 즉 필요한 것은 새 "셔플 모드"가 아니라 기존 컴포넌트의 **범위 확대 + 트리거 교체**였다.
+- **ADR-1 (별도 모드 신설 기각)**: 셔플 전용 모드를 만들면 씬/부트스트랩 분기와 "셔플 세션 vs 일반 세션" 데이터 라벨 문제가 생긴다. 기존 `ServeModeBinStocker` 한 파일 수정(약 40줄)으로 동일 목적을 달성했다.
+- **ADR-2 (비율 추첨 → 개수 직접 추첨)**: 기존 `Mathf.RoundToInt(MaxCount * Random.Range(min, max))`은 float 비율을 반올림하는 2단 변환이었다. `Random.Range(0, MaxCount + 1)`(상한 배타적)로 **정수 개수를 직접 균등 추첨**하도록 바꿔 소수점 자체가 발생하지 않게 했다 — 반올림 요구가 구조적으로 충족된다. 부수 효과로 `_minFillRatio`/`_maxFillRatio` SerializeField가 불필요해져 제거했고, **씬에 직렬화된 옛 값(0.6)이 코드 기본값을 덮어써 수정이 무력화되는 함정**도 함께 사라졌다.
+- **ADR-3 (감소 경로 — 리플렉션 채택)**: `IngredientBin`은 `AddStock`만 public이라 재고가 **단조 증가**만 가능했다(목표가 현재보다 낮아도 줄일 수 없음). `TakeFrom(Actor)`는 실물 아이템을 생성해 손에 쥐여주는 함수라 부적합. 본편 파일에 `RemoveStock(int)`을 추가하는 대신 **`ServeModeReflection.Invoke(bin, "RemoveTopStockVisual")`** 를 선택했다 — ① 이 파일이 XML 주석으로 "기존 코드 무수정"을 규약 선언 ② 정확히 이 용도의 헬퍼가 이미 존재 ③ `IngredientBin`은 5인 팀 공용 본편 코드 ④ private 메서드가 `_overflowCount` 우선 소진과 `CompactRows()` 줄 당김까지 처리하므로 직접 구현보다 정확. 비용은 셔플 1회당 최대 약 110회 `GetMethod` 조회(1ms 미만)이며 `Update`가 아닌 **에피소드 경계에서만** 실행된다.
+- **ADR-4 (재추첨 시점 = 에피소드 "종료")**: `RecordingStateChanged`는 시작(true)·종료(false) 양쪽에서 발행된다. **종료(false)에만 반응**하도록 했다 — 시작 시점에 바꾸면 캡처 첫 프레임에 재고가 튀는 장면이 섞인다. 종료 시 갱신하면 다음 F4까지 상태가 완전히 안정되므로, 결과적으로 **에피소드마다 서로 다른 재고**가 되면서도 프레임 오염이 없다.
+- **ADR-5 (시드 재현성 보존)**: `FindObjectsSortMode.None`은 순서를 보장하지 않는다. 통마다 독립 추첨을 하면 **추첨값과 통의 대응이 순회 순서에 종속**되어 `Random.InitState(seed)` 재현이 깨진다. `InstanceID` 정렬로 고정했다 (vla_spec §5.4 — 에피소드 무작위는 전부 `UnityEngine.Random` 전역이어야 한다는 규약 유지).
+- **ADR-6 (F6 선정 + 진행 중 차단)**: F1~F5는 ServeMode 운영 패널, F7~F9는 `TimeManager` 디버그, F10은 `MoneyHudUI`·`ContaminationSpawner`가 이미 점유 중이며 F11·F12는 OS/에디터 관례 키다. **F6만 안전하게 비어 있어** 채택했고, 운영 단축키 그룹(F1~F5) 바로 뒤라 발견성도 유지된다. 녹화·저장·리플레이 중에는 무시한다 — 진행 중 에피소드에서 재고가 튀면 실제 플레이에 없는 프레임이 되어 데이터가 오염되기 때문이며, F1·F5가 이미 쓰는 동일 규약이다.
+- **적용 시점 판단 (구현하되 2차 트랜치에는 미적용 권고)**: vla_spec §5.4.5 실측상 현재 병목은 **타깃 식별**(정답률 21% ≈ 손님 5명 중 무작위 20%)이고 재고는 태스크와 무관한 배경 변수(nuisance variable)다. 또한 2차 트랜치의 목적은 "데이터 2배 → 도달률 곡선 기울기" 측정이므로, 배경 랜덤화를 동시에 투입하면 성능 변화의 원인이 증량인지 랜덤화인지 분리되지 않는다(§7.4가 이어 학습을 기각한 것과 동일한 변수 분리 논리). **§7.2의 3차 트랜치 "축 추가" 후보로 예약**하는 것이 적절하다.
+- **데이터 안전성 확인**: 재료 배치 순서 변경은 다른 씬에서 이뤄져 녹화분과 무관함을 사용자가 확인. 또한 배경 배치는 §7.3 불변 조건 4항목(`schemaVersion` / yaw·pitch 눈금 / 캡처 해상도 / 배지 렌더) 어디에도 해당하지 않는다 — 배지 렌더처럼 "같은 라벨이 다른 픽셀을 뜻하게 되는" 종류가 아니라 배경 다양성으로 흡수되므로 **기존 트랜치 폐기 사유가 아니다.**
+- **도메인 지식 기록**: 창고 선반(`ShelfSlot`)은 **안 썰린 원물**, 주방 재료통(`IngredientBin`)은 **썰린 재료**를 보관한다. 따라서 두 저장소는 시각적 성격이 다르며 랜덤화 단위도 다르게(선반은 개수 단위) 가져가기로 했다.
+
+### 🕒 [2026-07-31 05:23] - 서빙 모드 재료통 재고 셔플 (0~100% 통별 독립 + 에피소드마다 재추첨 + F6)
+- **변경 목적**: 서빙 모드 캡처 화면의 재료통 재고가 사실상 고정되어 있어, 재고가 계속 변하는 실제 플레이에서 정책이 분포 밖 입력을 만나는 문제. 배경 변수를 랜덤화해 공변량 이동(covariate shift)을 줄인다
+- **수정/추가된 파일**:
+  - [ServeModeBinStocker.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBinStocker.cs) (수정)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+- **세부 변경점**:
+  - `ServeModeBinStocker`: `StockAllBins`(private) → **`ShuffleAllBins`(public)** 로 개명·승격. 부트스트랩이 F6에서 호출할 수 있어야 하고, 동작이 "채우기"에서 "목표치로 맞추기"로 바뀌었기 때문
+  - `_minFillRatio`/`_maxFillRatio` SerializeField **제거**. 범위가 0~100% 고정이 되어 무의미해졌고, 씬 직렬화 값이 코드 기본값을 이기는 함정도 함께 제거
+  - **`SetStock(bin, target)` 헬퍼 신설** — 목표와 현재의 차이 부호로 분기. 양수면 `bin.AddStock(delta)`, 음수면 `-delta`회 `RemoveTopStockVisual` 호출. `target ≤ MaxCount`가 보장되므로 `AddStock`의 클램프에 걸리지 않아 항상 정확히 목표에 도달한다
+  - `HandleRecordingStateChanged` 신설 — `TeleopEpisodeRecorder.RecordingStateChanged`를 구독하고 `isRecording == false`일 때만 재추첨. 레코더 참조는 `GetComponent`로 얻는다(부트스트랩이 같은 오브젝트에 붙이는 구조). `OnDestroy`에서 `TimeManager.DayStarted`와 함께 구독 해제
+  - `Debug.Log`에 **통별 실제 개수를 전부 출력**(`재료명 3/10, …`) — 범위가 의도대로 0~100%인지, 값이 정수인지를 첫 실행 로그에서 즉시 검증할 수 있게 한 방어적 조치. `StringBuilder` 사용
+  - `ServeModeBootstrap`: `KEY_SHUFFLE_BINS = KeyCode.F6` 상수, `_binStocker` 필드, `Update` 분기, `ShuffleBins()` 가드 메서드 추가. `GetOrAdd<ServeModeBinStocker>()` 반환값을 필드에 보관하도록 변경
+- **검증**: Unity 스크립트 컴파일 **CS 오류 0건** (최초 시도에서 `ShuffleBins` 미정의 CS0103 1건 발생 → 메서드 본체 추가 후 해소). 콘솔 error 0건
+- **미검증**: 플레이 모드 실기동 — 통이 0개로 뽑혔을 때의 시각 상태, 감소 방향 셔플 시 `CompactRows` 줄 당김 결과, 에피소드 종료 후 실제 재추첨 발생 여부. **vla_spec §7.2의 "새 기능은 본 수집 전 1편으로 실기동 검증" 규약에 따라 수집 투입 전 반드시 1회 확인 필요**
+
+### 🕒 [2026-07-31 05:40] - 창고 선반 재고 셔플 추가 + F6 통합 + 셔플러 공통 기반 클래스 추출
+- **변경 목적**: 실제 화면 스크린샷 확인 결과 창고 선반이 서빙 시점 시야에서 재료통과 **비슷한 면적**을 차지함. 실제 플레이에서는 요리사가 원물을 꺼내 가 칸이 비기도 하므로 재료통과 동일한 배경 랜덤화가 필요. 단축키는 새로 늘리지 않고 F6 하나로 묶는다
+- **수정/추가된 파일**:
+  - [ServeModeStockShuffler.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeStockShuffler.cs) (신규)
+  - [ServeModeShelfStocker.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeShelfStocker.cs) (신규)
+  - [ServeModeBinStocker.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBinStocker.cs) (수정)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정)
+- **이전 판단 정정**: 직전 단계에서 창고 랜덤화를 "재료통 대비 3~4배 비용"으로 평가했으나 **과대평가였다.** `ShelfSlot`이 죽는 문제는 "빈 상태로 **시작**"할 때만 발생하며, 씬을 가득 찬 채로 두고 `Start()` 이후에 덜어내면 앵커·`_template`이 이미 확보된 뒤라 안전하다. 오히려 `ShelfSlot.AddStock(int)`은 이미 public이라 재료통보다 조건이 낫다
+- **세부 변경점**:
+  - **`ServeModeStockShuffler`(abstract) 신설 — DRY**: 재료통·선반 두 셔플러가 동일한 생명주기 배선(한 프레임 대기 후 최초 셔플 / `TimeManager.DayStarted` / `TeleopEpisodeRecorder.RecordingStateChanged` 구독·해제)을 쓰게 되어 공통 골격을 추출. 파생 클래스는 `Shuffle()` 하나만 구현한다(Template Method). 히터·그릴 등 다른 스테이션을 나중에 추가할 때도 이 골격을 재사용
+  - `ServeModeBinStocker`가 기반 클래스를 상속하도록 변경, 자체 배선 제거. `ShuffleAllBins()` → **`Shuffle()` 오버라이드**
+  - **`ServeModeShelfStocker` 신설**: 칸마다 `Random.Range(0, MaxCount + 1)`로 정수 낱개 수를 뽑아 목표에 맞춘다
+  - **제거는 위(높은 y) 자리부터** — 본편의 "각 줄은 위에서부터 꺼낸다" 규칙과 같은 방향이라 아래가 빈 채 위에만 남는 공중 부양 배치가 생기지 않는다. `_occupants`가 y 오름차순이므로 리스트 뒤에서부터 순회
+  - **제거 수단은 `Destroy`** — `ShelfSlot.IsOnShelf()`가 `item != null`을 보는데 Unity 래퍼는 파괴 즉시 null로 취급되므로 `Count`가 그 자리에서 줄고, 0.5초 주기 `Update()` 재스캔이 `_occupants[i] = null`로 정리한다. **기존 로직에 그대로 얹힌다.** `SetActive(false)`는 죽은 오브젝트가 누적되어 기각
+  - **묶음 재료(양상추·피클) 수렴 논리**: 묶음은 최대 5개 단위라 하나 지우면 목표 아래로 내려갈 수 있으나, 뒤이은 `AddStock`이 부분 묶음부터 채우고 남으면 새 묶음을 만드는 구조라 목표에 **정확히 수렴**한다 (25개 → 목표 13 → 3묶음 제거로 10 → `AddStock(3)` → 3조각 묶음 생성 → 13)
+  - 슬롯 열거는 `FindObjectsByType`이 아니라 **공개 API `ShelfSlot.All`** 사용. 계층 순서 등록이라 같은 씬에서 순서가 일정해 시드 재현성이 유지된다(vla_spec §5.4). `Start()`에서 비활성화된 칸은 `OnDisable`로 목록에서 빠지므로 자동 제외
+  - `ServeModeBootstrap`: `KEY_SHUFFLE_BINS` → **`KEY_SHUFFLE_STOCK`**, `ShuffleBins()` → **`ShuffleStock()`** 으로 개명하고 두 셔플러를 함께 호출. `_shelfStocker` 필드와 `GetOrAdd<ServeModeShelfStocker>()` 추가. 녹화·저장·리플레이 중 차단 가드는 그대로 적용
+- **저해상도 관련 설계 근거**: 모델 입력 256×256에서 개수 1~2개 차이는 소실되지만 "칸이 비었나/찼나"는 색·실루엣 블록으로 남는다. 따라서 좁은 범위(예: 60~90%)는 저해상도에서 전부 같은 그림이 되어 랜덤화 효과가 사라진다 — **0~100% 전 범위가 필수**인 이유
+- **검증**: Unity 컴파일 **error 0건 / warning 0건**, 신규 2파일 `validate_script`(standard) **진단 0건**
+- **미검증**: 플레이 모드 실기동 — 칸이 0개로 뽑혔을 때의 시각 상태, 묶음 칸 목표 수렴 실측, F6 1회 입력으로 재료통·선반이 동시에 바뀌는지, 에피소드 종료 후 자동 재추첨 발생 여부. **vla_spec §7.2 "새 기능은 본 수집 전 1편으로 실기동 검증" 규약 적용 대상**
+
+## 📌 13단계: 고정 지출(일세·직원 일급) 도입 + 정산서 연출 강화 + 내 방(원룸)
+
+**사용자 지시 프롬프트 원문**
+> 이거 10초~15초 부분만 쓰고, 숫자가 다 오르면, 아까 넣었던 띵 소리가 나오게 해줘. 잔액 부족 시 그냥 -로 처리해줘. 그리고 아까 그 재료통 좋아. 흰 빈 방도 진행해주고, 음 그리고 지금 버그가 있는데 집에서 오랫동안 안 나오면(주문 전표나오고 f를 오랫동안 안 누르면) 혼자서 시간이 흘러가. 그래서 난 분명 집에서 나오지도 않았는데 나오니까 한 10시가 되거나 혼자 가게가 시작되는 버그가 있어 집 나왔을때부터 시간 흐르게 해줘
+
+**기술적 해결책 및 아키텍처 의사결정(ADR)**
+- **ADR-1 (시계 정지 방식)**: 정산서 표시 중 시간이 흐르던 버그의 근본 원인은 `SleepToNextDay()`가 정산서 조립 **전에** 호출되어 이미 다음날 08:00로 넘어간 뒤, `TimeManager.Update()`가 플레이어의 F 입력을 기다리는 동안 계속 시각을 누적한 것. `Time.timeScale = 0` 대신 **TimeManager에 전용 일시정지 플래그**(`SetClockPaused`)를 도입 — timeScale을 죽이면 정산서의 인쇄 연출·카운트업 코루틴까지 멈추고, 다른 시스템(파티클/오디오)에도 광범위한 부작용이 생긴다. 관심사를 "시계"로만 한정.
+- **ADR-2 (지출 API 분리)**: 기존 `MoneyManager.TrySpend`는 잔액 부족 시 **차감을 거부**하는 계약이라 고정 지출에 쓸 수 없다(일세를 안 낼 수는 없음). `ForceSpend`를 신설해 마이너스 잔액을 허용하고, 선택적 지출(재료 신청)은 기존 `TrySpend`를 유지 — 두 지출의 의미론을 타입 수준이 아닌 **메서드 수준으로 분리**해 호출부의 실수를 방지.
+- **ADR-3 (영수증 레이아웃)**: 기존 정산서는 각 줄의 y좌표가 하드코딩(`-206f`, `-262f`…)이고 도난 줄만 `ROBBERY_ROW_STEP`으로 보정하는 구조라, 줄이 3개(도난·일급·일세) 늘면 오프셋이 붕괴한다. **커서 누적 방식**(`TakeRow(ref cursor, gap, height)`)으로 전환하고 패널 높이를 최종 커서 값으로 역산 — 조건부 줄이 몇 개 늘어도 아래 줄이 자동으로 밀린다.
+- **ADR-4 (효과음 구간 재생)**: 원본 클립(15.05초)에서 10~15초 구간만 필요 → 파일을 물리적으로 자르지 않고 `AudioSource.time`으로 시작점을 지정하고 구간 길이만큼 재생 후 `Stop()`. 카운트업 시간을 `COUNTUP_SFX_END - COUNTUP_SFX_START`로 **파생 상수화**해 소리와 숫자가 구조적으로 어긋날 수 없게 묶었다.
+- **ADR-5 (내 방 배치)**: 별도 씬(Scene) 분리 대신 **동일 씬의 원격 좌표**(200, -50, 200)에 방을 짓고 텔레포트 — 씬 로드는 정적 상태(MoneyManager/DailyStats) 및 싱글턴 수명 관리가 얽혀 비용이 크고, 전환이 항상 암전 중에 일어나므로 플레이어는 차이를 인지할 수 없다. 방 출입은 셔터("쾅" = 하루 마감의 신호) 대신 단순 페이드로 구분.
+
+### 🕒 [2026-07-31 15:40] - 고정 지출 도입 · 정산서 연출 · 시계 정지 버그 수정 · 내 방 추가
+- **변경 목적**: (1) 정산서를 닫지 않으면 혼자 시간이 흘러 영업이 시작되는 버그 (2) 경제 밸런스 강화 — 일세/일급 고정 지출과 재료비 인상 (3) 매출 카운트업 사운드 (4) 번 돈으로 집을 꾸미는 재미 요소의 1단계
+- **수정/추가된 파일**:
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정)
+  - [MoneyManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyManager.cs) (수정)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정)
+  - [RevenueCountUp.mp3](file:///C:/mainproject/Assets/_Project/Resources/Audio/RevenueCountUp.mp3) (신규)
+  - RoomWhite / RoomFloor / RoomDoor .mat (신규 — Assets/_Project/Art/Materials)
+- **세부 변경점**:
+  - `TimeManager.SetClockPaused(bool)` 신설 + `Update()` 조기 반환. 배속 키(F9) 처리 뒤에 두어 정지 중에도 timeScale이 정상 복원된다
+  - `Home_Entrance`: 정산 시퀀스 진입 시 시계 정지 → 방을 나가는 순간 재개 (노숙 경로는 기존대로 기상 직후 재개)
+  - `MoneyManager.ForceSpend(float)` 신설 — 마이너스 잔액 허용
+  - 고정 지출 `WAGE_PER_CUSTOMER = $2`(AI 미연결이라 `DailyStats.CustomerCount` 기준), `DAILY_RENT = $10`
+  - 정산서에 "직원 일급 / 일세" 차감 줄 + 최종 "잔액" 줄 추가 (마이너스면 붉은 잉크)
+  - `TakeRow(ref cursor, ...)` 커서 레이아웃으로 전환, `PANEL_HEIGHT`/`ROBBERY_ROW_STEP` 상수 제거
+  - 매출 카운트업 효과음(10~15초 구간) 재생, 완료 시 `Stop()` + "띵". 제목 줄에도 "띵" 추가
+  - 재료 낱개 원가 전 항목 3배 (밑/윗 빵 $0.3, 패티·치즈·생베이컨 $1.2, 채소류 $0.6, 감자·음료 $1.5, 미등록 폴백 $0.6)
+  - `Home_Entrance`에 `_roomSpawnPoint` / `_roomDoor` 필드 추가 + `LeaveRoomRoutine` / `FadeRoutine` / `TeleportPlayer` 신설. 두 필드가 비어 있으면 기존(현관 앞 기상) 동작으로 폴백
+- **후속 완료 (같은 세션)**:
+  - `MoneyManager.STARTING_BALANCE = $50` — 시작 종잣돈 신설(기존 $0). SaveManager가 잔액을 저장하지 않아 항상 이 값에서 시작한다
+  - Maps.unity에 `PlayerRoom` 생성 — 내부 6×6m·천장 3m 밀폐 원룸(바닥/천장/벽 4면), 남쪽 벽 문(콜라이더 제거), 실내 Point Light(range 14, intensity 1.3), `RoomSpawnPoint`(문 바라봄)·`RoomDoorPoint` 지점. 원격 좌표 (200, -50, 200)
+  - `Home_Entrance`의 `_roomSpawnPoint` / `_roomDoor` 배선 완료 → 정산서에서 F를 누르면 방 안에서 아침을 맞고, 문 앞 F로 가게 앞 복귀
+  - Maps.unity 저장 완료 (재료통 재배치 포함)
+- **밸런스 실측(플레이 모드에서 산출)**: 선반 전체를 0에서 가득 채우는 비용 **$173.40** (음료 51칸 $76.50이 44%를 차지). 버거 재료만 $77.40. 재료비 3배 적용 후에도 버거 마진은 72~78%로 유지된다
+- **알려진 미해결**: `SaveManager`가 보유 현금을 저장/복원하지 않는다 — 일세·일급 도입으로 경제가 누적되는 구조가 된 만큼 이어하기 시 잔액 초기화가 곧 문제가 된다
+
+### 🕒 [2026-07-31 17:10] - 상점 UI를 태블릿 쇼핑 페이지로 재설계 + 가구 색/크기 수정 + 방 확장
+- **변경 목적**: (1) 가구가 전부 흰색·과대 크기로 나오는 문제 (2) 플레이어 대비 방/문이 작음 (3) 문을 안 보고도 F로 나가지는 문제 (4) 상점 UI가 실제 쇼핑 페이지와 동떨어짐 (5) 벽지 색 선택
+- **수정/추가된 파일**:
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (전면 재작성)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 문 조준 판정 + 확인 팝업)
+  - Furniture_*.prefab 4종 (수정 — 머티리얼/스케일), 썸네일 PNG 12종 (신규)
+- **세부 변경점**:
+  - **색 버그 원인**: FBX를 Instantiate하면서 `Default-Material`(흰색·텍스처 없음)이 붙었음. 팩 공용 아틀라스 `SimpleShopInteriors.mat`으로 전량 교체
+  - **크기 보정**: 최장변 기준 실물 크기로 스케일 역산 — 화분 2.87→0.55m, 러그 5.14→2.0m, 책상 3.51→1.4m, TV 1.80→1.15m
+  - 방 6×6m/천장 3m → **8.2×8.2m/천장 4.5m**, 문 1.1×2.1 → **1.8×3.2m**(콜라이더 추가)
+  - 기상 시점을 문 반대(방 안쪽 +z)로 수정 — 자고 일어나 문을 마주 보는 것이 부자연스러움
+  - 방 나가기: 거리 판정 → **화면 중앙 레이가 문 콜라이더에 닿아야** 함 + "집 밖으로 나가시겠습니까?" [Y]/[N] 확인 팝업
+  - 상점 UI: 어두운 목록형 → **태블릿이 아래에서 기울며 올라오는 연출**(easeOut, 기울기 7°→0°) + 그 화면 안에 흰 배경 쇼핑 페이지(브랜드 상단바 · 좌측 CATEGORY · 4열 상품 카드 그리드)
+  - 상품 썸네일: 가구 프리팹을 아이소메트릭 시점으로 오프스크린 렌더해 256px PNG로 추출, 스프라이트 임포트
+  - 카탈로그 12종: 가구 5종 + **벽지 7색**(화이트/베이지/민트/핑크/그레이/블루/블랙, 각 $20). 벽지는 같은 롤 프리팹을 인스턴스 머티리얼로 색만 바꿔 쓴다(공유 머티리얼 오염 방지)
+  - `CreateText`에 앵커 파라미터 추가 + `verticalOverflow = Overflow` — 한글 줄 높이가 박스를 넘으면 Unity가 통째로 잘라내 가격이 안 보이던 문제 수정
+- **미구현**: 벽지 실제 적용(벽 조준 + F로 한 면 칠하기), 저장(가구·잔액·벽지)
+
+### 🕒 [2026-07-31 17:40] - 벽지 시공 + 세이브에 잔액·방 상태 추가
+- **변경 목적**: (1) 벽지를 사도 실제로 벽에 발리지 않던 문제 (2) `SaveManager`가 날짜·시각·단계만 저장해 이어하기 시 잔액과 방 꾸미기가 전부 초기화되던 문제
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (신규)
+  - [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (수정)
+  - [MoneyManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyManager.cs) (수정 — `RestoreBalance`)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — 복원 시 잔액 동반 복원)
+- **ADR-1 (머티리얼 오염 방지)**: 벽 색을 바꾸려면 `Renderer.sharedMaterial`이 아닌 **인스턴스 머티리얼**이어야 한다. 공유 머티리얼(.mat 에셋)을 런타임에 칠하면 플레이를 꺼도 에셋 파일이 바뀐 채 남는다. `RoomDecor.Start`에서 벽 4면의 머티리얼을 복제해 교체한다.
+- **ADR-2 (가구 저장 방식)**: 배치 이벤트를 추적하지 않고, **저장 시점에 방 안을 훑어** 수집한다. 구매 직후 놓기·들었다 옮기기 등 경로가 여러 갈래라 이벤트 추적은 누락이 생기기 쉽지만, 위치 스캔은 항상 현재 상태와 일치한다(단일 진실 원천 = 씬).
+- **ADR-3 (저장 매체 유지)**: 방 상태는 목록형이라 PlayerPrefs 스칼라로 표현할 수 없어 `JsonUtility`로 직렬화한 문자열 한 칸에 담았다. 기존 PlayerPrefs 구조를 유지해 세이브 슬롯 체계를 건드리지 않는다.
+- **세부 변경점**:
+  - 벽지 롤을 들고 벽을 조준한 채 F → 그 **한 면**만 롤의 색으로 칠하고 롤을 소모 (실행 순서 200, 조준 규약 준수)
+  - `RoomDecor.CaptureStateJson()` — 벽 4면 색 + 방 안 `Furniture_*` 아이템의 위치·회전 수집. 손에 든 것은 제외(방 밖 복원 방지)
+  - `SaveManager`: `_Money` / `_Room` 키 추가, `GetSavedMoney` / `GetSavedRoomJson` 신설, 삭제 시 함께 제거
+  - 방이 없는 씬에서 저장해도 기존 방 데이터를 지우지 않음 (조건부 기록)
+  - Maps.unity: `PlayerRoom`에 `RoomDecor` 부착 + 가구 프리팹 6종 배선
+- **미구현**: 재료 신청 UI(`SupplyOrderUI`)를 태블릿 쇼핑 페이지 스타일로 통일 — 다음 작업
+
+### 🕒 [2026-07-31 18:05] - 가구 배치를 고스트 미리보기 방식으로 전환 (팰월드식)
+- **변경 목적**: 가구를 손에 든 채 놓는 방식은 놓일 위치를 예측할 수 없었음. 조준 지점에 반투명 미리보기를 세워 "놓일 자리"를 직접 보여주는 배치 방식으로 전환. 배치된 가구는 F로 다시 집어 재배치
+- **수정/추가된 파일**: [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정)
+- **ADR (고스트 구현 방식)**: 손에 든 실물을 옮겨 미리보기로 쓰지 않고 **프리팹으로 별도 인스턴스를 만들어** 고스트로 쓴다. 실물을 옮기면 인벤토리 소유권·부모 관계가 꼬이고, 배치 취소 시 원상복구가 어렵다. 고스트는 콜라이더와 `PickupableItem`을 제거해 조준 레이를 가로막지도, 주워지지도 않게 한다.
+- **세부 변경점**:
+  - 방 안에서 가구를 든 동안: 손에 든 실물의 렌더러를 끄고 조준 지점에 반투명 고스트를 세운다
+  - 고스트는 카메라 yaw를 따라 회전하고, 바운드 밑면을 조준한 면에 맞춘다(파묻힘/뜸 방지)
+  - F → 고스트가 서 있던 위치·회전 그대로 실물 확정 배치. 렌더러/콜라이더 복원으로 재조준·재줍기 가능
+  - 조준 지점이 방 밖이거나 유효하지 않으면 고스트를 숨기고 F도 무시한다
+  - 반투명 머티리얼은 Standard 셰이더를 코드로 Fade 모드 전환해 1회만 생성·재사용
+  - 들고 있는 가구가 바뀌거나 방을 나가면 고스트를 정리하고 손의 렌더러를 되살린다
+
+### 🕒 [2026-07-31 18:35] - 가구 확대 · 휠 회전 · 벽 끼임 관통 버그 수정 · 카운트업 길이 조정
+- **변경 목적**: (1) 가구가 방에 비해 작음 (2) 배치 방향을 몸 돌리기 말고 휠로 조절 (3) **가구와 벽 사이 좁은 틈에 끼면 플레이어가 벽을 관통해 월드 밖으로 나가는 버그** (4) 매출 카운트업이 너무 김
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 배치 중 휠 양보)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 사운드 구간)
+  - Furniture_*.prefab 5종 (수정 — 스케일)
+- **ADR (관통 버그 근본 해결)**: CharacterController가 가구와 벽 사이 좁은 틈으로 밀려 들어가면 얇은 벽(0.2m)을 관통한다. 물리 설정(연속 충돌 등)으로 막는 대신 **"낄 수 있는 틈이 애초에 생기지 않게"** 배치 단계에서 차단하는 방식을 택했다 — 벽과의 틈이 사람이 지나갈 수 없는 폭(1.0m 미만)이면 벽에 딱 붙여 틈을 0으로 만든다. 방을 벗어나는 배치는 안쪽으로 되돌린다. 보조 안전장치로 벽 두께를 0.2 → 0.6m로 보강했다(안쪽 면 위치는 유지).
+- **세부 변경점**:
+  - 가구 크기 약 1.35배: 화분 0.75m / 러그 2.7m / TV 1.55m / 책상 1.9m / 침대 scale 1.35
+  - 마우스 휠로 고스트를 15°씩 회전 (`_ghostYaw`). 고스트 생성 시 시선 방향으로 초기화되고 이후 휠로만 조절
+  - `RoomDecor.IsPlacingFurniture` 정적 플래그 신설 → 배치 중에는 `Player_ItemPickup`이 휠 슬롯 전환을 양보 (같은 입력의 이중 사용 방지)
+  - `SnapAgainstWalls` / `ResolveAxis` 신설 — 축별로 벽까지 남은 틈을 계산해 스냅/되돌림
+  - 벽·바닥·천장을 두껍게 재구성, 문은 남쪽 벽 안쪽 면에 재부착
+  - 매출 카운트업 5초 → **3초** (효과음 10~13초 구간). 숫자 속도는 `COUNTUP_SFX_END - START` 파생 상수라 자동으로 함께 줄어든다
+- **미완료**: 재료 신청 UI(`SupplyOrderUI`) 태블릿 쇼핑 페이지화 — 다음 작업
+
+### 🕒 [2026-07-31 19:15] - 재료 신청 UI 태블릿 쇼핑 페이지화 + 시계 배속 상향
+- **변경 목적**: 재료 신청 창만 구형 목록 UI로 남아 있어 방 가구 상점과 시각 언어가 어긋남. 테스트용 시계 배속도 상향
+- **수정/추가된 파일**:
+  - [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (UI 조립부 재작성)
+  - 재료 썸네일 PNG 11종 (신규 — Assets/_Project/Resources/UI/Ingredients)
+  - Maps.unity (수정 — TimeManager 시계 배속)
+- **ADR-1 (로직 보존 범위)**: 수량 조절·누적 결제·차액 청구·재고 상한(`ChangeQuantity` / `Confirm` / `GetOrderCap` / `GetSelectionTotal`)은 **한 줄도 건드리지 않고**, `BuildCanvas`·`BuildRow` 등 조립부만 교체했다. 신청 흐름은 이미 검증된 로직이라 UI 개편으로 회귀를 만들 이유가 없다.
+- **ADR-2 (썸네일 로딩 경로)**: 재료 썸네일은 런타임에 이름으로 찾아야 해서 `Resources.Load`가 필요하다. 한글 파일명을 Resources 경로로 쓰는 것은 플랫폼별 인코딩 위험이 있어, **재료명 → 로마자 파일명 매핑 테이블**(`THUMB_NAMES`)을 두고 파일은 로마자로 저장했다.
+- **세부 변경점**:
+  - 목록형 다크 패널 → 태블릿(베젤 + 손 + 아래에서 기울며 올라오는 연출) 안의 흰 쇼핑 페이지
+  - 주황 브랜드 상단바("COOK 마트") + 좌측 CATEGORY + 5열 상품 카드 그리드 + 하단 합계/확정 바
+  - 카드: 썸네일 · 재료명 · 창고 재고/수용량 · 개당 단가 · [-] 수량 [+]
+  - 썸네일은 선반의 실제 재고 오브젝트를 아이소메트릭으로 오프스크린 렌더해 추출
+  - `CreateText`/`CreateButton`에 앵커 파라미터 추가 — 카드 내부는 카드 위쪽 끝 기준으로 쌓는다(중앙 앵커로 두면 요소가 카드 밖으로 튀어나간다)
+  - `verticalOverflow = Overflow` — 한글 줄 높이가 박스를 넘어 글자가 통째로 사라지던 문제 방지
+  - 카드 높이 190/간격 10 — 3행이 하단 합계 바에 물리지 않는 최대치로 실측 조정
+  - TimeManager 시계 전용 배속 50 → **80** (씬 설정상 키는 F7이 아니라 **M**)

@@ -166,7 +166,12 @@ namespace Scripts
             }
 
             HandleSlotSelection();
-            HandleScrollSelection();
+
+            // 가구 배치 미리보기 중에는 휠이 "가구 회전" 몫이다 — 슬롯 전환에 쓰지 않는다
+            if (!Gameplay.RoomDecor.IsPlacingFurniture)
+            {
+                HandleScrollSelection();
+            }
         }
 
         // 절차적 팔 애니메이션(Player_Movement)이 Update에서 손 뼈대를 회전시키므로,

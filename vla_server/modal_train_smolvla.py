@@ -171,6 +171,7 @@ def main(
     batch_size: int = 16,
     save_every: int = 5_000,
     hint_keep_prob: float = 0.30,
+    pos_weight: float = None,  # §2.1 — 생략 시 데이터셋에서 재계산(51.5). 과발화 스윕용으로 노출
     run_name: str = "smolvla_t2",
 ):
     train.remote(
@@ -178,6 +179,7 @@ def main(
         batch_size=batch_size,
         save_every=save_every,
         hint_keep_prob=hint_keep_prob,
+        pos_weight=pos_weight,
         run_name=run_name,
         profile=f"GPU {GPU} / CPU {CPU_CORES}코어 / RAM {MEMORY_MB}MiB",
     )

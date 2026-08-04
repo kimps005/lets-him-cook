@@ -1,0 +1,148 @@
+"""FSM 전용 X-VLA WebSocket 추론 서버.
+
+기존 ``serve_xvla.py``의 이미지·상태·행동 계약을 그대로 재사용하되 모든
+관측 요청의 instruction에 다음 접미사가 있는지 검증한다.
+
+    TASK_STAGE=<stage> VLM_RESULT=<result>
+
+계약이 없는 요청은 일반 X-VLA 모델로 잘못 연결된 것으로 보고 해당 관측만
+거부한다. 체크포인트 이름에도 ``FSM``을 강제한다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import io
+import json
+import time
+
+import torch
+import uvicorn
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from PIL import Image
+
+import serve_xvla as legacy
+from FSM_task_contract import parse_fsm_task
+
+
+MODEL_FAMILY_NAME = "X-VLA-FSM"
+
+
+def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
+    app = FastAPI(title="X-VLA-FSM Unity Adapter")
+
+    @app.get("/health")
+    async def health():
+        return {
+            "status": "ok",
+            "device": device,
+            "model_family": MODEL_FAMILY_NAME,
+            "instruction_contract": "TASK_STAGE + VLM_RESULT",
+        }
+
+    @app.websocket("/infer")
+    async def infer_socket(ws: WebSocket):
+        await ws.accept()
+        print("[serve_xvla_FSM] 클라이언트 접속")
+        loop = asyncio.get_running_loop()
+        try:
+            while True:
+                message = json.loads(await ws.receive_text())
+                if message.get("type") != "obs":
+                    continue
+                recv_time = time.monotonic()
+                instruction = message.get("instruction", "")
+                try:
+                    parse_fsm_task(instruction)
+                except ValueError as contract_error:
+                    await ws.send_text(
+                        json.dumps(
+                            {
+                                "type": "error",
+                                "obs_id": message.get("obs_id", -1),
+                                "reason": str(contract_error),
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                    continue
+
+                image_bytes = base64.b64decode(message["image_jpg_b64"])
+                image_pil = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+                obs = legacy.build_observation(
+                    policy, image_pil, message["state"], instruction
+                )
+                try:
+                    actions = await loop.run_in_executor(
+                        None,
+                        legacy.infer_chunk,
+                        policy,
+                        preprocessor,
+                        postprocessor,
+                        obs,
+                    )
+                except ValueError as contract_error:
+                    await ws.send_text(
+                        json.dumps(
+                            {
+                                "type": "error",
+                                "obs_id": message["obs_id"],
+                                "reason": str(contract_error),
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                    continue
+                infer_done_time = time.monotonic()
+                await ws.send_text(
+                    json.dumps(
+                        {
+                            "type": "chunk",
+                            "obs_id": message["obs_id"],
+                            "capture_time": message["capture_time"],
+                            "recv_time": recv_time,
+                            "infer_done_time": infer_done_time,
+                            "actions_flat": [
+                                value for row in actions for value in row
+                            ],
+                            "chunk_len": len(actions),
+                            "action_dim": (
+                                len(actions[0])
+                                if actions
+                                else legacy.ACTION_DIM
+                            ),
+                        }
+                    )
+                )
+        except WebSocketDisconnect:
+            print("[serve_xvla_FSM] 클라이언트 접속 종료")
+
+    return app
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        description="X-VLA-FSM Unity WebSocket 추론 서버"
+    )
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8766)
+    args = parser.parse_args(argv)
+    if "fsm" not in args.checkpoint.lower():
+        raise SystemExit("FSM 추론 체크포인트 이름에는 FSM이 포함되어야 합니다.")
+
+    policy, preprocessor, postprocessor = legacy.load_policy(
+        args.checkpoint, args.device
+    )
+    app = create_app(policy, preprocessor, postprocessor, args.device)
+    print(f"[serve_xvla_FSM] ws://{args.host}:{args.port}/infer 대기 시작")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

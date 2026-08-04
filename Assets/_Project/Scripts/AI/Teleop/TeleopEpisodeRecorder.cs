@@ -129,6 +129,10 @@ namespace AI.Teleop
         public bool AutomateServeOnlyLoop =>
             _config != null && _config.AutomateServeOnlyLoop;
 
+        /// <summary>녹화 전용 트레이 수거 반복 자동화가 활성화됐는지 나타낸다.</summary>
+        public bool AutomateCollectOnlyLoop =>
+            _config != null && _config.AutomateCollectOnlyLoop;
+
         /// <summary>마지막 저장 완료 편이 정상 서빙 성공인지 나타낸다.</summary>
         public bool LastCompletedEpisodeWasSuccessfulServe =>
             _finalTerminationReason == TeleopTerminationReason.Success &&

@@ -1,6 +1,8 @@
 ﻿using AI.Teleop;
 using System.Collections;
+using System.Collections.Generic;
 using AI.Teleop.Core;
+using Data;
 using Gameplay;
 using UnityEngine;
 using UnityEngine.Events;
@@ -27,9 +29,17 @@ namespace Scripts.ServeMode
         private const KeyCode KEY_TOGGLE_ORDER_DIRECTION = KeyCode.F1;
         private const KeyCode KEY_SHUFFLE_STOCK = KeyCode.F6;
         private const int AUTOMATED_INITIAL_CUSTOMER_COUNT = 5;
+        private const int AUTOMATED_COLLECT_MIN_CUSTOMERS = 1;
+        private const int AUTOMATED_COLLECT_MAX_CUSTOMERS = 5;
+        private const int AUTOMATED_COLLECT_MIN_TRAYS = 1;
+        private const int AUTOMATED_COLLECT_MAX_TRAYS = 3;
+        private const float AUTOMATED_COLLECT_MIN_PATIENCE_SECONDS = 60f;
+        private const float AUTOMATED_COLLECT_MAX_PATIENCE_SECONDS = 120f;
 
         private ManualCustomerSpawner _spawner;
         private ServingCounterManager _counter;
+        private ServeModeSeatGuard _seatGuard;
+        private ServeModeRoleBindings _roleBindings;
         private ServeModeBinStocker _binStocker;
         private ServeModeShelfStocker _shelfStocker;
         private TeleopEpisodeRecorder _recorder;
@@ -49,6 +59,8 @@ namespace Scripts.ServeMode
         private Text _replayStatusLabel;
         private string _replayStatusMessage = "리플레이: 대기";
         private Coroutine _automatedServePreparation;
+        private Coroutine _automatedCollectPreparation;
+        private bool _collectScenarioReady;
 
         private void Awake()
         {
@@ -56,7 +68,8 @@ namespace Scripts.ServeMode
             _spawner = GetOrAdd<ManualCustomerSpawner>();
             GetOrAdd<OrderNumberManager>();
             _counter = GetOrAdd<ServingCounterManager>();
-            GetOrAdd<ServeModeSeatGuard>();      // 빈 트레이가 남은 좌석에 새 손님 배정 금지
+            _seatGuard = GetOrAdd<ServeModeSeatGuard>(); // 빈 트레이가 남은 좌석에 새 손님 배정 금지
+            _roleBindings = FindFirstObjectByType<ServeModeRoleBindings>();
             GetOrAdd<ServeModeTrayIconSync>();   // 트레이 아이콘을 적재 상태에 맞게 갱신
             GetOrAdd<ServeModeCharacterSwap>();  // 플레이어 ↔ AI 직원 스킨 교체
             GetOrAdd<ServeModeCookNpc>();        // 주방 요리사 NPC (스킨 교체 후 AI rig 구동)
@@ -90,6 +103,11 @@ namespace Scripts.ServeMode
             {
                 _selectedTaskType = TeleopTaskType.Serve;
                 QueueAutomatedServePreparation(false);
+            }
+            else if (_recorder != null && _recorder.AutomateCollectOnlyLoop)
+            {
+                _selectedTaskType = TeleopTaskType.CollectAndReturnTray;
+                QueueAutomatedCollectPreparation();
             }
         }
 
@@ -329,6 +347,14 @@ namespace Scripts.ServeMode
             }
 
             TeleopTaskType taskType = GetSelectedTaskType();
+            if (taskType == TeleopTaskType.CollectAndReturnTray &&
+                _recorder.AutomateCollectOnlyLoop &&
+                (!_collectScenarioReady || _automatedCollectPreparation != null))
+            {
+                SetRecorderStatus("수집: 빈 트레이 준비 중");
+                return;
+            }
+
             int orderNumber = -1;
             if (taskType == TeleopTaskType.Serve)
             {
@@ -390,6 +416,12 @@ namespace Scripts.ServeMode
             {
                 QueueAutomatedServePreparation(true);
             }
+
+            if (_recorder != null && _recorder.AutomateCollectOnlyLoop)
+            {
+                _collectScenarioReady = false;
+                QueueAutomatedCollectPreparation();
+            }
         }
 
         private void QueueAutomatedServePreparation(bool recycleCompletedServe)
@@ -440,6 +472,339 @@ namespace Scripts.ServeMode
                 }
             }
             _automatedServePreparation = null;
+        }
+
+        private void QueueAutomatedCollectPreparation()
+        {
+            if (_automatedCollectPreparation != null)
+            {
+                return;
+            }
+
+            _collectScenarioReady = false;
+            SetRecorderStatus("수집: 빈 트레이 준비 중");
+            _automatedCollectPreparation = StartCoroutine(PrepareNextCollectRoutine());
+        }
+
+        private IEnumerator PrepareNextCollectRoutine()
+        {
+            // 모든 매니저의 Start와 직전 편의 저장 완료 프레임을 먼저 끝낸다.
+            yield return null;
+
+            if (!TryResetRecordingCollectScenario(out string error))
+            {
+                Debug.LogError(
+                    "[ServeModeBootstrap] 직전 트레이 수거 환경 초기화 실패: " + error,
+                    this);
+                SetRecorderStatus("수집: 환경 초기화 실패");
+                _automatedCollectPreparation = null;
+                yield break;
+            }
+
+            // SeatGuard가 회수된 트레이의 좌석을 반납하고 Destroy 예약이 반영될 시간을 준다.
+            yield return new WaitForSeconds(0.35f);
+
+            int trayCount = Random.Range(
+                AUTOMATED_COLLECT_MIN_TRAYS,
+                AUTOMATED_COLLECT_MAX_TRAYS + 1);
+            for (int index = 0; index < trayCount; index++)
+            {
+                if (!TryCreateRecordingCollectibleTray(out error))
+                {
+                    Debug.LogError(
+                        $"[ServeModeBootstrap] 빈 트레이 {index + 1}/{trayCount} 준비 실패: {error}",
+                        this);
+                    SetRecorderStatus("수집: 빈 트레이 준비 실패");
+                    _automatedCollectPreparation = null;
+                    yield break;
+                }
+            }
+
+            int customerCount = Random.Range(
+                AUTOMATED_COLLECT_MIN_CUSTOMERS,
+                AUTOMATED_COLLECT_MAX_CUSTOMERS + 1);
+            if (!TryPopulateRandomSeatedCustomers(customerCount, out error))
+            {
+                Debug.LogError(
+                    "[ServeModeBootstrap] 무작위 배경 손님 준비 실패: " + error,
+                    this);
+                SetRecorderStatus("수집: 손님 배치 실패");
+                _automatedCollectPreparation = null;
+                yield break;
+            }
+
+            Physics.SyncTransforms();
+            yield return null;
+
+            _collectScenarioReady = true;
+            _automatedCollectPreparation = null;
+            SetRecorderStatus("수집: 빈 트레이 준비 완료");
+            Debug.Log(
+                $"[ServeModeBootstrap] 트레이 수거 장면 준비 완료 — " +
+                $"앉은 손님 {customerCount}명, 빈 트레이 {trayCount}개. F4로 시작하세요.",
+                this);
+        }
+
+        private bool TryResetRecordingCollectScenario(out string error)
+        {
+            error = string.Empty;
+            if (_spawner == null || _seatGuard == null || _counter == null)
+            {
+                error = "손님 생성기, 좌석 가드 또는 배선대 관리자가 없습니다.";
+                return false;
+            }
+
+            if (!_spawner.TryResetRecordingCustomers(out error))
+            {
+                return false;
+            }
+
+            if (!TryResolveCollectActors(
+                    out AI_Movement movement,
+                    out AIActor actor,
+                    out TrayStation station,
+                    out error))
+            {
+                return false;
+            }
+
+            if (movement.IsHoldingItem)
+            {
+                ServingTray heldTray = movement.HeldItem != null
+                    ? movement.HeldItem.GetComponent<ServingTray>()
+                    : null;
+                if (heldTray == null)
+                {
+                    error = "AI 직원이 트레이가 아닌 물체를 들고 있어 장면을 초기화할 수 없습니다.";
+                    return false;
+                }
+
+                ActionResult returnResult = station.ReturnTrayFrom(actor);
+                if (!returnResult.Success)
+                {
+                    error = "직전 편에서 들고 있던 트레이를 스택에 반납하지 못했습니다: " +
+                        returnResult.FailReason;
+                    return false;
+                }
+            }
+
+            // 빈 트레이뿐 아니라 취소된 이전 주문의 배선대 트레이·음식도 본편 다음날 규약으로 정리한다.
+            // AI가 들고 있던 트레이는 위에서 먼저 반납했으므로 movement 참조가 남는 문제도 없다.
+            _counter.CollectAllTraysToStack();
+            return true;
+        }
+
+        private bool TryResolveCollectActors(
+            out AI_Movement movement,
+            out AIActor actor,
+            out TrayStation station,
+            out string error)
+        {
+            if (_roleBindings == null)
+            {
+                _roleBindings = FindFirstObjectByType<ServeModeRoleBindings>();
+            }
+
+            movement = _roleBindings != null
+                ? _roleBindings.TeleopWorkerRig
+                : null;
+            actor = _roleBindings != null
+                ? _roleBindings.TeleopWorkerActor
+                : null;
+            station = FindFirstObjectByType<TrayStation>();
+            if (movement == null || actor == null || station == null)
+            {
+                error = "TeleopWorkerRig, AIActor 또는 TrayStation을 찾지 못했습니다.";
+                return false;
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
+        private bool TryCreateRecordingCollectibleTray(out string error)
+        {
+            error = string.Empty;
+            if (_seatGuard == null || _counter == null)
+            {
+                error = "ServeModeSeatGuard 또는 ServingCounterManager가 없습니다.";
+                return false;
+            }
+
+            if (!TryResolveCollectActors(
+                    out AI_Movement movement,
+                    out AIActor actor,
+                    out TrayStation station,
+                    out error))
+            {
+                return false;
+            }
+
+            if (movement.IsHoldingItem)
+            {
+                error = "빈 트레이를 배치하는 동안 AI 직원의 손이 비어 있지 않습니다.";
+                return false;
+            }
+
+            Seat[] seats = FindObjectsByType<Seat>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            var availableSeats = new List<Seat>();
+            foreach (Seat seat in seats)
+            {
+                if (seat != null &&
+                    seat.IsAvailable &&
+                    !seat.name.Contains("DummySeat"))
+                {
+                    availableSeats.Add(seat);
+                }
+            }
+
+            if (availableSeats.Count == 0)
+            {
+                error = "빈 트레이를 놓을 수 있는 실제 좌석이 없습니다.";
+                return false;
+            }
+
+            Seat targetSeat = availableSeats[Random.Range(0, availableSeats.Count)];
+            ActionResult takeResult = station.TakeTrayFrom(actor);
+            if (!takeResult.Success)
+            {
+                error = "트레이 스택에서 빈 트레이를 꺼내지 못했습니다: " +
+                    takeResult.FailReason;
+                return false;
+            }
+
+            PickupableItem trayItem = movement.TakeHeldItem();
+            ServingTray tray = trayItem != null
+                ? trayItem.GetComponent<ServingTray>()
+                : null;
+            if (tray == null)
+            {
+                error = "TrayStation이 반환한 물체가 ServingTray가 아닙니다.";
+                return false;
+            }
+
+            GameObject proxyObject = new GameObject(
+                $"TrayCollectionPlacementProxy_{targetSeat.name}");
+            Customer proxyCustomer = proxyObject.AddComponent<Customer>();
+            proxyObject.transform.SetPositionAndRotation(
+                targetSeat.transform.position,
+                targetSeat.transform.rotation);
+            try
+            {
+                ServeModeReflection.Invoke(tray, "PlaceTrayOnTable", proxyCustomer);
+            }
+            catch (System.Exception exception)
+            {
+                Destroy(proxyObject);
+                _counter.RecycleServedTrayToStack(tray);
+                error = "실제 테이블 배치 함수를 호출하지 못했습니다: " +
+                    exception.GetBaseException().Message;
+                return false;
+            }
+            Destroy(proxyObject);
+
+            foreach (Collider trayCollider in tray.GetComponentsInChildren<Collider>())
+            {
+                trayCollider.enabled = true;
+            }
+            tray.TakenFromServingMat = false;
+
+            if (!_seatGuard.TryRegisterRecordingCollectibleTray(
+                    tray,
+                    targetSeat,
+                    out error))
+            {
+                _counter.RecycleServedTrayToStack(tray);
+                return false;
+            }
+
+            Debug.Log(
+                $"[ServeModeBootstrap] 빈 트레이 수거 대상 준비: {targetSeat.name}",
+                this);
+            return true;
+        }
+
+        private bool TryPopulateRandomSeatedCustomers(
+            int requestedCount,
+            out string error)
+        {
+            error = string.Empty;
+            if (_spawner == null || OrderManager.Instance == null)
+            {
+                error = "ManualCustomerSpawner 또는 OrderManager가 없습니다.";
+                return false;
+            }
+
+            var knownCustomers = new HashSet<Customer>(
+                FindObjectsByType<Customer>(FindObjectsSortMode.None));
+            for (int index = 0; index < requestedCount; index++)
+            {
+                _spawner.SpawnCustomer();
+
+                Customer customer = null;
+                foreach (Customer candidate in
+                         FindObjectsByType<Customer>(FindObjectsSortMode.None))
+                {
+                    if (candidate != null &&
+                        !knownCustomers.Contains(candidate) &&
+                        !candidate.name.StartsWith("TrayCollectionPlacementProxy_"))
+                    {
+                        customer = candidate;
+                        break;
+                    }
+                }
+
+                if (customer == null)
+                {
+                    error = $"배경 손님 {index + 1}/{requestedCount} 생성 결과를 찾지 못했습니다.";
+                    return false;
+                }
+                knownCustomers.Add(customer);
+
+                try
+                {
+                    Seat seat = ServeModeReflection.GetField<Seat>(customer, "_seat");
+                    if (seat == null)
+                    {
+                        error = $"배경 손님 '{customer.name}'에게 실제 좌석이 배정되지 않았습니다.";
+                        return false;
+                    }
+
+                    OrderCounter counter =
+                        ServeModeReflection.GetField<OrderCounter>(customer, "_orderCounter");
+                    counter?.LeaveQueue(customer);
+
+                    var items = (IReadOnlyList<MenuItemData>)ServeModeReflection.Invoke(
+                        customer,
+                        "ChooseOrderItems");
+                    Order order = OrderManager.Instance.CreateOrder(items, customer);
+                    ServeModeReflection.SetAutoProperty(customer, "CurrentOrder", order);
+
+                    customer.transform.SetPositionAndRotation(
+                        seat.transform.position,
+                        seat.transform.rotation);
+                    ServeModeReflection.SetField(
+                        customer,
+                        "_stateTimer",
+                        Random.Range(
+                            AUTOMATED_COLLECT_MIN_PATIENCE_SECONDS,
+                            AUTOMATED_COLLECT_MAX_PATIENCE_SECONDS));
+                    ServeModeReflection.SetAutoProperty(
+                        customer,
+                        "State",
+                        CustomerState.WaitingForFood);
+                }
+                catch (System.Exception exception)
+                {
+                    error = "실제 손님 착석 상태 구성 실패: " +
+                        exception.GetBaseException().Message;
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>완료 에피소드 리플레이를 시작하거나 현재 리플레이를 중단한다.</summary>
@@ -506,6 +871,13 @@ namespace Scripts.ServeMode
             if (_recorder != null && _recorder.AutomateServeOnlyLoop)
             {
                 _selectedTaskType = TeleopTaskType.Serve;
+                RefreshRecordingUi();
+                return;
+            }
+
+            if (_recorder != null && _recorder.AutomateCollectOnlyLoop)
+            {
+                _selectedTaskType = TeleopTaskType.CollectAndReturnTray;
                 RefreshRecordingUi();
                 return;
             }

@@ -83,5 +83,31 @@ namespace Scripts.ServeMode
                 Debug.LogError($"[ManualCustomerSpawner] 손님 생성 실패 (본편 코드 구조 변경 가능성): {e.Message}", this);
             }
         }
+
+        /// <summary>
+        /// 수거 데이터셋의 다음 장면을 만들기 위해 현재 손님을 본편의 날짜 전환 정리 절차로 제거한다.
+        /// 좌석·주문·대기열과 오늘 생성 수를 함께 초기화하므로 다음 무작위 손님 배치가 깨끗하게 시작된다.
+        /// </summary>
+        public bool TryResetRecordingCustomers(out string error)
+        {
+            if (!_bridgeReady || _autoSpawner == null)
+            {
+                error = "본편 CustomerSpawner 연결이 준비되지 않았습니다.";
+                return false;
+            }
+
+            try
+            {
+                ServeModeReflection.Invoke(_autoSpawner, "HandleDayStarted");
+                ServeModeReflection.SetField(_autoSpawner, "_spawnTimer", float.PositiveInfinity);
+                error = string.Empty;
+                return true;
+            }
+            catch (System.Exception exception)
+            {
+                error = "손님·좌석 초기화 실패: " + exception.GetBaseException().Message;
+                return false;
+            }
+        }
     }
 }

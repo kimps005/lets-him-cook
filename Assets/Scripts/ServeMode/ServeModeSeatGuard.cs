@@ -135,6 +135,59 @@ namespace Scripts.ServeMode
         }
 
         /// <summary>
+        /// 트레이 수거 녹화 씬이 실제 테이블에 준비한 빈 트레이를 본편 수거 후보로 등록한다.
+        /// 좌석은 트레이가 집혀 부모가 바뀔 때까지 점유되어 배경 손님이 같은 자리에 앉지 못한다.
+        /// </summary>
+        public bool TryRegisterRecordingCollectibleTray(
+            ServingTray emptyTray,
+            Seat seat,
+            out string error)
+        {
+            if (emptyTray == null)
+            {
+                error = "등록할 빈 트레이가 없습니다.";
+                return false;
+            }
+
+            if (seat == null || seat == _dummySeat)
+            {
+                error = "트레이를 놓은 실제 좌석이 없습니다.";
+                return false;
+            }
+
+            if (!seat.IsAvailable)
+            {
+                error = $"좌석 '{seat.name}'은 이미 사용 중입니다.";
+                return false;
+            }
+
+            if (IsTracked(emptyTray.gameObject))
+            {
+                error = $"트레이 '{emptyTray.name}'은 이미 수거 대상으로 등록됐습니다.";
+                return false;
+            }
+
+            if (!IsTrayVisuallyEmpty(emptyTray))
+            {
+                error = $"트레이 '{emptyTray.name}'에 적재물이 남아 있습니다.";
+                return false;
+            }
+
+            seat.Reserve();
+            _originalSeatNames[emptyTray] = seat.name;
+            _tracked.Add(new TrackedTray
+            {
+                tray = emptyTray.gameObject,
+                seat = seat,
+                parentAtDelivery = emptyTray.transform.parent,
+                customer = null,
+            });
+
+            error = string.Empty;
+            return true;
+        }
+
+        /// <summary>
         /// 빈 트레이가 처음 배달됐던 실제 좌석의 안정 이름을 반환한다.
         /// 트레이를 집어 부모가 바뀐 직후에도 TaskTracker가 조회할 수 있도록 추적 종료 후 매핑을 유지한다.
         /// </summary>

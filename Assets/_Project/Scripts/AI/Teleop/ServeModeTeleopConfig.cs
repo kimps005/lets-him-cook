@@ -58,6 +58,7 @@ namespace AI.Teleop
         [SerializeField] private bool _enableFirstPersonPipelineLabels;
         [SerializeField] private bool _preserveWorkerPoseBetweenEpisodes;
         [SerializeField] private bool _automateServeOnlyLoop;
+        [SerializeField] private bool _automateCollectOnlyLoop;
 
         [Header("비동기 저장 큐")]
         [SerializeField] private int _maxPendingCaptures = 4;
@@ -103,6 +104,9 @@ namespace AI.Teleop
 
         /// <summary>성공 편 뒤 트레이 회수와 다음 손님 생성을 녹화 씬에서 자동화할지 나타낸다.</summary>
         public bool AutomateServeOnlyLoop => _automateServeOnlyLoop;
+
+        /// <summary>빈 트레이 준비와 수거 작업 선택을 녹화 씬에서 자동화할지 나타낸다.</summary>
+        public bool AutomateCollectOnlyLoop => _automateCollectOnlyLoop;
 
         /// <summary>manifest에 기록할 관측 카메라의 안정 ID다.</summary>
         public string CameraStableId => _observationCameraMode == TeleopObservationCameraMode.FirstPerson
@@ -226,6 +230,18 @@ namespace AI.Teleop
                 _observationCameraMode != TeleopObservationCameraMode.FirstPerson)
             {
                 error = "1인칭 파이프라인 자동 라벨은 1인칭 관측 카메라에서만 사용할 수 있습니다.";
+                return false;
+            }
+
+            if (_automateServeOnlyLoop && _automateCollectOnlyLoop)
+            {
+                error = "서빙 전용 반복과 트레이 수거 전용 반복은 동시에 활성화할 수 없습니다.";
+                return false;
+            }
+
+            if (_automateCollectOnlyLoop && _enableFirstPersonPipelineLabels)
+            {
+                error = "서빙 단계 전용 자동 라벨은 트레이 수거 전용 반복에서 사용할 수 없습니다.";
                 return false;
             }
 

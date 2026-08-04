@@ -12,6 +12,11 @@ namespace AI.Teleop
         [Header("명시적 앵커")]
         [SerializeField] private Transform _firstPersonAnchor;
 
+        [Header("1인칭 보유 아이템")]
+        [SerializeField] private Transform _heldItemAnchor;
+        [SerializeField] private Vector3 _heldItemLocalPosition =
+            new Vector3(0.75f, -0.44f, 0.76f);
+
         [Header("Pitch 제한")]
         [SerializeField] private float _minPitch = -60f;
         [SerializeField] private float _maxPitch = 80f;
@@ -19,6 +24,9 @@ namespace AI.Teleop
 
         /// <summary>현재 명시적으로 연결된 TeleopWorkerRig의 1인칭 앵커.</summary>
         public Transform FirstPersonAnchor => _firstPersonAnchor;
+
+        /// <summary>1인칭 화면 아래쪽에 보유 아이템을 표시하는 카메라 상대 앵커.</summary>
+        public Transform HeldItemAnchor => _heldItemAnchor;
 
         /// <summary>현재 의미론적 pitch. 양수는 위쪽, 음수는 아래쪽을 바라본다.</summary>
         public float PitchDegrees => _pitchDegrees;
@@ -33,8 +41,28 @@ namespace AI.Teleop
         public void Initialize(Transform firstPersonAnchor, float initialPitchDegrees = 0f)
         {
             _firstPersonAnchor = firstPersonAnchor;
+            EnsureHeldItemAnchor();
             SetPitchDegrees(initialPitchDegrees);
             SnapToAnchor();
+        }
+
+        /// <summary>
+        /// 씬에 명시적 앵커가 없으면 카메라 아래·앞에 런타임 앵커를 만든다.
+        /// 손뼈 옆에 붙어 화면 밖으로 사라지던 트레이를 사람과 모델 모두 같은 위치에서 보게 한다.
+        /// </summary>
+        public Transform EnsureHeldItemAnchor()
+        {
+            if (_heldItemAnchor == null)
+            {
+                GameObject anchorObject = new GameObject("FirstPersonHeldItemAnchor");
+                _heldItemAnchor = anchorObject.transform;
+                _heldItemAnchor.SetParent(transform, false);
+            }
+
+            _heldItemAnchor.localPosition = _heldItemLocalPosition;
+            _heldItemAnchor.localRotation = Quaternion.identity;
+            _heldItemAnchor.localScale = Vector3.one;
+            return _heldItemAnchor;
         }
 
         /// <summary>현재 pitch를 절대각으로 설정한다. 리플레이 시작 상태 복원에 사용한다.</summary>

@@ -26,6 +26,7 @@ namespace AI.Teleop
         [SerializeField] private Player_Movement _playerMovement;
         [SerializeField] private Player_ItemPickup _playerItemPickup;
         [SerializeField] private CameraRig _playerCameraRig;
+        [SerializeField] private CharacterController _playerCharacterController;
 
         [Header("TeleopWorkerRig")]
         [SerializeField] private AI_Movement _teleopMovement;
@@ -38,6 +39,7 @@ namespace AI.Teleop
         private readonly List<BehaviourState> _behaviourStates = new List<BehaviourState>();
         private readonly List<PrivateKeyState> _privateKeyStates = new List<PrivateKeyState>();
         private bool _teleopDebugSuppressedBefore;
+        private bool _playerCharacterControllerEnabledBefore;
 
         /// <summary>현재 텔레옵이 입력 소유권을 보유하는지 여부.</summary>
         public bool IsOwned { get; private set; }
@@ -54,6 +56,9 @@ namespace AI.Teleop
             _playerMovement = playerMovement;
             _playerItemPickup = playerItemPickup;
             _playerCameraRig = playerCameraRig;
+            _playerCharacterController = playerMovement != null
+                ? playerMovement.GetComponent<CharacterController>()
+                : null;
             _teleopMovement = teleopMovement;
             _additionalInputBehavioursToDisable =
                 additionalInputBehaviours ?? Array.Empty<MonoBehaviour>();
@@ -74,9 +79,10 @@ namespace AI.Teleop
             }
 
             if (_playerMovement == null || _playerItemPickup == null ||
-                _playerCameraRig == null || _teleopMovement == null)
+                _playerCameraRig == null || _playerCharacterController == null ||
+                _teleopMovement == null)
             {
-                error = "플레이어 입력 컴포넌트 또는 TeleopWorkerRig AI_Movement 참조가 없습니다.";
+                error = "플레이어 입력/충돌체 또는 TeleopWorkerRig AI_Movement 참조가 없습니다.";
                 return false;
             }
 
@@ -138,6 +144,14 @@ namespace AI.Teleop
                 }
             }
 
+            // 녹화 시작점에서 Player와 TeleopWorkerRig가 같은 위치를 사용하므로
+            // 비활성 Player 캡슐이 Worker 이동을 막지 않게 충돌체도 함께 억제한다.
+            if (_playerCharacterController != null &&
+                _playerCharacterController.enabled)
+            {
+                _playerCharacterController.enabled = false;
+            }
+
             if (_teleopMovement != null)
             {
                 _teleopMovement.DebugControlSuppressed = true;
@@ -174,6 +188,12 @@ namespace AI.Teleop
                 }
             }
 
+            if (_playerCharacterController != null)
+            {
+                _playerCharacterController.enabled =
+                    _playerCharacterControllerEnabledBefore;
+            }
+
             for (int index = _behaviourStates.Count - 1; index >= 0; index--)
             {
                 BehaviourState state = _behaviourStates[index];
@@ -204,6 +224,9 @@ namespace AI.Teleop
         private void BuildSnapshots()
         {
             ClearSnapshots();
+            _playerCharacterControllerEnabledBefore =
+                _playerCharacterController != null &&
+                _playerCharacterController.enabled;
             AddBehaviourSnapshot(_playerMovement);
             AddBehaviourSnapshot(_playerItemPickup);
             AddBehaviourSnapshot(_playerCameraRig);

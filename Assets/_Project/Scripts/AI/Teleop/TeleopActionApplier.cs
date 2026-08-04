@@ -20,6 +20,12 @@ namespace AI.Teleop
         [SerializeField] private TeleopFirstPersonCameraRig _cameraRig;
         [SerializeField] private TeleopInteractionExecutor _interactionExecutor;
 
+        [Header("본게임과 동일한 조준 픽업")]
+        [SerializeField] private float _pickupRange = 3f;
+        [SerializeField] private float _aimRayDistance = 8f;
+
+        private TeleopPickupHighlighter _pickupHighlighter;
+
         [Header("승인된 틱당 각도 규약")]
         [SerializeField] private float _maxYawDeltaPerTick = 18f;
         [SerializeField] private float _maxPitchDeltaPerTick = 12f;
@@ -57,6 +63,17 @@ namespace AI.Teleop
             _movement = movement;
             _cameraRig = cameraRig;
             _interactionExecutor = interactionExecutor;
+            if (_movement != null && _cameraRig != null)
+            {
+                _movement.SetHeldItemAnchor(_cameraRig.EnsureHeldItemAnchor());
+                _pickupHighlighter =
+                    _movement.GetComponent<TeleopPickupHighlighter>();
+                if (_pickupHighlighter == null)
+                {
+                    _pickupHighlighter = _movement.gameObject.AddComponent<
+                        TeleopPickupHighlighter>();
+                }
+            }
         }
 
         /// <summary>의존성과 입력 소유권을 검증하고 새 제어 세션을 연다.</summary>
@@ -80,6 +97,17 @@ namespace AI.Teleop
             }
 
             _movement.SetMoveInput(Vector2.zero);
+            _movement.EnableFirstPersonPickupTargeting(
+                _cameraRig.GetComponent<UnityEngine.Camera>(),
+                _pickupRange,
+                _aimRayDistance);
+            // UnityEngine.Object uses a special destroyed-object null check.
+            // The null-conditional operator bypasses it and can invoke methods on
+            // an already destroyed runtime component while Play Mode is ending.
+            if (_pickupHighlighter != null)
+            {
+                _pickupHighlighter.Begin(_movement);
+            }
             _interactionExecutor.ResetState();
             IsControlActive = true;
             error = null;
@@ -93,6 +121,35 @@ namespace AI.Teleop
         public TeleopInteractionResult Apply(
             TeleopAction requestedAction,
             double controlTimestampSeconds,
+            out TeleopAction appliedAction)
+        {
+            return ApplyInternal(
+                requestedAction,
+                controlTimestampSeconds,
+                true,
+                out appliedAction);
+        }
+
+        /// <summary>
+        /// 사람 시연 입력은 이동·시점을 렌더 프레임마다 이미 반영한다.
+        /// 이 경로는 10Hz 정답값을 확정하고 상호작용만 한 번 발화해 이중 회전을 막는다.
+        /// </summary>
+        public TeleopInteractionResult ApplyHumanSample(
+            TeleopAction requestedAction,
+            double controlTimestampSeconds,
+            out TeleopAction appliedAction)
+        {
+            return ApplyInternal(
+                requestedAction,
+                controlTimestampSeconds,
+                false,
+                out appliedAction);
+        }
+
+        private TeleopInteractionResult ApplyInternal(
+            TeleopAction requestedAction,
+            double controlTimestampSeconds,
+            bool applyMotionAndLook,
             out TeleopAction appliedAction)
         {
             if (!IsControlActive)
@@ -113,9 +170,12 @@ namespace AI.Teleop
             float yaw = SanitizeAction(requestedAction.yaw);
             float pitch = SanitizeAction(requestedAction.pitch);
 
-            _movement.SetMoveInput(movement);
-            _movement.RotateBy(yaw * _maxYawDeltaPerTick);
-            _cameraRig.ApplyPitchDelta(pitch * _maxPitchDeltaPerTick);
+            if (applyMotionAndLook)
+            {
+                _movement.SetMoveInput(movement);
+                _movement.RotateBy(yaw * _maxYawDeltaPerTick);
+                _cameraRig.ApplyPitchDelta(pitch * _maxPitchDeltaPerTick);
+            }
 
             TeleopInteractionResult interaction =
                 _interactionExecutor.Execute(
@@ -139,6 +199,13 @@ namespace AI.Teleop
             if (_movement != null)
             {
                 _movement.SetMoveInput(Vector2.zero);
+                _movement.DisableFirstPersonPickupTargeting();
+                _movement.RestoreHeldItemAnchor();
+            }
+
+            if (_pickupHighlighter != null)
+            {
+                _pickupHighlighter.End();
             }
 
             if (_interactionExecutor != null)

@@ -340,6 +340,86 @@ namespace Scripts.ServeMode
             Debug.Log($"[ServingCounterManager] 다음날 정리 — 트레이 {collected}개 회수 (총 {_stackedTrays.Count}개 스택)");
         }
 
+        /// <summary>
+        /// 녹화 성공 편에서 방금 서빙한 트레이 하나만 비워 스택으로 되돌린다.
+        /// 다른 손님, 다른 주문 트레이와 배식 대기열은 건드리지 않는다.
+        /// </summary>
+        public bool RecycleServedTrayToStack(ServingTray tray)
+        {
+            if (tray == null || _station == null || _mat == null ||
+                _stackedTrays == null || _placedTrays == null)
+            {
+                return false;
+            }
+
+            PickupableItem trayPickup = tray.GetComponent<PickupableItem>();
+            if (trayPickup == null)
+            {
+                return false;
+            }
+
+            if (_stackedTrays.Contains(trayPickup))
+            {
+                return true;
+            }
+
+            var loadedItems =
+                ServeModeReflection.GetField<PickupableItem[]>(tray, "_loadedItems");
+            for (int index = 0; index < loadedItems.Length; index++)
+            {
+                loadedItems[index] = null;
+                Transform anchor = tray.GetSlotAnchor(index);
+                if (anchor == null)
+                {
+                    continue;
+                }
+
+                for (int child = anchor.childCount - 1; child >= 0; child--)
+                {
+                    Destroy(anchor.GetChild(child).gameObject);
+                }
+            }
+
+            for (int index = 0; index < _placedTrays.Length; index++)
+            {
+                if (_placedTrays[index] == trayPickup)
+                {
+                    _placedTrays[index] = null;
+                }
+            }
+
+            if (_mat.CurrentTray == tray)
+            {
+                ServeModeReflection.SetAutoProperty(
+                    _mat,
+                    "CurrentTray",
+                    (ServingTray)null);
+                if (MonitorOrderDisplay.Instance != null)
+                {
+                    MonitorOrderDisplay.Instance.Clear();
+                }
+            }
+
+            tray.TakenFromServingMat = false;
+            TrayOrderTag tag = tray.GetComponent<TrayOrderTag>();
+            if (tag != null)
+            {
+                tag.ResetTag();
+            }
+            foreach (Collider trayCollider in tray.GetComponentsInChildren<Collider>())
+            {
+                trayCollider.enabled = true;
+            }
+
+            trayPickup.transform.SetParent(_station.transform, true);
+            _stackedTrays.Add(trayPickup);
+            ServeModeReflection.Invoke(_station, "RestackAll");
+            Debug.Log(
+                $"[ServingCounterManager] 녹화 편 사이 트레이 자동 회수: {tray.name}",
+                this);
+            return true;
+        }
+
         // ─────────────────────── 선입선출 큐 이동 ───────────────────────
 
         /// <summary>

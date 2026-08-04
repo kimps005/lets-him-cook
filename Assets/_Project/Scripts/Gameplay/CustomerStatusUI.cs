@@ -49,6 +49,23 @@ namespace Gameplay
         private GameObject _gaugeFillRoot;
         private Transform _numberTransform;
 
+        /// <summary>
+        /// 녹화 전용 화면 중앙 라벨러가 실제 번호 배지의 월드 위치를 조회한다.
+        /// 배지가 화면에 표시되지 않는 고객은 false를 반환한다.
+        /// </summary>
+        public bool TryGetVisibleBadgeWorldPosition(out Vector3 worldPosition)
+        {
+            bool visible = _customer != null &&
+                _customer.State == CustomerState.WaitingForFood &&
+                _customer.CurrentOrder != null &&
+                _numberBadgeRoot != null &&
+                _numberBadgeRoot.activeInHierarchy;
+            worldPosition = visible
+                ? _numberBadgeRoot.transform.position
+                : transform.position;
+            return visible;
+        }
+
         private void Awake()
         {
             _customer = GetComponent<Customer>();

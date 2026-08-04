@@ -57,6 +57,8 @@ namespace AI.Teleop.Core
         public const float NOMINAL_CONTROL_DT_SECONDS = 0.1f;
 
         public const string ACTION_REGISTRY_VERSION = "unity_serve_teleop_v2";
+        public const string CAMERA_FIRST_PERSON_STABLE_ID = "teleop_first_person_camera";
+        public const string CAMERA_THIRD_PERSON_STABLE_ID = "teleop_third_person_camera";
         public const string ROTATION_APPLICATION_MODE = "angle_delta_per_tick";
         public const string TERMINAL_ALIGNMENT_POLICY = "terminal_observation_without_action";
         public const string INSTRUCTION_LANGUAGE = "en";
@@ -77,6 +79,10 @@ namespace AI.Teleop.Core
 
         public const string TASK_SERVE = "serve";
         public const string TASK_COLLECT_AND_RETURN_TRAY = "collect_and_return_tray";
+
+        public const string VLM_RESULT_CONFIRMED = "TARGET_CONFIRMED";
+        public const string VLM_RESULT_NOT_CONFIRMED = "TARGET_NOT_CONFIRMED";
+        public const string VLM_RESULT_UNCLEAR = "TARGET_UNCLEAR";
 
         public const string SPLIT_TRAIN = "train";
         public const string SPLIT_VALIDATION = "validation";
@@ -522,6 +528,7 @@ namespace AI.Teleop.Core
         public string normalizedInstruction = string.Empty;
         public string instructionLanguage = TeleopDatasetSchema.INSTRUCTION_LANGUAGE;
         public string taskStage = string.Empty;
+        public string vlmResult = string.Empty;
 
         public string hint = "not_visible";
         public bool targetVisible;

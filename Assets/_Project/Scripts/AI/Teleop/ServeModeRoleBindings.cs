@@ -19,9 +19,13 @@ namespace AI.Teleop
         [SerializeField] private AI_Movement _teleopWorkerRig;
         [SerializeField] private AIActor _teleopWorkerActor;
 
-        [Header("Teleop 관측 카메라")]
+        [Header("Teleop 조작 카메라")]
         [SerializeField] private UnityEngine.Camera _teleopCamera;
         [SerializeField] private Transform _teleopFirstPersonAnchor;
+
+        [Header("Teleop 단일 모델 관측 카메라")]
+        [SerializeField] private UnityEngine.Camera _teleopThirdPersonCamera;
+        [SerializeField] private Transform _teleopThirdPersonAnchor;
 
         [Header("ServeMode 소비자")]
         [SerializeField] private ServeModeCookNpc _cookNpc;
@@ -38,11 +42,17 @@ namespace AI.Teleop
         /// <summary>TeleopWorkerRig의 상호작용 Actor 어댑터다.</summary>
         public AIActor TeleopWorkerActor => _teleopWorkerActor;
 
-        /// <summary>사람 화면과 RGB 저장이 공유할 Teleop 카메라다.</summary>
+        /// <summary>사람 화면과 pitch·상호작용 조준이 사용하는 1인칭 Teleop 카메라다.</summary>
         public UnityEngine.Camera TeleopCamera => _teleopCamera;
 
         /// <summary>Teleop 카메라가 따라갈 Worker rig의 1인칭 앵커다.</summary>
         public Transform TeleopFirstPersonAnchor => _teleopFirstPersonAnchor;
+
+        /// <summary>학습과 추론의 단일 RGB 입력으로 사용하는 3인칭 카메라다.</summary>
+        public UnityEngine.Camera TeleopThirdPersonCamera => _teleopThirdPersonCamera;
+
+        /// <summary>TeleopWorkerRig 기준 3인칭 상대 자세를 보관하는 앵커다.</summary>
+        public Transform TeleopThirdPersonAnchor => _teleopThirdPersonAnchor;
 
         /// <summary>현재 구성이 기존 단일 AI 폴백인지 나타낸다. 폴백은 녹화 검증을 통과하지 못한다.</summary>
         public bool UsesLegacySingleRigFallback => _usesLegacySingleRigFallback;
@@ -64,11 +74,33 @@ namespace AI.Teleop
             UnityEngine.Camera teleopCamera,
             Transform teleopFirstPersonAnchor)
         {
+            Configure(
+                cookRig,
+                teleopWorkerRig,
+                teleopWorkerActor,
+                teleopCamera,
+                teleopFirstPersonAnchor,
+                _teleopThirdPersonCamera,
+                _teleopThirdPersonAnchor);
+        }
+
+        /// <summary>1인칭 조작과 3인칭 모델 관측 역할을 분리해 명시적으로 구성한다.</summary>
+        public void Configure(
+            AI_Movement cookRig,
+            AI_Movement teleopWorkerRig,
+            AIActor teleopWorkerActor,
+            UnityEngine.Camera teleopCamera,
+            Transform teleopFirstPersonAnchor,
+            UnityEngine.Camera teleopThirdPersonCamera,
+            Transform teleopThirdPersonAnchor)
+        {
             _cookRig = cookRig;
             _teleopWorkerRig = teleopWorkerRig;
             _teleopWorkerActor = teleopWorkerActor;
             _teleopCamera = teleopCamera;
             _teleopFirstPersonAnchor = teleopFirstPersonAnchor;
+            _teleopThirdPersonCamera = teleopThirdPersonCamera;
+            _teleopThirdPersonAnchor = teleopThirdPersonAnchor;
             _usesLegacySingleRigFallback = false;
 
             ApplyRuntimeReferences();
@@ -204,9 +236,16 @@ namespace AI.Teleop
                 return false;
             }
 
-            if (_teleopCamera == null || _teleopFirstPersonAnchor == null)
+            if (_teleopCamera == null || _teleopFirstPersonAnchor == null ||
+                _teleopThirdPersonCamera == null || _teleopThirdPersonAnchor == null)
             {
-                error = "Teleop 카메라 또는 1인칭 앵커 참조가 누락되었습니다.";
+                error = "Teleop 1인칭 조작 또는 3인칭 관측 카메라 역할 참조가 누락되었습니다.";
+                return false;
+            }
+
+            if (_teleopCamera == _teleopThirdPersonCamera)
+            {
+                error = "1인칭 조작 카메라와 3인칭 관측 카메라는 서로 달라야 합니다.";
                 return false;
             }
 
@@ -214,6 +253,13 @@ namespace AI.Teleop
                 !_teleopFirstPersonAnchor.IsChildOf(_teleopWorkerRig.transform))
             {
                 error = "Teleop 1인칭 앵커가 TeleopWorkerRig 계층에 속하지 않습니다.";
+                return false;
+            }
+
+            if (_teleopThirdPersonAnchor != _teleopWorkerRig.transform &&
+                !_teleopThirdPersonAnchor.IsChildOf(_teleopWorkerRig.transform))
+            {
+                error = "Teleop 3인칭 앵커가 TeleopWorkerRig 계층에 속하지 않습니다.";
                 return false;
             }
 
@@ -238,6 +284,22 @@ namespace AI.Teleop
                 if (cameraRig.FirstPersonAnchor != _teleopFirstPersonAnchor)
                 {
                     error = "TeleopFirstPersonCameraRig의 앵커가 TeleopWorkerRig 앵커와 다릅니다.";
+                    return false;
+                }
+
+                TeleopThirdPersonCameraRig thirdPersonRig =
+                    _teleopThirdPersonCamera.GetComponent<TeleopThirdPersonCameraRig>();
+                if (thirdPersonRig == null ||
+                    thirdPersonRig.WorkerAnchor != _teleopThirdPersonAnchor)
+                {
+                    error = "3인칭 관측 카메라 리그와 Worker 앵커 참조가 일치하지 않습니다.";
+                    return false;
+                }
+
+                if (_teleopThirdPersonCamera.transform != _teleopThirdPersonAnchor &&
+                    !_teleopThirdPersonCamera.transform.IsChildOf(_teleopThirdPersonAnchor))
+                {
+                    error = "3인칭 관측 카메라가 3인칭 Worker 앵커 아래에 있지 않습니다.";
                     return false;
                 }
             }
@@ -280,6 +342,16 @@ namespace AI.Teleop
                 if (cameraRig != null)
                 {
                     cameraRig.Initialize(_teleopFirstPersonAnchor, cameraRig.PitchDegrees);
+                }
+            }
+
+            if (_teleopThirdPersonCamera != null && _teleopThirdPersonAnchor != null)
+            {
+                TeleopThirdPersonCameraRig thirdPersonRig =
+                    _teleopThirdPersonCamera.GetComponent<TeleopThirdPersonCameraRig>();
+                if (thirdPersonRig != null)
+                {
+                    thirdPersonRig.Initialize(_teleopThirdPersonAnchor);
                 }
             }
 

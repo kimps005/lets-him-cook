@@ -1,4 +1,5 @@
 ﻿using System;
+using Scripts;
 using UnityEngine;
 
 namespace AI.Teleop
@@ -64,15 +65,30 @@ namespace AI.Teleop
         private double _intervalStartedAt;
         private double _lastInputEventAt;
         private int _renderSampleCount;
+        private AI_Movement _realtimeMovement;
+        private TeleopFirstPersonCameraRig _realtimeCameraRig;
 
         /// <summary>현재 원시 입력을 수집 중인지 여부.</summary>
         public bool IsSampling { get; private set; }
+
+        /// <summary>
+        /// 사람 시연 중 화면 조작만 렌더 프레임 주기로 반영할 작업자 리그를 연결한다.
+        /// 데이터 레코드는 계속 10Hz 누적 스냅샷을 사용한다.
+        /// </summary>
+        public void InitializeRealtimeControl(
+            AI_Movement movement,
+            TeleopFirstPersonCameraRig cameraRig)
+        {
+            _realtimeMovement = movement;
+            _realtimeCameraRig = cameraRig;
+        }
 
         /// <summary>새 입력 구간을 시작하고 이전 구간의 래치와 마우스 누적값을 제거한다.</summary>
         public void BeginSampling()
         {
             ResetInterval(Time.realtimeSinceStartupAsDouble);
             SampleHeldKeys();
+            ApplyRealtimeMovement();
             IsSampling = true;
         }
 
@@ -80,6 +96,7 @@ namespace AI.Teleop
         public void StopSampling()
         {
             IsSampling = false;
+            _realtimeMovement?.SetMoveInput(Vector2.zero);
             ResetInterval(Time.realtimeSinceStartupAsDouble);
         }
 
@@ -136,6 +153,9 @@ namespace AI.Teleop
             _mouseDeltaY += mouseY;
             _renderSampleCount++;
 
+            ApplyRealtimeMovement();
+            ApplyRealtimeLook(mouseX, mouseY);
+
             bool fPressed = Input.GetKeyDown(_interactKey);
             bool fReleased = Input.GetKeyUp(_interactKey);
             _fPressedLatched |= fPressed;
@@ -166,6 +186,38 @@ namespace AI.Teleop
             _aHeld = Input.GetKey(_leftKey);
             _dHeld = Input.GetKey(_rightKey);
             _fHeld = Input.GetKey(_interactKey);
+        }
+
+        private void ApplyRealtimeMovement()
+        {
+            if (_realtimeMovement == null)
+            {
+                return;
+            }
+
+            Vector2 movement = new Vector2(
+                (_dHeld ? 1f : 0f) - (_aHeld ? 1f : 0f),
+                (_wHeld ? 1f : 0f) - (_sHeld ? 1f : 0f));
+            _realtimeMovement.SetMoveInput(Vector2.ClampMagnitude(movement, 1f));
+        }
+
+        private void ApplyRealtimeLook(float mouseX, float mouseY)
+        {
+            if (_realtimeMovement == null || _realtimeCameraRig == null)
+            {
+                return;
+            }
+
+            float sensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
+            if (float.IsNaN(sensitivity) || float.IsInfinity(sensitivity))
+            {
+                sensitivity = 2f;
+            }
+            sensitivity = Mathf.Max(0f, sensitivity);
+
+            _realtimeMovement.RotateBy(mouseX * sensitivity);
+            float pitchSign = PlayerPrefs.GetInt("InvertY", 0) == 1 ? -1f : 1f;
+            _realtimeCameraRig.ApplyPitchDelta(mouseY * sensitivity * pitchSign);
         }
 
         private void ResetInterval(double startedAt)

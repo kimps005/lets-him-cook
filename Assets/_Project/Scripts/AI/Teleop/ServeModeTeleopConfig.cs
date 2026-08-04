@@ -5,6 +5,13 @@ using UnityEngine;
 
 namespace AI.Teleop
 {
+    /// <summary>사람 시연에서 모델 학습용 RGB를 가져올 카메라 시점이다.</summary>
+    public enum TeleopObservationCameraMode
+    {
+        ThirdPerson = 0,
+        FirstPerson = 1,
+    }
+
     /// <summary>
     /// 런타임 손님 이름을 안정적인 외형 카탈로그 ID로 변환하는 직렬화 항목이다.
     /// Unity InstanceID나 생성 순서를 사용하지 않고 원본 프리팹 이름 규약만 사용한다.
@@ -44,6 +51,13 @@ namespace AI.Teleop
         [SerializeField] private int _controlHz = REQUIRED_CONTROL_HZ;
         [SerializeField] private int _captureWidth = 512;
         [SerializeField] private int _captureHeight = 288;
+        [SerializeField] private TeleopObservationCameraMode _observationCameraMode =
+            TeleopObservationCameraMode.ThirdPerson;
+
+        [Header("1인칭 VLM-VLA 녹화")]
+        [SerializeField] private bool _enableFirstPersonPipelineLabels;
+        [SerializeField] private bool _preserveWorkerPoseBetweenEpisodes;
+        [SerializeField] private bool _automateServeOnlyLoop;
 
         [Header("비동기 저장 큐")]
         [SerializeField] private int _maxPendingCaptures = 4;
@@ -77,6 +91,24 @@ namespace AI.Teleop
         /// <summary>저장 RGB의 세로 픽셀 수다.</summary>
         public int CaptureHeight => _captureHeight;
 
+        /// <summary>학습 프레임을 캡처할 단일 관측 시점이다.</summary>
+        public TeleopObservationCameraMode ObservationCameraMode => _observationCameraMode;
+
+        /// <summary>중앙 번호표를 녹화용 oracle로 자동 라벨링할지 나타낸다.</summary>
+        public bool EnableFirstPersonPipelineLabels => _enableFirstPersonPipelineLabels;
+
+        /// <summary>첫 편 이후 F4가 직전 직원 위치와 시선을 시작 자세로 유지할지 나타낸다.</summary>
+        public bool PreserveWorkerPoseBetweenEpisodes =>
+            _preserveWorkerPoseBetweenEpisodes;
+
+        /// <summary>성공 편 뒤 트레이 회수와 다음 손님 생성을 녹화 씬에서 자동화할지 나타낸다.</summary>
+        public bool AutomateServeOnlyLoop => _automateServeOnlyLoop;
+
+        /// <summary>manifest에 기록할 관측 카메라의 안정 ID다.</summary>
+        public string CameraStableId => _observationCameraMode == TeleopObservationCameraMode.FirstPerson
+            ? TeleopDatasetSchema.CAMERA_FIRST_PERSON_STABLE_ID
+            : TeleopDatasetSchema.CAMERA_THIRD_PERSON_STABLE_ID;
+
         /// <summary>GPU readback 대기열의 최대 캡처 수다.</summary>
         public int MaxPendingCaptures => _maxPendingCaptures;
 
@@ -92,7 +124,10 @@ namespace AI.Teleop
         /// <summary>빈 트레이 수거·반납 작업의 unscaled 타임아웃(초)이다.</summary>
         public float CollectTimeoutSeconds => _collectTimeoutSeconds;
 
-        /// <summary>비어 있지 않으면 기본 데이터셋 루트를 대체하는 경로다.</summary>
+        /// <summary>
+        /// 비어 있지 않으면 기본 데이터셋 루트를 대체한다.
+        /// 상대 경로는 Application.persistentDataPath 아래에서 해석한다.
+        /// </summary>
         public string DatasetRootOverride => _datasetRootOverride;
 
         /// <summary>manifest에 기록할 역할 바인딩 계약 버전이다.</summary>
@@ -184,6 +219,13 @@ namespace AI.Teleop
             if (_captureWidth <= 0 || _captureHeight <= 0)
             {
                 error = "RGB 캡처 해상도는 양수여야 합니다.";
+                return false;
+            }
+
+            if (_enableFirstPersonPipelineLabels &&
+                _observationCameraMode != TeleopObservationCameraMode.FirstPerson)
+            {
+                error = "1인칭 파이프라인 자동 라벨은 1인칭 관측 카메라에서만 사용할 수 있습니다.";
                 return false;
             }
 

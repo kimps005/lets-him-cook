@@ -1,4 +1,5 @@
 ﻿using AI.Teleop;
+using System.Collections;
 using AI.Teleop.Core;
 using Gameplay;
 using UnityEngine;
@@ -25,6 +26,7 @@ namespace Scripts.ServeMode
         private const KeyCode KEY_TOGGLE_TASK_TYPE = KeyCode.F5;
         private const KeyCode KEY_TOGGLE_ORDER_DIRECTION = KeyCode.F1;
         private const KeyCode KEY_SHUFFLE_STOCK = KeyCode.F6;
+        private const int AUTOMATED_INITIAL_CUSTOMER_COUNT = 5;
 
         private ManualCustomerSpawner _spawner;
         private ServingCounterManager _counter;
@@ -46,6 +48,7 @@ namespace Scripts.ServeMode
         private Text _replayButtonLabel;
         private Text _replayStatusLabel;
         private string _replayStatusMessage = "리플레이: 대기";
+        private Coroutine _automatedServePreparation;
 
         private void Awake()
         {
@@ -82,6 +85,12 @@ namespace Scripts.ServeMode
         {
             // 서빙 모드는 준비 단계(08~10시) 없이 곧바로 10:00 영업 시작 (기존 코드 무수정 — 브리지 사용)
             ServeModeTimeBridge.JumpToOpen();
+
+            if (_recorder != null && _recorder.AutomateServeOnlyLoop)
+            {
+                _selectedTaskType = TeleopTaskType.Serve;
+                QueueAutomatedServePreparation(false);
+            }
         }
 
         private void Update()
@@ -374,6 +383,63 @@ namespace Scripts.ServeMode
             {
                 _replayDirectoryInput.text = _recorder.CompletedEpisodeDirectory;
             }
+
+            if (_recorder != null &&
+                _recorder.AutomateServeOnlyLoop &&
+                _recorder.LastCompletedEpisodeWasSuccessfulServe)
+            {
+                QueueAutomatedServePreparation(true);
+            }
+        }
+
+        private void QueueAutomatedServePreparation(bool recycleCompletedServe)
+        {
+            if (_automatedServePreparation != null)
+            {
+                return;
+            }
+
+            _automatedServePreparation = StartCoroutine(
+                PrepareNextServeRoutine(recycleCompletedServe));
+        }
+
+        private IEnumerator PrepareNextServeRoutine(bool recycleCompletedServe)
+        {
+            // 모든 컴포넌트의 Start와 서빙 종료 프레임의 Destroy 예약이 끝난 뒤 정리한다.
+            yield return null;
+
+            if (recycleCompletedServe)
+            {
+                Customer customer = _recorder.LastServeTargetCustomer;
+                ServingTray tray = _recorder.LastServeTargetTray;
+                if (customer != null)
+                {
+                    customer.ForceLeave();
+                }
+
+                yield return null;
+
+                if (tray != null && !_counter.RecycleServedTrayToStack(tray))
+                {
+                    Debug.LogWarning(
+                        "[ServeModeBootstrap] 방금 서빙한 트레이 자동 회수에 실패했습니다.",
+                        this);
+                }
+            }
+
+            int spawnCount = recycleCompletedServe
+                ? 1
+                : AUTOMATED_INITIAL_CUSTOMER_COUNT;
+            for (int index = 0; index < spawnCount; index++)
+            {
+                _spawner.SpawnCustomer();
+                // 동시에 생성해 같은 프레임에 겹치지 않게 입장 동선을 조금씩 벌린다.
+                if (index + 1 < spawnCount)
+                {
+                    yield return new WaitForSeconds(0.35f);
+                }
+            }
+            _automatedServePreparation = null;
         }
 
         /// <summary>완료 에피소드 리플레이를 시작하거나 현재 리플레이를 중단한다.</summary>
@@ -437,6 +503,13 @@ namespace Scripts.ServeMode
         /// <summary>대기 상태에서 F5를 누르면 수집 작업 종류를 순환 전환한다.</summary>
         private void ToggleTaskType()
         {
+            if (_recorder != null && _recorder.AutomateServeOnlyLoop)
+            {
+                _selectedTaskType = TeleopTaskType.Serve;
+                RefreshRecordingUi();
+                return;
+            }
+
             bool isRecording = _recorder != null && _recorder.IsRecording;
             bool isFinalizing = _recorder != null && _recorder.IsFinalizing;
             bool isReplaying = _replay != null && _replay.IsReplaying;

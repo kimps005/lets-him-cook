@@ -49,6 +49,7 @@ namespace AI.Teleop
         [SerializeField] private TeleopInputOwnership _inputOwnership;
         [SerializeField] private TeleopCameraOwnership _cameraOwnership;
         [SerializeField] private TeleopTaskTracker _taskTracker;
+        [SerializeField] private FirstPersonPipelineAutoLabeler _pipelineAutoLabeler;
         [SerializeField] private TeleopRgbCapture _rgbCapture;
         [SerializeField] private TeleopEpisodeWriter _writer;
 
@@ -63,12 +64,13 @@ namespace AI.Teleop
         private AI_Movement _teleopMovement;
         private AIActor _teleopActor;
         private UnityEngine.Camera _teleopCamera;
+        private Transform _sourcePlayerTransform;
+        private CameraRig _sourcePlayerCameraRig;
         private Transform _recordedPlayerTransform;
         private CharacterController _recordedCharacterController;
         private Actor _recordedActor;
-        private CameraRig _recordingCameraRig;
         private UnityEngine.Camera _recordingCamera;
-        private TeleopPlayerInteractionObserver _playerInteractionObserver;
+        private TeleopThirdPersonCameraRig _thirdPersonCameraRig;
 
         private string _sessionId;
         private string _episodeId;
@@ -110,6 +112,7 @@ namespace AI.Teleop
         private bool _isRecording;
         private bool _isFinalizing;
         private bool _isShuttingDown;
+        private bool _hasRecordedWorkerPose;
         private object _externalControlOwner;
         private string _asynchronousRecorderError;
 
@@ -121,6 +124,22 @@ namespace AI.Teleop
 
         /// <summary>마지막으로 무결성 검사를 통과한 에피소드 디렉터리다.</summary>
         public string CompletedEpisodeDirectory => _completedEpisodeDirectory;
+
+        /// <summary>녹화 전용 서빙 반복 자동화가 활성화됐는지 나타낸다.</summary>
+        public bool AutomateServeOnlyLoop =>
+            _config != null && _config.AutomateServeOnlyLoop;
+
+        /// <summary>마지막 저장 완료 편이 정상 서빙 성공인지 나타낸다.</summary>
+        public bool LastCompletedEpisodeWasSuccessfulServe =>
+            _finalTerminationReason == TeleopTerminationReason.Success &&
+            _taskType == TeleopTaskType.Serve &&
+            !string.IsNullOrWhiteSpace(_completedEpisodeDirectory);
+
+        /// <summary>마지막 서빙 성공 편의 목표 손님이다. 편 사이 자동 정리에만 사용한다.</summary>
+        public Customer LastServeTargetCustomer => _targetCustomer;
+
+        /// <summary>마지막 서빙 성공 편에서 사용한 트레이다. 편 사이 자동 정리에만 사용한다.</summary>
+        public ServingTray LastServeTargetTray => _targetServingTray;
 
         /// <summary>리플레이 같은 외부 제어기가 공유 액터 경로를 점유 중인지 여부다.</summary>
         public bool IsExternalControlActive => _externalControlOwner != null;
@@ -251,10 +270,32 @@ namespace AI.Teleop
                 return false;
             }
 
-            if (!TryInitializeRuntime(out error) ||
-                !ValidateLegacyRecorderIsolation(out error) ||
+            if (!TryInitializeRuntime(out error))
+            {
+                return false;
+            }
+
+            if (!ValidateLegacyRecorderIsolation(out error) ||
                 !PrepareTaskMetadata(taskType, targetOrderNumber, out error))
             {
+                return false;
+            }
+
+            if (!SnapTeleopWorkerToPlayerStart(out error) ||
+                !_inputOwnership.TryAcquire(out error) ||
+                !_cameraOwnership.TryAcquire(out error) ||
+                !_actionApplier.TryBeginControl(out error))
+            {
+                RestoreRuntimeOwnership();
+                return false;
+            }
+
+            if (_thirdPersonCameraRig != null &&
+                !_thirdPersonCameraRig.TryBeginFollowing(
+                    _recordedPlayerTransform,
+                    out error))
+            {
+                RestoreRuntimeOwnership();
                 return false;
             }
 
@@ -268,6 +309,19 @@ namespace AI.Teleop
                     ? "작업 추적기를 시작하지 못했습니다."
                     : _taskTracker.TerminalDetail;
                 _taskTracker.End();
+                RestoreRuntimeOwnership();
+                return false;
+            }
+
+            if (_config.EnableFirstPersonPipelineLabels &&
+                (taskType != TeleopTaskType.Serve ||
+                 !_pipelineAutoLabeler.BeginServe(
+                     targetOrderNumber,
+                     _recordingCamera,
+                     out error)))
+            {
+                RestoreRuntimeOwnership();
+                _taskTracker.End();
                 return false;
             }
 
@@ -276,17 +330,6 @@ namespace AI.Teleop
                     _config.CaptureWidth,
                     _config.CaptureHeight,
                     _config.MaxPendingCaptures,
-                    out error))
-            {
-                RestoreRuntimeOwnership();
-                _taskTracker.End();
-                return false;
-            }
-
-            if (!_playerInteractionObserver.TryBegin(
-                    _recordedActor,
-                    _servingMat,
-                    _trayStation,
                     out error))
             {
                 RestoreRuntimeOwnership();
@@ -325,13 +368,13 @@ namespace AI.Teleop
                 MAX_TICKS_APPLIED_PER_RENDER_FRAME);
             _clock.Reset(now);
 
-            // 녹화 세션 전체를 관측 구간으로 등록한다 (vla_spec §1.1.4).
-            // 캡처 렌더에만 걸지 않는 이유: 시연자도 확대된 배지를 봐야 모델과 같은 것을 보고 시연한다.
-            // 사람이 못 읽는데 모델만 읽으면 "일단 접근 후 확인" 궤적만 남아 원거리 식별을 학습하지 못한다(§1.1.2).
+            // 녹화 세션 전체를 선택한 단일 모델 관측 구간으로 등록한다.
+            // 1인칭 파이프라인 씬은 사람이 보는 Main Camera와 저장 RGB가 같은 시점을 사용한다.
             ObservationCameraRegistry.Register(_recordingCamera);
 
             _isRecording = true;
             _isFinalizing = false;
+            _hasRecordedWorkerPose = true;
             _rgbCapture.ResumeAccepting();
             RecordingStateChanged?.Invoke(true, _episodeId);
             Debug.Log(
@@ -429,7 +472,9 @@ namespace AI.Teleop
                 _humanInputSource == null || _bufferedActionSource == null ||
                 _actionApplier == null || _interactionExecutor == null ||
                 _inputOwnership == null || _cameraOwnership == null ||
-                _taskTracker == null || _rgbCapture == null || _writer == null)
+                _taskTracker == null || _rgbCapture == null || _writer == null ||
+                (_config != null && _config.EnableFirstPersonPipelineLabels &&
+                 _pipelineAutoLabeler == null))
             {
                 error = "ServeMode Teleop 필수 컴포넌트 또는 설정 asset이 누락되었습니다.";
                 return false;
@@ -490,6 +535,9 @@ namespace AI.Teleop
                 _teleopCameraRig,
                 _interactionExecutor);
             _bufferedActionSource.Initialize(_humanInputSource, _actionApplier);
+            _humanInputSource.InitializeRealtimeControl(
+                _teleopMovement,
+                _teleopCameraRig);
 
             Player_Movement[] playerMovements = FindObjectsByType<Player_Movement>(
                 FindObjectsInactive.Include,
@@ -511,26 +559,34 @@ namespace AI.Teleop
                 return false;
             }
 
-            _recordedPlayerTransform = playerMovements[0].transform;
+            _sourcePlayerTransform = playerMovements[0].transform;
+            _sourcePlayerCameraRig = playerCameraRigs[0];
+            UnityEngine.Camera playerCamera =
+                _sourcePlayerCameraRig.GetComponent<UnityEngine.Camera>();
+
+            // 사람 입력은 TeleopWorkerRig에 적용되고, RGB·속도·손 상태도 같은 몸체에서
+            // 기록해야 학습과 추론의 embodiment가 일치한다. Player는 에피소드 시작 자세를
+            // 정하는 기준점으로만 사용하고 녹화 중 입력은 TeleopInputOwnership이 차단한다.
+            _recordedPlayerTransform = _teleopMovement.transform;
             _recordedCharacterController =
-                playerMovements[0].GetComponent<CharacterController>();
-            _recordedActor = PlayerActor.GetOrAttach(playerPickups[0]);
-            _recordingCameraRig = playerCameraRigs[0];
-            _recordingCamera =
-                _recordingCameraRig.GetComponent<UnityEngine.Camera>();
-            _playerInteractionObserver =
-                playerMovements[0].GetComponent<TeleopPlayerInteractionObserver>();
-            if (_playerInteractionObserver == null)
-            {
-                _playerInteractionObserver =
-                    playerMovements[0].gameObject.AddComponent<TeleopPlayerInteractionObserver>();
-            }
+                _teleopMovement.GetComponent<CharacterController>();
+            _recordedActor = _teleopActor;
+            bool useFirstPerson = _config.ObservationCameraMode ==
+                TeleopObservationCameraMode.FirstPerson;
+            _recordingCamera = useFirstPerson
+                ? _teleopCamera
+                : _roleBindings.TeleopThirdPersonCamera;
+            _thirdPersonCameraRig = !useFirstPerson && _recordingCamera != null
+                ? _recordingCamera.GetComponent<TeleopThirdPersonCameraRig>()
+                : null;
 
             if (_recordedCharacterController == null ||
                 _recordedActor == null ||
-                _recordingCamera == null)
+                playerCamera == null ||
+                _recordingCamera == null ||
+                (!useFirstPerson && _thirdPersonCameraRig == null))
             {
-                error = "Player의 CharacterController, Actor 또는 Main Camera 참조가 누락되었습니다.";
+                error = "선택한 Player 1인칭 또는 3인칭 모델 관측 카메라 참조가 누락되었습니다.";
                 return false;
             }
 
@@ -545,6 +601,12 @@ namespace AI.Teleop
 
             _servingMat = FindFirstObjectByType<ServingMat>();
             _trayStation = FindFirstObjectByType<TrayStation>();
+            if (!ConfigureInputOwnership(out error) ||
+                !ConfigureCameraOwnership(out error))
+            {
+                return false;
+            }
+
             error = string.Empty;
             return true;
         }
@@ -643,6 +705,78 @@ namespace AI.Teleop
                 legacyRig);
             error = string.Empty;
             return true;
+        }
+
+        /// <summary>
+        /// 녹화 버튼을 누른 순간의 Player 자세를 TeleopWorkerRig 시작 자세로 복사한다.
+        /// 이후에는 Player 입력을 끄고 Worker 하나만 움직이므로 사람이 본 화면, 저장 RGB,
+        /// 상태 벡터와 실제 적용 행동이 모두 같은 몸체를 가리킨다.
+        /// </summary>
+        private bool SnapTeleopWorkerToPlayerStart(out string error)
+        {
+            if (_sourcePlayerTransform == null || _sourcePlayerCameraRig == null ||
+                _recordedPlayerTransform == null ||
+                _recordedCharacterController == null || _teleopCameraRig == null)
+            {
+                error = "Player 시작 자세 또는 TeleopWorkerRig 참조가 없습니다.";
+                return false;
+            }
+
+            bool controllerWasEnabled = _recordedCharacterController.enabled;
+            try
+            {
+                _recordedCharacterController.enabled = false;
+                _recordedPlayerTransform.SetPositionAndRotation(
+                    _sourcePlayerTransform.position,
+                    Quaternion.Euler(0f, _sourcePlayerTransform.eulerAngles.y, 0f));
+                float initialPitch =
+                    _config.ObservationCameraMode ==
+                    TeleopObservationCameraMode.FirstPerson
+                        ? -_sourcePlayerCameraRig.PitchDegrees
+                        : _sourcePlayerCameraRig.PitchDegrees;
+                _teleopCameraRig.SetPitchDegrees(initialPitch);
+                _teleopCameraRig.SnapToAnchor();
+            }
+            catch (Exception exception)
+            {
+                error = "TeleopWorkerRig 시작 자세 복사 실패: " + exception.Message;
+                return false;
+            }
+            finally
+            {
+                if (_recordedCharacterController != null)
+                {
+                    _recordedCharacterController.enabled = controllerWasEnabled;
+                }
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
+        private bool IsRecordingCameraBoundToTeleopWorker()
+        {
+            if (_recordingCamera == null || _teleopMovement == null)
+            {
+                return false;
+            }
+
+            Transform worker = _teleopMovement.transform;
+            if (_config.ObservationCameraMode == TeleopObservationCameraMode.FirstPerson)
+            {
+                Transform anchor = _teleopCameraRig != null
+                    ? _teleopCameraRig.FirstPersonAnchor
+                    : null;
+                return _recordingCamera == _teleopCamera &&
+                    anchor != null &&
+                    (anchor == worker || anchor.IsChildOf(worker));
+            }
+
+            Transform thirdPersonAnchor = _thirdPersonCameraRig != null
+                ? _thirdPersonCameraRig.WorkerAnchor
+                : null;
+            return thirdPersonAnchor != null &&
+                (thirdPersonAnchor == worker || thirdPersonAnchor.IsChildOf(worker));
         }
 
         private bool ValidateLegacyRecorderIsolation(out string error)
@@ -807,6 +941,8 @@ namespace AI.Teleop
             double observedAt,
             int droppedTicksBeforeStep)
         {
+            _thirdPersonCameraRig?.SnapToTarget();
+
             // 제한시간 판정은 행동 적용보다 먼저 수행한다.
             // 그렇지 않으면 프레임 지연 뒤 첫 틱에서 제한시간을 넘긴 성공 상호작용이 유효 성공으로 기록될 수 있다.
             _taskTracker.Tick(observedAt);
@@ -815,7 +951,14 @@ namespace AI.Teleop
                 return false;
             }
 
-            string stageBeforeAction = _taskTracker.CurrentStage;
+            _pipelineAutoLabeler?.Tick(observedAt);
+            bool usesPipelineLabels = _config.EnableFirstPersonPipelineLabels;
+            string stageBeforeAction = usesPipelineLabels
+                ? _pipelineAutoLabeler.CurrentStage
+                : _taskTracker.CurrentStage;
+            string vlmResultBeforeAction = usesPipelineLabels
+                ? _pipelineAutoLabeler.VlmResult
+                : string.Empty;
             TeleopObservation observation = CaptureObservation(observedAt);
 
             // 새 소스 표본이 없으면 연속 이동 채널만 ZOH로 유지한다.
@@ -842,18 +985,6 @@ namespace AI.Teleop
                 }
             }
 
-            bool hasObservedInteraction =
-                _playerInteractionObserver.TryConsume(
-                    out TeleopInteractionResult observedInteraction,
-                    out PickupableItem observedHeldBefore,
-                    out PickupableItem observedHeldAfter);
-            if (hasObservedInteraction && requestedAction.interact < 0.5f)
-            {
-                // 렌더 프레임의 F edge가 10Hz 입력 소비 경계에 걸친 경우에도
-                // 실제 게임플레이에서 처리된 상호작용과 행동 레코드를 같은 틱에 정렬한다.
-                requestedAction.interact = 1f;
-            }
-
             // 외부 행동 소스가 예외를 던진 경우 frame_index를 소비하지 않는다.
             // 상위 종료 경로의 terminal observation이 같은 번호를 사용해 연속 인덱스를 보존한다.
             int frameIndex = _nextFrameIndex++;
@@ -868,7 +999,8 @@ namespace AI.Teleop
                 droppedTicksBeforeStep,
                 observation,
                 ConvertRawInput(rawSnapshot, requestedAction),
-                stageBeforeAction);
+                stageBeforeAction,
+                vlmResultBeforeAction);
             step.targetLocked = _taskTracker.TargetLocked;
             step.candidateOracle = _taskTracker.CreateCandidateOracleSnapshot();
             step.resolvedTargetTray = _taskTracker.ResolvedTargetTrayId;
@@ -896,17 +1028,26 @@ namespace AI.Teleop
 
             try
             {
-                TeleopAction appliedAction = requestedAction;
-                PickupableItem heldBefore = hasObservedInteraction
-                    ? observedHeldBefore
-                    : _recordedActor.HeldItem;
-                PickupableItem heldAfter = hasObservedInteraction
-                    ? observedHeldAfter
-                    : _recordedActor.HeldItem;
-                TeleopInteractionResult interaction = hasObservedInteraction
-                    ? observedInteraction
-                    : CreateUnobservedInteraction(requestedAction);
+                PickupableItem heldBefore = _recordedActor.HeldItem;
+                TeleopAction appliedAction;
+                TeleopInteractionResult interaction;
+                if (ReferenceEquals(_activeActionSource, _bufferedActionSource))
+                {
+                    interaction = _actionApplier.ApplyHumanSample(
+                        requestedAction,
+                        tickTimestamp,
+                        out appliedAction);
+                }
+                else
+                {
+                    interaction = _actionApplier.Apply(
+                        requestedAction,
+                        tickTimestamp,
+                        out appliedAction);
+                }
+                PickupableItem heldAfter = _recordedActor.HeldItem;
                 _taskTracker.ObserveInteraction(interaction, heldBefore, heldAfter);
+                _pipelineAutoLabeler?.ObserveInteraction(interaction, heldAfter);
 
                 ApplyNormalizedActionToRawInput(step.rawInput, appliedAction);
                 step.action = appliedAction;
@@ -986,7 +1127,8 @@ namespace AI.Teleop
             int droppedTicksBeforeStep,
             TeleopObservation observation,
             TeleopRawInputSample rawInput,
-            string taskStage)
+            string taskStage,
+            string vlmResult)
         {
             return new TeleopStepRecord
             {
@@ -1017,11 +1159,18 @@ namespace AI.Teleop
                 normalizedInstruction = _normalizedInstruction,
                 instructionLanguage = TeleopDatasetSchema.INSTRUCTION_LANGUAGE,
                 taskStage = taskStage ?? string.Empty,
+                vlmResult = vlmResult ?? string.Empty,
+                annotationSource = _config.EnableFirstPersonPipelineLabels
+                    ? _pipelineAutoLabeler.AnnotationSource
+                    : "online",
                 actorBindingVersion = _config.ActorBindingVersion,
                 rigsAreSeparated =
                     _roleBindings.CookRig != _roleBindings.TeleopWorkerRig,
-                cameraIsBoundToTeleopWorker = false,
-                recorderTargetsTeleopWorker = false,
+                cameraIsBoundToTeleopWorker =
+                    IsRecordingCameraBoundToTeleopWorker(),
+                recorderTargetsTeleopWorker =
+                    _recordedPlayerTransform == _teleopMovement.transform &&
+                    _recordedActor == _teleopActor,
             };
         }
 
@@ -1044,12 +1193,13 @@ namespace AI.Teleop
                 localStrafeVelocity = localVelocity.x,
                 yawAngularVelocity = yawRate,
                 handOccupied = _recordedActor.IsHoldingItem ? 1f : 0f,
-                cameraPitch = _recordingCameraRig.PitchDegrees,
+                cameraPitch = _teleopCameraRig.PitchDegrees,
             };
         }
 
         private TeleopCameraPose CaptureCameraPose()
         {
+            _thirdPersonCameraRig?.SnapToTarget();
             Transform cameraTransform = _recordingCamera.transform;
             Vector3 position = cameraTransform.position;
             Quaternion rotation = cameraTransform.rotation;
@@ -1277,7 +1427,12 @@ namespace AI.Teleop
                 _pendingDroppedTicksBeforeStep,
                 CaptureObservation(now),
                 raw,
-                "terminal");
+                _config.EnableFirstPersonPipelineLabels
+                    ? _pipelineAutoLabeler.CurrentStage
+                    : "terminal",
+                _config.EnableFirstPersonPipelineLabels
+                    ? _pipelineAutoLabeler.VlmResult
+                    : string.Empty);
             terminal.hasAction = false;
             terminal.actionFrameIndex = -1;
             terminal.action = TeleopAction.Zero;
@@ -1470,8 +1625,8 @@ namespace AI.Teleop
                     _actionApplier.MaxPitchDeltaPerTick,
                 yawPositiveDirection = "right_clockwise",
                 pitchPositiveDirection = "up",
-                minimumCameraPitchDegrees = _recordingCameraRig.MinPitchDegrees,
-                maximumCameraPitchDegrees = _recordingCameraRig.MaxPitchDegrees,
+                minimumCameraPitchDegrees = _actionApplier.MinPitch,
+                maximumCameraPitchDegrees = _actionApplier.MaxPitch,
                 randomSeed = _randomStateFingerprint,
                 startWorldPositionX = startPosition.x,
                 startWorldPositionY = startPosition.y,
@@ -1481,7 +1636,7 @@ namespace AI.Teleop
                 actorBindingVersion = _config.ActorBindingVersion,
                 cookRigStableId = "cook_rig",
                 teleopWorkerRigStableId = "teleop_worker_rig",
-                cameraStableId = "teleop_first_person_camera",
+                cameraStableId = _config.CameraStableId,
                 holdoutCombinationId = _holdoutAssignment.combinationId,
                 holdoutPolicyVersion = _holdoutAssignment.policyVersion,
                 splitAssignment =
@@ -1546,7 +1701,7 @@ namespace AI.Teleop
             _randomStateFingerprint = CaptureRandomStateFingerprint();
             _episodeStartPosition = _recordedPlayerTransform.position;
             _episodeStartYaw = _recordedPlayerTransform.eulerAngles.y;
-            _episodeStartPitch = _recordingCameraRig.PitchDegrees;
+            _episodeStartPitch = _teleopCameraRig.PitchDegrees;
         }
 
         private void RefreshCollectHoldoutIfResolved()
@@ -1565,6 +1720,18 @@ namespace AI.Teleop
 
         private void FillHint(TeleopStepRecord step)
         {
+            if (_config.EnableFirstPersonPipelineLabels)
+            {
+                step.hint = "unavailable";
+                step.targetVisible = _pipelineAutoLabeler.HasCenteredCandidate;
+                step.debugTargetDistance = _targetCustomer == null
+                    ? -1f
+                    : Vector3.Distance(
+                        _recordingCamera.transform.position,
+                        _targetCustomer.transform.position);
+                return;
+            }
+
             Transform target = ResolveCurrentHintTarget(out float aimHeightOffset);
             if (target == null ||
                 !TryEvaluateVisibleDirection(target, aimHeightOffset, out string hint))
@@ -1881,15 +2048,73 @@ namespace AI.Teleop
             // 관측 구간 해제 — 모든 종료·중단·실패 경로가 이 메서드를 지나므로 여기 한 곳이면 충분하다.
             // Release는 등록 주인이 자신일 때만 해제하므로 추론 중 등록을 지우지 않는다.
             ObservationCameraRegistry.Release(_recordingCamera);
-            _playerInteractionObserver?.End();
+            _thirdPersonCameraRig?.EndFollowing();
+            _pipelineAutoLabeler?.End();
             _bufferedActionSource?.End();
             _actionApplier?.EndControl();
+            SyncSourcePlayerToRecordedWorkerPose();
             _cameraOwnership?.Restore();
             _inputOwnership?.Restore();
             // TrySetActionSource로 선택한 사람/AI 정책은 에피소드 사이에도 유지한다.
             // 여기서는 런타임 소유권만 복원하고 입력원 구성은 변경하지 않는다.
             _cachedHeldItemForTray = null;
             _cachedHeldTray = null;
+        }
+
+        /// <summary>
+        /// 녹화 전용 연속 수집에서는 카메라 소유권을 Player로 돌려주기 전에 Player를
+        /// 방금 직원이 끝낸 위치로 옮긴다. 따라서 편 사이 화면이 배선대로 튀지 않고,
+        /// 사용자가 걸어서 위치를 바꾸면 다음 F4도 바로 그 현재 위치에서 시작한다.
+        /// </summary>
+        private void SyncSourcePlayerToRecordedWorkerPose()
+        {
+            if (_config == null ||
+                !_config.PreserveWorkerPoseBetweenEpisodes ||
+                !_hasRecordedWorkerPose ||
+                _sourcePlayerTransform == null ||
+                _sourcePlayerCameraRig == null ||
+                _recordedPlayerTransform == null ||
+                _teleopCameraRig == null)
+            {
+                return;
+            }
+
+            CharacterController sourceController =
+                _sourcePlayerTransform.GetComponent<CharacterController>();
+            bool controllerWasEnabled =
+                sourceController != null && sourceController.enabled;
+            try
+            {
+                if (sourceController != null)
+                {
+                    sourceController.enabled = false;
+                }
+
+                _sourcePlayerTransform.SetPositionAndRotation(
+                    _recordedPlayerTransform.position,
+                    Quaternion.Euler(
+                        0f,
+                        _recordedPlayerTransform.eulerAngles.y,
+                        0f));
+                ServeModeReflection.SetField(
+                    _sourcePlayerCameraRig,
+                    "_pitch",
+                    -_teleopCameraRig.PitchDegrees);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning(
+                    "[TeleopEpisodeRecorder] 편 사이 현재 위치 유지 실패: " +
+                    exception.Message,
+                    this);
+            }
+            finally
+            {
+                if (sourceController != null)
+                {
+                    sourceController.enabled = controllerWasEnabled;
+                }
+            }
         }
 
         private void CacheLocalComponents()
@@ -1918,6 +2143,9 @@ namespace AI.Teleop
             _taskTracker = _taskTracker != null
                 ? _taskTracker
                 : GetComponent<TeleopTaskTracker>();
+            _pipelineAutoLabeler = _pipelineAutoLabeler != null
+                ? _pipelineAutoLabeler
+                : GetComponent<FirstPersonPipelineAutoLabeler>();
             _rgbCapture = _rgbCapture != null
                 ? _rgbCapture
                 : GetComponent<TeleopRgbCapture>();
@@ -1950,11 +2178,22 @@ namespace AI.Teleop
 
         private string ResolveDatasetRoot(TeleopTaskType taskType)
         {
-            string datasetRoot = string.IsNullOrWhiteSpace(_config.DatasetRootOverride)
-                ? System.IO.Path.Combine(
+            string configuredRoot = _config.DatasetRootOverride?.Trim();
+            string datasetRoot;
+            if (string.IsNullOrWhiteSpace(configuredRoot))
+            {
+                datasetRoot = System.IO.Path.Combine(
                     Application.persistentDataPath,
-                    DATASET_DIRECTORY_NAME)
-                : _config.DatasetRootOverride;
+                    DATASET_DIRECTORY_NAME);
+            }
+            else
+            {
+                datasetRoot = System.IO.Path.IsPathRooted(configuredRoot)
+                    ? configuredRoot
+                    : System.IO.Path.Combine(
+                        Application.persistentDataPath,
+                        configuredRoot);
+            }
 
             // 작업별 데이터셋 루트를 분리해 학습 파이프라인이 파일 경로만으로도 작업군을 구분하게 한다.
             switch (taskType)

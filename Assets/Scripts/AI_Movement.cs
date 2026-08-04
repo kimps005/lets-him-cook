@@ -56,6 +56,13 @@ namespace Scripts
         private Vector2 _moveInput;
         private float _verticalVelocity;
         private PickupableItem _heldItem;
+        private PickupableItem _firstPersonPickupCandidate;
+        private bool _firstPersonPickupTargetingEnabled;
+        private float _pickupRangeBeforeFirstPersonTargeting;
+        private float _aimRayDistanceBeforeFirstPersonTargeting;
+        private UnityEngine.Camera _aimCameraBeforeFirstPersonTargeting;
+        private Transform _heldItemAnchorBeforeOverride;
+        private bool _heldItemAnchorIsOverridden;
 
         private Transform _upperLegLeft;
         private Transform _upperLegRight;
@@ -81,6 +88,12 @@ namespace Scripts
 
         /// <summary>현재 손에 든 아이템. 없으면 null.</summary>
         public PickupableItem HeldItem => _heldItem;
+
+        /// <summary>원본 Player와 같은 화면 중앙 조준으로 선택된 픽업 후보.</summary>
+        public PickupableItem CurrentFirstPersonPickupCandidate =>
+            _firstPersonPickupTargetingEnabled
+                ? _firstPersonPickupCandidate
+                : null;
 
         /// <summary>AI 직원의 화면 중앙 에임 판정에 사용하는 1인칭 카메라.</summary>
         public UnityEngine.Camera AimCamera => _aiCamera;
@@ -173,6 +186,98 @@ namespace Scripts
         }
 
         /// <summary>
+        /// 보유 아이템 부착점을 명시적으로 바꾼다. 1인칭 텔레옵에서는 카메라 상대
+        /// 앵커를 전달해 트레이가 손뼈 옆 화면 밖으로 사라지지 않게 한다.
+        /// </summary>
+        public void SetHeldItemAnchor(Transform heldItemAnchor)
+        {
+            if (heldItemAnchor != null)
+            {
+                if (!_heldItemAnchorIsOverridden)
+                {
+                    _heldItemAnchorBeforeOverride = _handBone;
+                    _heldItemAnchorIsOverridden = true;
+                }
+                _handBone = heldItemAnchor;
+            }
+        }
+
+        /// <summary>텔레옵 전에 사용하던 실제 손뼈 부착점으로 복원한다.</summary>
+        public void RestoreHeldItemAnchor()
+        {
+            if (!_heldItemAnchorIsOverridden)
+            {
+                return;
+            }
+
+            _handBone = _heldItemAnchorBeforeOverride;
+            _heldItemAnchorBeforeOverride = null;
+            _heldItemAnchorIsOverridden = false;
+
+            if (_heldItem != null && _handBone != null)
+            {
+                _heldItem.transform.SetParent(_handBone);
+                _heldItem.transform.localPosition = _heldItem.HeldLocalPosition;
+            }
+        }
+
+        /// <summary>
+        /// 텔레옵 제어 중에만 원본 Player_ItemPickup과 같은 화면 중앙 조준 픽업을 사용한다.
+        /// 일반 AI와 본게임 Player의 동작은 바꾸지 않는다.
+        /// </summary>
+        public void EnableFirstPersonPickupTargeting(
+            UnityEngine.Camera aimCamera,
+            float pickupRange,
+            float aimRayDistance)
+        {
+            if (!_firstPersonPickupTargetingEnabled)
+            {
+                _pickupRangeBeforeFirstPersonTargeting = _pickupRange;
+                _aimRayDistanceBeforeFirstPersonTargeting = _aimRayDistance;
+                _aimCameraBeforeFirstPersonTargeting = _aiCamera;
+            }
+            if (aimCamera != null)
+            {
+                _aiCamera = aimCamera;
+            }
+            _pickupRange = Mathf.Max(0f, pickupRange);
+            _aimRayDistance = Mathf.Max(0f, aimRayDistance);
+            _firstPersonPickupTargetingEnabled = true;
+            RefreshFirstPersonPickupCandidate();
+        }
+
+        /// <summary>텔레옵 조준 픽업을 끝내고 일반 AI의 기존 최근접 픽업 규칙으로 복원한다.</summary>
+        public void DisableFirstPersonPickupTargeting()
+        {
+            if (_firstPersonPickupTargetingEnabled)
+            {
+                _pickupRange = _pickupRangeBeforeFirstPersonTargeting;
+                _aimRayDistance = _aimRayDistanceBeforeFirstPersonTargeting;
+                _aiCamera = _aimCameraBeforeFirstPersonTargeting;
+            }
+            _firstPersonPickupTargetingEnabled = false;
+            _firstPersonPickupCandidate = null;
+        }
+
+        /// <summary>현재 카메라 포즈로 원본 Player와 동일한 픽업 후보를 다시 계산한다.</summary>
+        public void RefreshFirstPersonPickupCandidate()
+        {
+            if (!_firstPersonPickupTargetingEnabled)
+            {
+                _firstPersonPickupCandidate = null;
+                return;
+            }
+
+            _firstPersonPickupCandidate = FindAimedItem();
+            if (_heldItem != null &&
+                HorizontalSqrDistance(_heldItem.OriginPosition) <=
+                _pickupRange * _pickupRange)
+            {
+                _firstPersonPickupCandidate = null;
+            }
+        }
+
+        /// <summary>
         /// 몸통을 좌우(yaw)로 회전시킨다. 양수 = 시계 방향. AICameraRig가 이 회전 위에 피치를 얹는다.
         /// </summary>
         /// <param name="yawDegrees">회전할 각도(도)</param>
@@ -190,6 +295,12 @@ namespace Scripts
             if (_heldItem != null)
             {
                 return false;
+            }
+
+            if (_firstPersonPickupTargetingEnabled)
+            {
+                RefreshFirstPersonPickupCandidate();
+                return TryReceiveItem(_firstPersonPickupCandidate);
             }
 
             return TryReceiveItem(FindNearestItemInRange());
@@ -480,6 +591,46 @@ namespace Scripts
             }
 
             return nearest;
+        }
+
+        /// <summary>
+        /// Player_ItemPickup.FindAimedItem과 같은 화면 중앙 레이·ShelfSlot·거리 규칙을 사용한다.
+        /// 녹화/추론 작업자에게만 활성화된다.
+        /// </summary>
+        private PickupableItem FindAimedItem()
+        {
+            if (_aiCamera == null)
+            {
+                return null;
+            }
+
+            Ray aimRay = _aiCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(
+                    aimRay,
+                    out RaycastHit hit,
+                    _aimRayDistance,
+                    ~0,
+                    QueryTriggerInteraction.Ignore))
+            {
+                return null;
+            }
+
+            PickupableItem item = hit.collider.GetComponentInParent<PickupableItem>();
+            if (item == null)
+            {
+                return null;
+            }
+
+            item = ShelfSlot.RedirectToTop(item);
+            if ((item.AimPickupRequiresEmptyHand && _heldItem != null) ||
+                item == _heldItem ||
+                HorizontalSqrDistance(item.transform.position) >
+                _pickupRange * _pickupRange)
+            {
+                return null;
+            }
+
+            return item;
         }
 
         /// <summary>

@@ -33,6 +33,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import time
 
 import numpy as np
@@ -118,7 +119,14 @@ def build_observation(policy, image_pil: "Image.Image", state: list, instruction
 def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: int = ACTION_DIM) -> list:
     """raw 관측 1건을 전처리 → 청크 추론 → 후처리해 [[a0..a4] × 50]으로 반환한다."""
     batch = preprocessor(raw_obs)
-    chunk = policy.predict_action_chunk(batch)  # (1, chunk_size, 5) — 정책이 실행 차원으로 잘라준다
+    # bf16 autocast — 학습 정밀도(--amp bf16)와 일치시키면서 커널 시간을 줄인다.
+    # 로컬 GPU는 Unity 렌더와 공유되므로 커널이 길면 Windows TDR(2초 워치독)로 드라이버가
+    # 리셋되어 CUDA 컨텍스트가 영구 사망한다 (2026-07-31 nvlddmkm 153 실측).
+    if str(next(policy.parameters()).device).startswith("cuda"):
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            chunk = policy.predict_action_chunk(batch)
+    else:
+        chunk = policy.predict_action_chunk(batch)  # (1, chunk_size, 5) — 정책이 실행 차원으로 잘라준다
 
     steps = []
     for i in range(chunk.shape[1]):
@@ -146,6 +154,15 @@ def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: 
 def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
     app = FastAPI(title="SmolVLA Unity Adapter")
 
+    # 추론 직렬화 락 — SmolVLA 정책은 내부 액션 큐가 있어 스레드 안전하지 않다.
+    # 평가 러너가 롤아웃 전환마다 새 접속을 여는데, 이전 접속의 추론이 실행자 스레드에
+    # 남은 채 새 요청이 겹치면 정책 상태가 오염되어 추론이 영구 정지한다
+    # (2026-07-31 n=100 실측: 롤아웃 9부터 응답 두절, 42회 무동작).
+    infer_lock = asyncio.Lock()
+    # TDR로 CUDA가 죽으면 이 프로세스는 회복 불능이다. 2연속 타임아웃이면 즉시 종료해
+    # 감시 루프(셸 while)가 재기동하게 한다 — 좀비로 남아 42회를 굶기는 것보다 낫다.
+    consecutive_timeouts = {"n": 0}
+
     @app.get("/health")
     async def health():
         return {"status": "ok", "device": device, "model": "smolvla"}
@@ -169,9 +186,15 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                 )
 
                 try:
-                    actions = await loop.run_in_executor(
-                        None, infer_chunk, policy, preprocessor, postprocessor, obs
-                    )
+                    # 락 + 상한 30초: 겹침 추론을 원천 차단하고, 그래도 추론이 멈추면
+                    # 조용히 굶는 대신 로그와 에러 응답으로 드러낸다.
+                    async with infer_lock:
+                        actions = await asyncio.wait_for(
+                            loop.run_in_executor(
+                                None, infer_chunk, policy, preprocessor, postprocessor, obs
+                            ),
+                            timeout=30.0,
+                        )
                 except ValueError as contract_error:
                     print(f"[serve_smolvla] 계약 위반으로 청크 폐기: {contract_error}")
                     await ws.send_text(json.dumps({
@@ -180,7 +203,25 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                         "reason": str(contract_error),
                     }))
                     continue
+                except asyncio.TimeoutError:
+                    consecutive_timeouts["n"] += 1
+                    print(f"[serve_smolvla] ⚠ 추론 30초 초과 (obs {message['obs_id']}, "
+                          f"연속 {consecutive_timeouts['n']}회)", flush=True)
+                    if consecutive_timeouts["n"] >= 2:
+                        print("[serve_smolvla] ✖ CUDA 컨텍스트 사망 판정 — 프로세스 종료(감시 루프가 재기동)",
+                              flush=True)
+                        os._exit(3)  # 스레드가 CUDA에 붙박여 있어 정상 종료가 불가능하다
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "obs_id": message["obs_id"],
+                        "reason": "inference timeout",
+                    }))
+                    continue
+                consecutive_timeouts["n"] = 0
                 infer_done_time = time.monotonic()
+                # 요청별 한 줄 로그 — 응답 두절이 생기면 이 로그의 공백으로 즉시 보인다
+                print(f"[serve_smolvla] obs {message['obs_id']} → 청크 "
+                      f"{(infer_done_time - recv_time) * 1000:.0f}ms", flush=True)
 
                 await ws.send_text(json.dumps({
                     "type": "chunk",

@@ -18,6 +18,8 @@ namespace Scripts.ServeMode
         [Header("장면 다양성")]
         [Min(1)]
         [SerializeField] private int _maxFoodTrayCustomers = 2;
+        [Min(1)]
+        [SerializeField] private int _maxServingCounterFoodTrays = 3;
         [Min(90f)]
         [SerializeField] private float _minimumEatingSeconds = 180f;
         [Min(90f)]
@@ -27,8 +29,10 @@ namespace Scripts.ServeMode
         private ServingCounterManager _counter;
         private ServeModeRoleBindings _roleBindings;
         private TeleopEpisodeRecorder _recorder;
+        private readonly HashSet<Order> _servingCounterOrders =
+            new HashSet<Order>();
         private bool _handledCurrentReadyCycle;
-        private bool _nextScenarioIncludesFoodTray = true;
+        private bool _nextScenarioIncludesFoodTray;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void InstallForCollectRecordingScene()
@@ -98,16 +102,118 @@ namespace Scripts.ServeMode
 
             bool includeFoodTray = _nextScenarioIncludesFoodTray;
             _nextScenarioIncludesFoodTray = !_nextScenarioIncludesFoodTray;
+            AddRandomServingCounterFoodTrays(includeFoodTray);
             if (!includeFoodTray)
             {
                 Debug.Log(
-                    "[TrayCollectionFoodTrayDistractorFSM] 이번 장면: 음식 트레이 없는 " +
-                    "배경 손님 구성",
+                    "[TrayCollectionFoodTrayDistractorFSM] 이번 장면: 손님 테이블 " +
+                    "음식 트레이 없음 (배선대 음식은 별도 무작위 배치)",
                     this);
                 return;
             }
 
             AddFoodTrayCustomers();
+        }
+
+        private void AddRandomServingCounterFoodTrays(
+            bool reserveCustomerForTableFood)
+        {
+            _servingCounterOrders.Clear();
+            var candidates = new List<Customer>();
+            foreach (Customer customer in
+                     Object.FindObjectsByType<Customer>(FindObjectsSortMode.None))
+            {
+                if (customer != null &&
+                    customer.State == CustomerState.WaitingForFood &&
+                    customer.CurrentOrder != null &&
+                    !customer.name.StartsWith("TrayCollectionPlacementProxy_"))
+                {
+                    candidates.Add(customer);
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
+                Debug.LogWarning(
+                    "[TrayCollectionFoodTrayDistractorFSM] 배선대에 놓을 배경 주문이 " +
+                    "없습니다.",
+                    this);
+                return;
+            }
+
+            Shuffle(candidates);
+            int orderLimit = candidates.Count;
+            if (reserveCustomerForTableFood)
+            {
+                orderLimit--;
+            }
+            if (orderLimit <= 0)
+            {
+                Debug.Log(
+                    "[TrayCollectionFoodTrayDistractorFSM] 이번 장면은 유일한 배경 " +
+                    "주문을 손님 테이블 음식에 사용해 배선대 음식은 생략합니다.",
+                    this);
+                return;
+            }
+
+            try
+            {
+                List<PickupableItem> stackedTrays =
+                    ServeModeReflection.GetField<List<PickupableItem>>(
+                        _counter,
+                        "_stackedTrays");
+                PickupableItem[] placedTrays =
+                    ServeModeReflection.GetField<PickupableItem[]>(
+                        _counter,
+                        "_placedTrays");
+                int freeSpots = 0;
+                for (int index = 0; index < placedTrays.Length; index++)
+                {
+                    if (placedTrays[index] == null)
+                    {
+                        freeSpots++;
+                    }
+                }
+
+                int maximum = Mathf.Min(
+                    Mathf.Max(1, _maxServingCounterFoodTrays),
+                    Mathf.Min(
+                        orderLimit,
+                        Mathf.Min(stackedTrays.Count, freeSpots)));
+                if (maximum <= 0)
+                {
+                    Debug.LogWarning(
+                        "[TrayCollectionFoodTrayDistractorFSM] 배선대 빈자리 또는 " +
+                        "트레이 스택이 없어 음식 트레이를 만들지 못했습니다.",
+                        this);
+                    return;
+                }
+
+                int requested = UnityEngine.Random.Range(1, maximum + 1);
+                int created = 0;
+                for (int index = 0; index < requested; index++)
+                {
+                    Order order = candidates[index].CurrentOrder;
+                    ServeModeReflection.Invoke(
+                        _counter,
+                        "SpawnCompletedTray",
+                        order);
+                    _servingCounterOrders.Add(order);
+                    created++;
+                }
+
+                Debug.Log(
+                    $"[TrayCollectionFoodTrayDistractorFSM] 배선대에 본편 방식 음식 " +
+                    $"트레이 {created}개 무작위 배치",
+                    this);
+            }
+            catch (System.Exception exception)
+            {
+                Debug.LogWarning(
+                    "[TrayCollectionFoodTrayDistractorFSM] 배선대 음식 트레이 생성 " +
+                    "실패: " + exception.GetBaseException().Message,
+                    this);
+            }
         }
 
         private bool TrySuspendBackgroundOrderDispatcher(out string error)
@@ -182,6 +288,21 @@ namespace Scripts.ServeMode
                     "손님이 없습니다.",
                     this);
                 return;
+            }
+
+            bool hasNonCounterCandidate = false;
+            for (int index = 0; index < candidates.Count; index++)
+            {
+                if (!_servingCounterOrders.Contains(candidates[index].CurrentOrder))
+                {
+                    hasNonCounterCandidate = true;
+                    break;
+                }
+            }
+            if (hasNonCounterCandidate)
+            {
+                candidates.RemoveAll(customer =>
+                    _servingCounterOrders.Contains(customer.CurrentOrder));
             }
 
             Shuffle(candidates);

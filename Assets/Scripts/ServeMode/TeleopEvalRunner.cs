@@ -118,16 +118,13 @@ namespace Scripts.ServeMode
         // ── 힌트 규약 (§4.7 / train_xvla.py와 단일 의미) ──
         // 학습은 지시문을 **항상** 이 템플릿으로 합성했다(unavailable 포함). 접미사 없는
         // `serve customer N`은 학습에 존재하지 않는 문자열이므로 평가도 반드시 이 형식을 쓴다.
-        private const string HINT_TEMPLATE = "serve customer {0} VISUAL_HINT={1}";
-        private const string HINT_UNAVAILABLE = "unavailable";
-        private const string HINT_NOT_VISIBLE = "not_visible";
+        // 문자열·판정 기하의 단일 출처는 ServeModeOracleHint(데모 디렉터와 공유)다.
+        private const string HINT_TEMPLATE = ServeModeOracleHint.TEMPLATE;
+        private const string HINT_UNAVAILABLE = ServeModeOracleHint.UNAVAILABLE;
+        private const string HINT_NOT_VISIBLE = ServeModeOracleHint.NOT_VISIBLE;
 
-        /// <summary>
-        /// 손님 힌트 조준 높이(루트 기준) — `TeleopEpisodeRecorder.CUSTOMER_HINT_AIM_HEIGHT` 복제.
-        /// 레코더 값이 private const라 여기서 복제한다(§5.4.4의 OPEN_HOUR와 같은 관례).
-        /// 실측 근거(12편 1,144스텝 전수 평가로 2.0m 선정)는 레코더 주석 참조.
-        /// </summary>
-        private const float CUSTOMER_HINT_AIM_HEIGHT = 2.0f;
+        /// <summary>손님 힌트 조준 높이(루트 기준) — 실측 근거는 ServeModeOracleHint 주석 참조.</summary>
+        private const float CUSTOMER_HINT_AIM_HEIGHT = ServeModeOracleHint.CUSTOMER_AIM_HEIGHT;
 
         [SerializeField] private float _reachRadiusMeters = 1.2f;
 
@@ -782,35 +779,8 @@ namespace Scripts.ServeMode
                 return HINT_NOT_VISIBLE;
             }
 
-            // 이하 레코더 `TryEvaluateVisibleDirection`과 동일 연산.
-            Vector3 targetPosition = hintTarget.position + Vector3.up * aimHeightOffset;
-            Vector3 viewport = _hintCamera.WorldToViewportPoint(targetPosition);
-            if (viewport.z <= 0f ||
-                viewport.x < 0f || viewport.x > 1f ||
-                viewport.y < 0f || viewport.y > 1f)
-            {
-                return HINT_NOT_VISIBLE;
-            }
-
-            Vector3 origin = _hintCamera.transform.position;
-            Vector3 ray = targetPosition - origin;
-            if (Physics.Raycast(
-                    origin,
-                    ray.normalized,
-                    out RaycastHit hit,
-                    ray.magnitude,
-                    ~0,
-                    QueryTriggerInteraction.Ignore) &&
-                hit.transform != hintTarget &&
-                !hit.transform.IsChildOf(hintTarget) &&
-                !hintTarget.IsChildOf(hit.transform))
-            {
-                return HINT_NOT_VISIBLE;
-            }
-
-            return viewport.x < 0.4f
-                ? "left"
-                : viewport.x > 0.6f ? "right" : "center";
+            // 판정 기하는 공용 헬퍼가 담당한다 — 레코더 `TryEvaluateVisibleDirection`과 동일 연산.
+            return ServeModeOracleHint.ComputeVisibleDirection(_hintCamera, hintTarget, aimHeightOffset);
         }
 
         /// <summary>

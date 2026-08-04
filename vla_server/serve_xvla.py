@@ -35,6 +35,7 @@ import base64
 import io
 import json
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -171,6 +172,12 @@ def infer_chunk(policy, preprocessor, postprocessor, raw_obs: dict, action_dim: 
 def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
     app = FastAPI(title="X-VLA Unity Adapter")
 
+    # 추론 직렬화 잠금 — 정책 객체는 스레드 동시 호출 안전이 아니다. 클라이언트 재접속이 겹치면
+    # 살아 있는 두 접속이 같은 정책을 동시에 호출해 내부 상태가 꼬이고, 이후 **모든** 요청이
+    # 무응답으로 굳는다 (2026-08-03 데모 PC 실측: 느린 GPU에서 요청이 걸린 채 끊는 재접속이
+    # 반복되면 재현 — 접속 로그만 쌓이고 응답 0, 재시작 전까지 회복 불가).
+    infer_lock = asyncio.Lock()
+
     @app.get("/health")
     async def health():
         return {"status": "ok", "device": device}
@@ -193,11 +200,13 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                     policy, image_pil, message["state"], message.get("instruction", "")
                 )
 
-                # 추론은 스레드 실행자로 — 이벤트 루프(수신)를 막지 않는다
+                # 추론은 스레드 실행자로 — 이벤트 루프(수신)를 막지 않는다.
+                # 잠금으로 접속 간 직렬화한다 — 한 번에 한 추론만 (위 infer_lock 주석 참조).
                 try:
-                    actions = await loop.run_in_executor(
-                        None, infer_chunk, policy, preprocessor, postprocessor, obs
-                    )
+                    async with infer_lock:
+                        actions = await loop.run_in_executor(
+                            None, infer_chunk, policy, preprocessor, postprocessor, obs
+                        )
                 except ValueError as contract_error:
                     # 계약 위반은 접속을 끊지 않고 이 관측만 건너뛴다.
                     # 클라이언트는 chunk가 아닌 메시지를 폐기하고 버퍼 보충을 계속 시도한다.
@@ -223,6 +232,10 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                 }))
         except WebSocketDisconnect:
             print("[serve_xvla] 클라이언트 접속 종료")
+        except Exception:
+            # 예기치 못한 예외가 조용히 삼켜지면 "접속만 쌓이고 무응답"의 원인을 알 수 없다 —
+            # 반드시 전체 트레이스백을 남긴다 (접속 하나가 죽어도 서버 자체는 계속 돈다).
+            print("[serve_xvla] 접속 처리 중 예외:\n" + traceback.format_exc())
 
     return app
 

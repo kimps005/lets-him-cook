@@ -411,3 +411,72 @@
   - 식사 시작 에지에서 손님→트레이 짝 기록(RegisterEatingTray — FinishMeal이 참조를 지우기 전에 확보), 식사 종료(Eating 이탈/손님 소멸) 감지 시 트레이 잔여 적재물 전부 제거(CleanTraysOfFinishedEaters).
   - 정상 식사·오배식 퇴장·마감 강제 퇴장 어떤 경로든 "떠난 자리에는 빈 트레이만"이 단일 규칙으로 보장됨.
   - FinishWrongMeal의 개별 잔여 정리 코드는 공통 규칙과 중복이라 제거(DRY).
+
+## 📌 4단계: 데모 트랙(트랙 1) — 모델 확정 및 핸드오프 파라미터 결정
+
+**사용자 지시 프롬프트 원문(요지):**
+> 데모 모델은 X-VLA V2로 확정 (t1은 서빙 거리 발화 결핍, V2가 그걸 고친 버전). 조건: 데모 파이프라인이 힌트를 반드시 공급할 것 — V2는 힌트 90/10로 학습돼 VISUAL_HINT=unavailable에 약함. HANDOFF 단계에서 지시문을 `serve customer {N} VISUAL_HINT={힌트}`로 합성하고, 힌트 어휘·형식은 train_xvla.py의 HINT_VOCABULARY/HINT_TEMPLATE과 한 글자도 다르지 않게. 힌트 계산은 TeleopEvalRunner의 oracle 경로 재사용(데모 트랙은 특권 정보 허용). 핸드오프 반경·폴백·t1 교차 확인·VLM 포함 여부·카메라 튜닝은 에이전트가 정하고 정한 값만 prompts 파일에 기록. 일정: ~8/6 NAVIGATE, ~8/9 VLA 연결+리허설, ~8/13 통합 리허설.
+
+**에이전트의 기술적 해결책 및 ADR 요약 (2026-08-03 결정값):**
+- **데모 모델**: X-VLA V2 확정 (사용자 결정). 지시문은 항상 힌트 접미사 포함 — 템플릿·어휘의 단일 출처는 `train_xvla.py`(HINT_TEMPLATE/HINT_VOCABULARY)이며 TeleopEvalRunner.HINT_TEMPLATE과 일치함을 확인.
+- **핸드오프 방식** (2026-08-03 사용자 후속 지시로 최종 확정): 트레이 전달의 **이동 전 구간을 NavMesh(대본)가 담당** — 배선대 앞 이동 → 트레이 픽업(대본, 확정적) → **좌석 앞 핸드오프 앵커(명목 4.5m)** 까지 운반. VLA는 앵커→손님의 마지막 구간(접근+서빙 발화)만 수행. 근거: ① 트레이 픽업은 알려진 실패 지점(TryPickup은 조준 무시 2m 최근접 — 학습 규약과 상이)이라 대본이 우회, ② "트레이 들고 손님 앞 4.5m"는 학습 에피소드 중반부에 항상 나오는 분포 내 상태, ③ VLA 잔여 구간이 정확히 V2가 고쳐진 검증 능력(서빙 거리 발화)과 일치. 앵커 거리는 리허설 성적에 따라 손님 쪽으로 당길 수 있는 조절 손잡이(극단은 서빙 반경 2.5m 부근 = 발화만 검증). 앵커는 씬이 아닌 코드 관리: 자동 산출(좌석→배선대 방향 4.5m + NavMesh 스냅) + 좌석별 수동 오버라이드 리스트. NavMesh 베이크는 **런타임 베이크**(NavMeshSurface.BuildNavMesh) — 씬 재복제 시 에디터 베이크 유실 문제 회피(NormalizeTrayAnchors 관례). 대본 주행은 NavMeshAgent가 아니라 **경로 계산(NavMesh.CalculatePath) + AI_Movement 공개 API 추종** — NavMeshAgent↔CharacterController의 위치 소유권 충돌(명세가 우려한 핸드오프 전환 막힘)을 원천 제거.
+- **VLA 실패 폴백**: **타임아웃 30초 + 재시도 1회**만 우선 구현 (재시도 = 앵커 복귀 + 지시문 재설정 + 재발화). 재시도 실패 시 최종 처리(스크립트 서빙 마무리 vs 실패 처리)는 8/9 리허설 성공률 보고 확정 — 세 갈래 선구현은 과잉이라 배제.
+- **t1 교차 확인**: 8/9 리허설에서 **동일 시드 10회씩** V2/t1 비교 (TeleopEvalBatch 재사용, 체크포인트 교체 2회 실행). 지표: served율 + firesHoldingTargetTray + minFireDistanceMeters. V2가 기대 이하일 때 되돌릴 근거 확보용.
+- **VLM(번호 읽기)**: **데모 미포함**. 지시문 번호는 주문 시스템에서 직접 수급, VLM은 발표 자료 설명으로 대체. 근거: 데모 트랙은 이미 oracle 힌트로 특권 정보를 쓰므로 번호도 특권 경로가 일관되고, VLM 통합은 추론 지연·오독이라는 실패 요인만 추가. 8/9 리허설에서 일정 여유 확인 시 재검토(8/13 전 한정).
+- **핸드오프 카메라/정렬**: yaw = **타깃 손님 방향 정면 스냅** (대본이 픽업을 끝낸 뒤라 힌트 타깃이 손님이므로; RotateBy 즉시 스냅). pitch 초기값 = **의미론적 +10°(아래)** — 학습 데이터 camera_pitch 평균 +10.0~10.3°(양수=아래, vla_spec §1.2.2)의 분포 중심. AICameraRig ApplyPitchDelta(양수=위) 기준 −10° 적용. 세부 튜닝은 리허설에서.
+
+### 🕒 [2026-08-03 14:38] - 데모 트랙 NAVIGATE·HANDOFF·VLA 파이프라인 구현
+- **변경 목적**: 트랙 1 데모 파이프라인 구축 — NavMesh가 트레이 픽업·운반을 담당하고 좌석 앞 앵커에서 VLA(X-VLA V2)에 조종권을 넘겨 마지막 접근+서빙을 수행. V2 학습 조건(힌트 90/10)에 맞춰 지시문에 oracle 힌트를 상시 합성.
+- **수정/추가된 파일**:
+  - [manifest.json](file:///C:/mainproject/Packages/manifest.json) (수정) — `com.unity.ai.navigation` 2.0.8 추가 (Unity 6은 NavMesh가 별도 공식 패키지; 사전 승인 완료)
+  - [ServeModeOracleHint.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeOracleHint.cs) (신규) — 힌트 문자열 규약(TEMPLATE/어휘)과 가시성 판정 기하(뷰포트 경계→가림 레이캐스트→0.4/0.6 임계값)의 단일 출처. 평가 러너와 데모가 공유
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정) — 힌트 상수·판정 기하를 ServeModeOracleHint 위임으로 교체 (동작 불변, DRY)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (신규) — 데모 오케스트레이터 (F9 토글)
+- **세부 변경점**:
+  - 감시: 깔개 위 번호 트레이 감지(ServingMat.CurrentTray + TrayOrderTag — 평가 러너와 동일 신호) → 활성 주문 매칭
+  - NAVIGATE: 런타임 베이크(NavMeshSurface, 물리 콜라이더 기준·손님 스폰 전 1회) 후 NavMesh.CalculatePath 경유점을 AI_Movement 공개 API(RotateBy/SetMoveInput)로 추종. NavMeshAgent 미사용 — CharacterController와의 위치 소유권 충돌(핸드오프 전환 막힘) 원천 제거. 막힘 감지(2초/5cm) 시 경로 재계산, 30초 주행 타임아웃
+  - 픽업: 배선대 앞(러너 시작 지점과 동일 오프셋)에서 TryPickup — 깔개 위 트레이만 콜라이더가 살아 있어 확정적. 오획득 시 TryPlace 반환, 낡은 트레이는 TrayStation.ReturnTrayFrom(파괴 금지 — 러너 ResetHall 실측 사고와 동일 이유)
+  - HANDOFF: 좌석 앞 앵커(자동 산출 + 수동 오버라이드)에서 yaw 손님 정면 스냅, pitch 의미론적 +10°(아래), 지시문 `serve customer {N} VISUAL_HINT={힌트}` 설정 후 StartInference
+  - VLA 관찰: 매 프레임 oracle 힌트 갱신(값 변경 시만 재설정), 성공 판정 = 주문 Completed. 30초 타임아웃 → 앵커 복귀 → 재시도 1회, 소진 시 실패 로그(최종 폴백은 8/9 리허설 후 확정)
+  - 씬 배선은 수동(평가 러너 관례): ServeMode 씬에 DemoServeDirector 부착 후 _policy/_hintCamera(/_policyRig) 연결 필요. 기존(팀원) 코드 변경 0건
+
+### 🕒 [2026-08-03 15:20] - 데모 원클릭 런처 추가 (씬 수동 배선 철회)
+- **변경 목적**: 직전 항목의 "씬 수동 배선" 방침 정정 — 이 프로젝트는 평가 배관(VlaInferenceClient·AICameraRig 등)을 씬에 저장하지 않고 플레이 중 에디터 메뉴로 조립하는 관례(TeleopEvalLauncher, 씬 병합 금지 규칙 6-5)라, 씬에는 연결할 대상 자체가 없음. 데모도 같은 관례의 원클릭 메뉴로 전환.
+- **수정/추가된 파일**: [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (신규)
+- **세부 변경점**:
+  - 메뉴 `Tools/데모 서빙/시작(배관 조립 포함)`: TeleopEvalLauncher.Assemble(검증된 조립 — 카메라·그림자 실루엣·몸 마스크 포함)을 리플렉션으로 재사용(팀원 코드 무수정 원칙상 private 노출 변경 대신) → 하네스에 DemoServeDirector 부착·배선 → StartDemo. 같은 카메라·리그를 물려받아 힌트 판정 기하가 관측 프레임과 일치
+  - 메뉴 `Tools/데모 서빙/정지` + 이후 F9 토글 병용 가능
+
+### 🕒 [2026-08-03 16:40] - V2 서버 로컬 구동 + 첫 실기 관측 반영 + 데모 리허설 배치
+- **변경 목적**: 데모 PC에서 V2 추론 구동(HF 경유), 첫 실기(오배달·퇴장 추적) 관측의 파이프라인 결함 수정, 데모 조건 10회 자동 리허설 도구화
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정) — ① NavMeshPath 필드 초기화 → Awake 이동(UnityException 실측) ② 착석 검증(TryGetSeatedCustomerSeat, 좌석↔손님 2m): 오배식당한 손님이 퇴장 중에도 Customer가 살아 있어 **매장 밖까지 따라가던 결함** 수정 — 앵커는 좌석 기준으로만 산출 ③ 오배달 이벤트 구독 → 확정 즉시 시도 중단(30초 헛대기 제거) ④ 사이클 결과 구조체(DemoCycleResult)와 RunOneCycle 공개 — 배치 집계용
+  - [DemoRehearsalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoRehearsalBatch.cs) (신규) — 데모 조건 N회 반복: 홀 리셋(러너 ResetHall 리플렉션 재사용)→스폰 5명→사이클→채점, 성공/오배달/사유별 집계 + JSON 리포트(persistentDataPath)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정) — 조립 공용화(AssembleDirector), 메뉴 `리허설 10회 시작` 추가
+- **환경/인프라 (코드 외)**:
+  - V2 체크포인트 HF 전달 확정: `kimps005/xvla-unity-serve-v2` (gated 해제 후 공개). 서버: conda env `vla`(py3.11) + **torch 2.10.0+cu128**(lerobot이 torch<2.11 요구 — 2.11 설치 시 CPU판으로 강등되는 함정) + transformers(requirements.txt 누락분, 팀 전달 필요)
+  - Windows 11 **Smart App Control이 새 conda env의 무서명 DLL 차단**(CodeIntegrity 3033/3077 실측) → 사용자가 직접 해제 후 정상화
+  - 첫 실기 관측: RTT ~909ms·staleness 스킵 다수(RTX 5060 8GB — 팀원 PC 대비 저속), 오배달 1건(힌트 center 공급에도 발생 — 타깃 선별 결핍은 기존 n=100 소견과 정합). 대응 손잡이 = 핸드오프 거리 축소(4.5→3.0→2.5m), 리허설 수치로 확정 예정
+
+### 🕒 [2026-08-03 18:40] - 데모 리허설 사다리 5회분 — 실패 원인 3종 순차 제거
+- **변경 목적**: 데모 조건 리허설(n=10씩)을 반복하며 지배적 실패 원인을 하나씩 격리·제거하고 데모 확정 구성에 수렴
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정) — ① 픽업을 TryPickup(2m 최근접 추첨)→**TryReceiveItem(타깃 트레이 직접 전달)**로 교체: 1차에서 픽업 실패 4/10(경계 밖 3·오집기 1) 실측 ② 핸드오프 거리 4.5→3.0→**2.5m**(사다리 실측 하강) ③ 앵커 방향을 배선대 방향→**최근접 타 손님 반대 방향**으로: 게임 서빙 판정이 "조준점이 가리키는 손님"(ServingTray.TryServeFrom — 근접 아님)이라, 옆 손님과의 화면 각도를 벌려 조준 흔들림에 의한 오배달을 구조적으로 감소 ④ EnsureReady 공용화(리허설 경로가 초기화를 건너뛰어 널 참조로 죽던 결함 수정)
+  - [DemoRehearsalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoRehearsalBatch.cs) (수정) — EnsureReady 호출, 손님 5→**3명**(데모 실전 밀도로 측정 조건 전환 — 5명 밀집은 스트레스 조건이었고 조준 혼선의 지배 요인이 밀도임이 5차에서 확인됨)
+  - [serve_xvla.py](file:///C:/mainproject/vla_server/serve_xvla.py) (수정 — **팀원 2-70 소유 파일, 사용자 승인 후**) — 추론 asyncio.Lock 직렬화 + 핸들러 예외 트레이스백 로깅. 근거: 데모 PC(느린 GPU)에서 요청이 걸린 채 끊는 재접속이 반복되면 정책 객체가 스레드 동시 호출돼 서버가 영구 무응답으로 굳는 결함 실측(접속 로그만 누적·응답 0·재시작 전까지 회복 불가). 프로토콜·모델 무변경. 팀원 공유 필요
+- **리허설 사다리 결과 (n=10씩, 손님 5명 밀집)**:
+  - 1차 4.5m: 성공 1 (픽업 실패 4가 지배)
+  - 2차 3.0m+픽업 확정: 성공 3 (지연 판정 오배달 2)
+  - 3차 2.5m: 무효 (서버 무응답 결함 발견 계기)
+  - 4차 2.5m+서버 패치: 성공 3·오배달 5 (조준-옆손님 혼선이 진범으로 확정)
+  - 5차 2.5m+반대편 앵커: 성공 4·오배달 3 (밀집 조건 정체 — 측정 조건을 데모 밀도로 전환)
+  - 6차 3명 밀도: 진행 중 — 데모 확정 수치
+- **부수 확인**: HF 레포 gated 차단(초기)→해제, hf_transfer 윈도우 잠금 오류→표준 다운로드 전환, requirements.txt에 transformers 누락(팀 전달 필요), MCP-FOR-UNITY 콘솔 에러는 데모 무관(플러그인 브리지 미등록 소음)
+
+### 🕒 [2026-08-04 10:30] - 7차 리허설·A/B 진단 도구 구축 후 반복 중단 결정
+- **변경 목적**: 각도 탐색 앵커 검증(7차)과, 정체 원인을 파이프라인 vs 모델로 확정할 A/B 진단 체계 구축. 7차 결과로 파이프라인 요인 소진을 판단하고 사용자 결정으로 반복 중단
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정) — AnchorStrategy enum(AngleSearch/Frontal) + ActiveAnchorStrategy 공개, 진단 로깅(사이클 시작 손 상태·픽업 결과·앵커 선택 각도/클리어런스·VLA 시도별 발화 수/힌트 분포/종료 사유), ReturnStaleHeldItem 최후 폴백(씬 밖 이동) 추가 — 사이클 간 상태 누수 차단
+  - [DemoRehearsalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoRehearsalBatch.cs) (수정) — 사이클마다 앵커 전략 A/B 교차 + 전략별 성공률 분리 집계
+- **7차 결과 (2.5m + 각도 탐색 앵커, n=10)**: 성공 1 / 타임아웃 5 / 오배달 3 / 픽업 1 — 앵커 개선 무효과, 배치 간 분산 큼. 유령 현상 1건(2초 오배달 — 사이클 간 상태 누수 의심, 위 폴백으로 대응)
+- **결론·결정**: 파이프라인 몫 실패 원인(픽업·서버·상태 관리) 제거 완료 후에도 VLA 구간 성공률 10~40% 정체 → 잔여 실패는 모델 실력(발화 타이밍·조준 흔들림)과 추론 지연(RTT ~0.9초) 영역으로 판단, **사용자 결정으로 리허설 반복 중단**. A/B 진단 배치는 구현 완료 상태로 보존 — 모델 갱신(3차 트랜치) 또는 빠른 GPU 서버 도입 시 메뉴 한 번으로 재측정 가능. 최종 보고서 전달(데모트랙_구축보고_20260804.md)

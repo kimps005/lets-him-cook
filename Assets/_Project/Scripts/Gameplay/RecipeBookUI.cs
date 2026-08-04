@@ -9,7 +9,8 @@ namespace Gameplay
     /// <summary>
     /// Tab 키로 여닫는 레시피 북 오버레이 — 벽 안내판(RecipeBoard)을 대체한다.
     /// 해금된(MenuUnlocks) 버거의 조합법만 보여주며, 캔버스는 코드로 조립한다(프로젝트 UI 공통 규약).
-    /// 버튼 없는 열람 전용이라 커서/이동은 잠그지 않고, 화면 중앙을 가리므로 십자 에임만 숨긴다.
+    /// 열람 전용이라 마우스 커서를 띄우지 않고(장 넘김은 좌우 방향키), 이동도 잠그지 않는다.
+    /// 화면 중앙을 가리므로 십자 에임만 숨긴다.
     /// </summary>
     public class RecipeBookUI : MonoBehaviour
     {
@@ -41,6 +42,15 @@ namespace Gameplay
         private static readonly Color COLOR_BOOKMARK = new Color(0.91f, 0.72f, 0.29f);   // 머스타드 리본
         private static readonly Color COLOR_FLIP_SHADE = new Color(0.34f, 0.11f, 0.09f); // 넘어가는 표지가 세워졌을 때 음영
 
+        // 종이 위 글자 색 — 목록 재조립(RefreshPage)에서도 써야 해서 클래스 수준에 둔다
+        private static readonly Color ink = new Color(0.24f, 0.20f, 0.16f);
+        private static readonly Color inkSoft = new Color(0.52f, 0.46f, 0.40f);
+        private static readonly Color lockedGray = new Color(0.6f, 0.57f, 0.51f); // 잠금 표시용 회색
+
+        // 제목 아래 구분선 y — 이 값이 곧 목록이 시작되는 지점이다
+        private const float LEFT_LIST_TOP = -132f;
+        private const float RIGHT_LIST_TOP = -100f;
+
         // 여닫기 연출: 제본선을 축으로 앞표지가 왼쪽으로 넘어가며 책이 열린다.
         // 직교 투영에서 축을 중심으로 회전하는 평면의 가로 폭은 (원래 폭 × cos θ)이므로,
         // pivot을 제본선에 두고 localScale.x = cos θ 로 두면 θ:0°→180° 동안 표지가
@@ -63,10 +73,35 @@ namespace Gameplay
         private Coroutine _animRoutine;
         private float _openProgress; // 0 = 완전히 덮임, 1 = 완전히 펼침
         private bool _isOpen;        // 논리적 토글 상태 (애니메이션 진행 중에도 목표 상태를 유지)
+
+        /// <summary>
+        /// 레시피 북이 펼쳐져 있는 동안 true. F(상호작용) 키를 읽는 스크립트들이 입력을 무시하는 데 쓴다.
+        /// 씬에 레시피 북은 하나뿐이므로 정적 플래그로 노출한다 (RoomDecor.IsPlacingFurniture와 동일한 규약).
+        /// </summary>
+        public static bool IsBookOpen { get; private set; }
         private Font _font;
         private Scripts.UI.Crosshair_UI _crosshair;
+
+        // ── 페이지 넘기기 ───────────────────────────────────────────────
+        private const int ROWS_PER_PAGE = 5;   // 한 펼침면에 싣는 메뉴 줄 수
+
+        private RectTransform _leftPage;
+        private RectTransform _rightPage;
+        private RectTransform _leftRows;       // 페이지 전환 시 통째로 갈아끼우는 내용 컨테이너
+        private RectTransform _rightRows;
+        private float _pageWidth;
+        private int _page;                     // 현재 펼침면 (0부터)
+        private int _pageCount = 1;
+        private Button _prevButton;
+        private Button _nextButton;
+        private Coroutine _pageTurnRoutine;
+        private const float PAGE_TURN_SECONDS = 0.30f; // 종이 한 장이 넘어가는 시간
+        private readonly List<MenuItemData> _unlockedMenus = new List<MenuItemData>();
+        private readonly List<MenuItemData> _lockedMenus = new List<MenuItemData>();
+
         private UI.InGameSettingsController _settings;
         private Scripts.Home_Entrance _home; // 방 안에서는 Tab을 가구 주문 창(RoomShopUI)에 양보한다
+        private Scripts.SupplyOrderUI _supplyOrder; // 재료 신청 창이 떠 있는 동안에는 Tab을 막는다
 
         private void Awake()
         {
@@ -79,6 +114,7 @@ namespace Gameplay
             // ESC 설정창 상태를 매 프레임 확인해야 하므로 Find는 여기서 한 번만 수행한다
             _settings = FindFirstObjectByType<UI.InGameSettingsController>();
             _home = FindFirstObjectByType<Scripts.Home_Entrance>();
+            _supplyOrder = FindFirstObjectByType<Scripts.SupplyOrderUI>();
 
             if (_burgerMenus == null || _burgerMenus.Length == 0)
             {
@@ -100,6 +136,17 @@ namespace Gameplay
                 return;
             }
 
+            // 재료 신청 창(COOK팡 태블릿)이 떠 있는 동안에도 Tab을 소비하지 않는다.
+            // 태블릿 뒤에 책이 펼쳐진 채 남으면 Tab이 막혀 되돌릴 수 없으므로 함께 덮는다.
+            if (_supplyOrder != null && _supplyOrder.IsOpen)
+            {
+                if (_isOpen)
+                {
+                    SetBookOpen(false);
+                }
+                return;
+            }
+
             // 내 방 안에서는 같은 Tab이 가구 주문 창 몫이다 — 여기서 입력을 소비하지 않고 넘긴다.
             // (방으로 들어가는 전환은 암전 중에 일어나므로 책이 펼쳐진 채 넘어갈 일은 없다)
             if (_home != null && _home.IsInRoom)
@@ -110,7 +157,34 @@ namespace Gameplay
             if (Input.GetKeyDown(_toggleKey))
             {
                 SetBookOpen(!_isOpen);
+                return;
             }
+
+            // 펼쳐진 동안 좌우 방향키로 장을 넘긴다 (화살표 클릭과 같은 동작)
+            if (_isOpen)
+            {
+                if (Input.GetKeyDown(KeyCode.RightArrow))
+                {
+                    TurnPage(+1);
+                }
+                else if (Input.GetKeyDown(KeyCode.LeftArrow))
+                {
+                    TurnPage(-1);
+                }
+            }
+        }
+
+        // 정적 플래그는 씬을 넘어 살아남으므로, 책이 펼쳐진 채 씬이 내려가면
+        // 다음 씬에서 F가 영구히 막힌다. 비활성화 시점에 반드시 내려준다.
+        private void OnDisable()
+        {
+            // 책을 편 채로 씬이 내려가면 커서가 풀린 상태로 남으므로 되돌린다
+            if (_isOpen)
+            {
+                _isOpen = false;
+                SetPlayerControlLocked(false);
+            }
+            IsBookOpen = false;
         }
 
         /// <summary>ESC 설정 팝업이 화면에 떠 있는지 — 참조가 없는 씬(홈 등)에서는 항상 false.</summary>
@@ -127,10 +201,15 @@ namespace Gameplay
                 return;
             }
             _isOpen = open;
+            IsBookOpen = open;
+
+            // 펼친 동안에도 커서는 잠긴 채로 둔다 (장 넘김은 좌우 방향키)
+            SetPlayerControlLocked(open);
 
             // 덮는 애니메이션이 진행 중이라면 캔버스가 아직 살아 있으므로 재조립 없이 그대로 되돌린다
             if (open && _canvas == null)
             {
+                _page = 0; // 펼 때는 항상 첫 장부터
                 BuildBook();
 
                 if (_crosshair != null)
@@ -151,6 +230,201 @@ namespace Gameplay
             _animRoutine = StartCoroutine(AnimateBook(open));
         }
 
+        // ─────────────────────── 페이지 넘기기 ───────────────────────
+
+        /// <summary>
+        /// 현재 페이지(_page)의 메뉴 줄만 다시 그린다.
+        /// 책 프레임은 그대로 두고 내용 컨테이너의 자식만 갈아끼우므로 펼침 연출이 다시 재생되지 않는다.
+        /// </summary>
+        private void RefreshPage()
+        {
+            if (_leftRows == null || _rightRows == null)
+            {
+                return;
+            }
+
+            for (int i = _leftRows.childCount - 1; i >= 0; i--) Destroy(_leftRows.GetChild(i).gameObject);
+            for (int i = _rightRows.childCount - 1; i >= 0; i--) Destroy(_rightRows.GetChild(i).gameObject);
+
+            int start = _page * ROWS_PER_PAGE;
+            float rowWidth = _pageWidth - 60f;
+            float textX = 30f + rowWidth * 0.5f;
+
+            // 왼쪽: 해금된 메뉴 — 한 메뉴 = 한 줄(줄바꿈 금지).
+            // 글자는 칸 중앙, 괘선은 칸 바닥에 놓아 위아래 여백이 항상 ROW_STEP의 절반으로 같아진다.
+            int unlockedShown = 0;
+            for (int i = 0; i < ROWS_PER_PAGE && start + i < _unlockedMenus.Count; i++)
+            {
+                MenuItemData menu = _unlockedMenus[start + i];
+                float y = LEFT_LIST_TOP - (i + 0.5f) * ROW_STEP;
+                CreatePageRule(_leftRows, LEFT_LIST_TOP - (i + 1f) * ROW_STEP, rowWidth, COLOR_RULE);
+                CreateText(_leftRows, $"<b>{menu.displayName}</b>   {RecipeBoard.BuildIngredientLine(menu)}",
+                    26, FontStyle.Normal, ink, new Vector2(0f, 1f), new Vector2(textX, y),
+                    new Vector2(rowWidth, ROW_STEP), TextAnchor.MiddleLeft, true);
+                unlockedShown++;
+            }
+            if (unlockedShown == 0)
+            {
+                // 아직 이 장까지 채울 레시피가 없다 — 오른쪽 면과 같은 표기로 통일한다
+                CreateText(_leftRows, "COMING SOON..", 32, FontStyle.BoldAndItalic, lockedGray,
+                    new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(rowWidth, 46f), TextAnchor.MiddleCenter);
+            }
+
+            // 오른쪽: 아직 잠긴 메뉴 — 이름까지 "??? 버거"로 가려 예측할 수 없게 한다
+            int lockedShown = 0;
+            for (int i = 0; i < ROWS_PER_PAGE && start + i < _lockedMenus.Count; i++)
+            {
+                float y = RIGHT_LIST_TOP - (i + 0.5f) * ROW_STEP;
+                CreateText(_rightRows, $"<b>??? 버거</b>   {MenuUnlocks.GetUnlockDay(_lockedMenus[start + i])}일차 해금",
+                    26, FontStyle.Normal, lockedGray, new Vector2(0f, 1f), new Vector2(textX, y),
+                    new Vector2(rowWidth, ROW_STEP), TextAnchor.MiddleLeft, true);
+                lockedShown++;
+            }
+            if (lockedShown == 0)
+            {
+                CreateText(_rightRows, "COMING SOON..", 32, FontStyle.BoldAndItalic, lockedGray,
+                    new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(rowWidth, 46f), TextAnchor.MiddleCenter);
+            }
+
+            // 장이 하나뿐이면 화살표를 아예 감추고, 양 끝에서는 흐리게 해 더 넘길 수 없음을 알린다
+            SetArrowState(_prevButton, _pageCount > 1, _page > 0);
+            SetArrowState(_nextButton, _pageCount > 1, _page < _pageCount - 1);
+        }
+
+        /// <summary>페이지를 delta만큼 이동한다. 범위를 벗어나거나 넘김 연출 중이면 무시한다.</summary>
+        private void TurnPage(int delta)
+        {
+            int next = Mathf.Clamp(_page + delta, 0, _pageCount - 1);
+            if (next == _page || _pageTurnRoutine != null)
+            {
+                return;
+            }
+            _page = next;
+            _pageTurnRoutine = StartCoroutine(AnimatePageTurn(delta));
+        }
+
+        /// <summary>
+        /// 종이 한 장이 제본선을 축으로 넘어가는 연출.
+        /// 표지 넘김과 같은 원리다 — 직교 투영에서 회전하는 평면의 가로 폭은 cos θ에 비례하므로,
+        /// pivot을 제본선에 두고 localScale.x를 cos θ로 두면 "세워졌다 반대편에 눕는" 움직임이 된다.
+        /// θ가 90°를 지나는 순간(=폭 0, 종이가 화면에서 사라진 순간) 페이지 내용을 갈아끼운다.
+        /// </summary>
+        private IEnumerator AnimatePageTurn(int delta)
+        {
+            RectTransform cover = _flipCover != null ? _flipCover.parent as RectTransform : null;
+            if (cover == null)
+            {
+                RefreshPage();
+                _pageTurnRoutine = null;
+                yield break;
+            }
+
+            float pageHeight = BOOK_HEIGHT - PAGE_VERT * 2f;
+            bool forward = delta > 0;   // 다음 장 = 오른쪽 종이가 왼쪽으로 넘어간다
+
+            RectTransform sheet = CreateRect("FlipPage", cover, new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(_pageWidth, pageHeight));
+            sheet.gameObject.AddComponent<Image>().color = COLOR_PAPER;
+            sheet.SetAsLastSibling();   // 넘어가는 동안은 양쪽 페이지 위에 그려진다
+
+            bool swapped = false;
+            float t = 0f;
+            while (t < 1f)
+            {
+                // 넘기는 도중 책이 덮여 캔버스가 사라졌으면 즉시 중단한다
+                if (_canvas == null || sheet == null)
+                {
+                    _pageTurnRoutine = null;
+                    yield break;
+                }
+
+                t = Mathf.Min(1f, t + Time.unscaledDeltaTime / PAGE_TURN_SECONDS);
+
+                // 절반을 지나면 종이가 반대편으로 넘어간 것 — 내용을 바꾸고 축도 반대쪽으로 옮긴다
+                bool onSource = t < 0.5f;
+                bool sheetOnRight = forward ? onSource : !onSource;
+                sheet.pivot = new Vector2(sheetOnRight ? 0f : 1f, 0.5f);
+                sheet.anchoredPosition = new Vector2(sheetOnRight ? SPINE_HALF : -SPINE_HALF, 0f);
+
+                if (!swapped && t >= 0.5f)
+                {
+                    RefreshPage();
+                    swapped = true;
+                }
+
+                // 0→90°(폭 1→0), 90°→180°(폭 0→1)
+                float angle = t * 180f;
+                sheet.localScale = new Vector3(Mathf.Abs(Mathf.Cos(angle * Mathf.Deg2Rad)), 1f, 1f);
+                yield return null;
+            }
+
+            Destroy(sheet.gameObject);
+            _pageTurnRoutine = null;
+        }
+
+        /// <summary>페이지 하단 모서리의 넘기기 화살표를 만든다.</summary>
+        private Button CreatePageArrow(RectTransform page, string glyph, int delta, Vector2 corner)
+        {
+            // corner (0,1)=좌하단 쪽, (1,1)=우하단 쪽 — x만 좌우 구분에 쓴다
+            float x = corner.x < 0.5f ? 54f : _pageWidth - 54f;
+            RectTransform rect = CreateRect("PageArrow", page, new Vector2(0f, 0f),
+                new Vector2(x, 52f), new Vector2(64f, 64f));
+            var image = rect.gameObject.AddComponent<Image>();
+            image.color = new Color(0f, 0f, 0f, 0f); // 클릭 판정만 담당하는 투명 배경
+
+            var button = rect.gameObject.AddComponent<Button>();
+            button.targetGraphic = image;
+            button.onClick.AddListener(() => TurnPage(delta));
+
+            CreateText(rect, glyph, 44, FontStyle.Bold, ink,
+                new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(64f, 64f), TextAnchor.MiddleCenter);
+            return button;
+        }
+
+        /// <summary>화살표의 표시 여부와 활성 상태(흐림)를 설정한다.</summary>
+        private static void SetArrowState(Button button, bool visible, bool enabled)
+        {
+            if (button == null)
+            {
+                return;
+            }
+            button.gameObject.SetActive(visible);
+            button.interactable = enabled;
+            var text = button.GetComponentInChildren<Text>();
+            if (text != null)
+            {
+                text.color = enabled ? ink : new Color(ink.r, ink.g, ink.b, 0.25f);
+            }
+        }
+
+        /// <summary>클릭을 받으려면 EventSystem이 필요하다 (재료 신청 UI와 동일 규약).</summary>
+        private static void EnsureEventSystem()
+        {
+            if (FindFirstObjectByType<UnityEngine.EventSystems.EventSystem>() == null)
+            {
+                var go = new GameObject("EventSystem");
+                go.AddComponent<UnityEngine.EventSystems.EventSystem>();
+                go.AddComponent<UnityEngine.EventSystems.StandaloneInputModule>();
+            }
+        }
+
+        /// <summary>책을 여닫을 때의 커서 처리 — 펼친 동안에도 마우스 커서를 띄우지 않는다.</summary>
+        private void SetPlayerControlLocked(bool bookOpen)
+        {
+            // 다른 UI가 커서를 쥔 채로 책이 닫히는 경우(설정창이 열려서 책을 덮는 등)
+            // 여기서 커서를 도로 잠그면 그 UI를 조작할 수 없게 된다 — 해제는 그쪽에 맡긴다
+            if (!bookOpen && (IsSettingsOpen() || (_supplyOrder != null && _supplyOrder.IsOpen)))
+            {
+                return;
+            }
+
+            // 책은 열람 전용이므로 커서를 풀지 않는다 — 장 넘김은 좌우 방향키가 담당한다.
+            // 이동 스크립트는 끄지 않는다 — 책을 펴도 걸어다닐 수 있던 기존 조작감을 지킨다.
+            // (마우스 시점 회전만 Player_Movement 쪽에서 IsBookOpen으로 막는다)
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+
         /// <summary>현재 진행도에서 목표(펼침 1 / 덮힘 0)까지 보간하고, 덮기 완료 시 캔버스를 파기한다.</summary>
         private IEnumerator AnimateBook(bool opening)
         {
@@ -168,8 +442,21 @@ namespace Gameplay
 
             if (!opening)
             {
+                // 페이지 넘김 연출이 남아 있으면 함께 정리한다 (캔버스와 함께 종이도 사라진다)
+                if (_pageTurnRoutine != null)
+                {
+                    StopCoroutine(_pageTurnRoutine);
+                    _pageTurnRoutine = null;
+                }
+
                 Destroy(_canvas.gameObject);
                 _canvas = null;
+                _leftPage = null;
+                _rightPage = null;
+                _leftRows = null;
+                _rightRows = null;
+                _prevButton = null;
+                _nextButton = null;
                 _canvasGroup = null;
                 _revealMask = null;
                 _flipCover = null;
@@ -226,18 +513,27 @@ namespace Gameplay
         private void BuildBook()
         {
             // 해금/잠김으로 나누고 해금 일차 순으로 정렬한다 (왼쪽 = 해금, 오른쪽 = 잠김)
-            var unlockedMenus = new List<MenuItemData>();
-            var lockedMenus = new List<MenuItemData>();
+            _unlockedMenus.Clear();
+            _lockedMenus.Clear();
             foreach (MenuItemData menu in _burgerMenus)
             {
                 if (menu == null)
                 {
                     continue;
                 }
-                (MenuUnlocks.IsUnlocked(menu) ? unlockedMenus : lockedMenus).Add(menu);
+                (MenuUnlocks.IsUnlocked(menu) ? _unlockedMenus : _lockedMenus).Add(menu);
             }
-            unlockedMenus.Sort((a, b) => MenuUnlocks.GetUnlockDay(a).CompareTo(MenuUnlocks.GetUnlockDay(b)));
-            lockedMenus.Sort((a, b) => MenuUnlocks.GetUnlockDay(a).CompareTo(MenuUnlocks.GetUnlockDay(b)));
+            _unlockedMenus.Sort((a, b) => MenuUnlocks.GetUnlockDay(a).CompareTo(MenuUnlocks.GetUnlockDay(b)));
+            _lockedMenus.Sort((a, b) => MenuUnlocks.GetUnlockDay(a).CompareTo(MenuUnlocks.GetUnlockDay(b)));
+
+            // 좌우 페이지 중 더 긴 쪽이 전체 장수를 정한다.
+            // 최소 2장을 보장해 초반(메뉴가 적을 때)에도 넘길 수 있게 한다 —
+            // 뒷장은 아직 채워지지 않은 "해금 예정" 면으로 남는다.
+            _pageCount = Mathf.Max(2, Mathf.CeilToInt(
+                Mathf.Max(_unlockedMenus.Count, _lockedMenus.Count) / (float)ROWS_PER_PAGE));
+            _page = Mathf.Clamp(_page, 0, _pageCount - 1);
+
+            EnsureEventSystem(); // 화살표 버튼 클릭 처리용
 
             var canvasGo = new GameObject("RecipeBookCanvas");
             canvasGo.transform.SetParent(transform, false);
@@ -282,13 +578,14 @@ namespace Gameplay
             float pageHeight = BOOK_HEIGHT - PAGE_VERT * 2f;
             float pageOffsetX = SPINE_HALF + pageWidth * 0.5f;
 
-            Color ink = new Color(0.24f, 0.20f, 0.16f);
-            Color inkSoft = new Color(0.52f, 0.46f, 0.40f);
 
             RectTransform leftPage = CreatePanel("PageLeft", cover,
                 new Vector2(-pageOffsetX, 0f), new Vector2(pageWidth, pageHeight), COLOR_PAPER);
             RectTransform rightPage = CreatePanel("PageRight", cover,
                 new Vector2(pageOffsetX, 0f), new Vector2(pageWidth, pageHeight), COLOR_PAPER);
+            _leftPage = leftPage;
+            _rightPage = rightPage;
+            _pageWidth = pageWidth;
 
             // 넘어가는 앞표지 — 회전축(pivot)을 접힘선에 두고 책의 오른쪽 절반을 통째로 덮는다.
             // 좌우 페이지 다음·접힘선 앞에 끼워 두면 페이지를 덮으면서도 접힘선 아래로 지나간다
@@ -312,8 +609,6 @@ namespace Gameplay
             CreatePanel("Bookmark", cover, new Vector2(bookmarkX, -BOOK_HEIGHT * 0.5f - 34f),
                 new Vector2(22f, 128f), COLOR_BOOKMARK);
 
-            Color lockedGray = new Color(0.6f, 0.57f, 0.51f); // 종이 위 잠금 표시용 회색
-
             CreateText(leftPage, "레시피 북", 42, FontStyle.Bold, ink,
                 new Vector2(0.5f, 1f), new Vector2(0f, -56f), new Vector2(pageWidth - 60f, 54f), TextAnchor.MiddleCenter);
             CreateText(leftPage, "재료는 아래 → 위 순서", 24, FontStyle.Normal, inkSoft,
@@ -324,44 +619,23 @@ namespace Gameplay
             // 제목 아래 구분선 — 요리책의 목차처럼 머리말과 목록을 갈라 준다.
             // 이 y가 곧 목록이 시작되는 지점이라, 아래 줄 배치가 같은 값을 기준으로 계산한다
             // (예전엔 구분선 y와 첫 줄 y를 따로 하드코딩해서 첫 줄만 위 여백이 좁았다).
-            const float leftListTop = -132f;
-            const float rightListTop = -100f;
-            CreatePageRule(leftPage, leftListTop, pageWidth - 60f, COLOR_COVER);
-            CreatePageRule(rightPage, rightListTop, pageWidth - 60f, COLOR_RULE);
+            CreatePageRule(leftPage, LEFT_LIST_TOP, pageWidth - 60f, COLOR_COVER);
+            CreatePageRule(rightPage, RIGHT_LIST_TOP, pageWidth - 60f, COLOR_RULE);
 
-            // 왼쪽 페이지: 해금된 메뉴 전부 — 한 메뉴 = 한 줄(줄바꿈 금지).
-            // 한 줄은 높이 ROW_STEP의 칸이고, 글자는 칸 중앙 · 괘선은 칸 바닥에 놓는다.
-            // 그래서 "위 괘선~글자"와 "글자~아래 괘선" 여백이 항상 ROW_STEP의 절반으로 같아진다.
-            for (int i = 0; i < unlockedMenus.Count; i++)
-            {
-                float y = leftListTop - (i + 0.5f) * ROW_STEP;
-                // 괘선을 먼저 깔고 글자를 그 위에 얹는다 (겹칠 때 글자가 가려지지 않게)
-                CreatePageRule(leftPage, leftListTop - (i + 1f) * ROW_STEP, pageWidth - 60f, COLOR_RULE);
+            // 페이지를 넘길 때 갈아끼울 내용 컨테이너 — 페이지와 크기가 같아 좌표 규약이 그대로 유지된다
+            _leftRows = CreateRect("Rows", leftPage, new Vector2(0.5f, 0.5f), Vector2.zero,
+                new Vector2(pageWidth, pageHeight));
+            _rightRows = CreateRect("Rows", rightPage, new Vector2(0.5f, 0.5f), Vector2.zero,
+                new Vector2(pageWidth, pageHeight));
 
-                string line = $"<b>{unlockedMenus[i].displayName}</b>   {RecipeBoard.BuildIngredientLine(unlockedMenus[i])}";
-                CreateText(leftPage, line, 26, FontStyle.Normal, ink,
-                    new Vector2(0f, 1f), new Vector2(30f + (pageWidth - 60f) * 0.5f, y),
-                    new Vector2(pageWidth - 60f, ROW_STEP), TextAnchor.MiddleLeft, true);
-            }
+            _prevButton = CreatePageArrow(leftPage, "←", -1, new Vector2(0f, 1f));
+            _nextButton = CreatePageArrow(rightPage, "→", +1, new Vector2(1f, 1f));
 
-            // 오른쪽 페이지: 아직 잠긴 메뉴 — 이름까지 "??? 버거"로 가려 플레이어가 예측할 수 없게 한다
-            for (int i = 0; i < lockedMenus.Count; i++)
-            {
-                // 왼쪽과 같은 칸 규약 — 구분선 위치만 다르므로 첫 줄 여백이 좌우 페이지에서 일치한다
-                float y = rightListTop - (i + 0.5f) * ROW_STEP;
-                string line = $"<b>??? 버거</b>   {MenuUnlocks.GetUnlockDay(lockedMenus[i])}일차 해금";
-                CreateText(rightPage, line, 26, FontStyle.Normal, lockedGray,
-                    new Vector2(0f, 1f), new Vector2(30f + (pageWidth - 60f) * 0.5f, y),
-                    new Vector2(pageWidth - 60f, ROW_STEP), TextAnchor.MiddleLeft, true);
-            }
-            if (lockedMenus.Count == 0)
-            {
-                CreateText(rightPage, "COMING SOON..", 32, FontStyle.BoldAndItalic, lockedGray,
-                    new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(pageWidth - 60f, 46f), TextAnchor.MiddleCenter);
-            }
-
-            CreateText(rightPage, "새 메뉴는 다음 날 해금됩니다  ·  [Tab] 닫기", 22, FontStyle.Normal, inkSoft,
+            CreateText(rightPage, "새 메뉴는 다음 날 해금됩니다  ·  [← →] 넘기기  ·  [Tab] 닫기",
+                22, FontStyle.Normal, inkSoft,
                 new Vector2(0.5f, 0f), new Vector2(0f, 44f), new Vector2(pageWidth - 60f, 36f), TextAnchor.MiddleCenter);
+
+            RefreshPage();
 
             // 조립 직후에는 덮인 상태로 세워 두고, 펼침 연출이 첫 프레임부터 그려지게 한다
             _openProgress = 0f;

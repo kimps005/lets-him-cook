@@ -43,7 +43,9 @@ namespace Scripts
 
         private void Update()
         {
-            if (_itemPickup == null || _contents == null || !Input.GetKeyDown(INTERACT_KEY))
+            // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
+            if (_itemPickup == null || _contents == null || !Input.GetKeyDown(INTERACT_KEY) ||
+                Gameplay.RecipeBookUI.IsBookOpen)
             {
                 return;
             }

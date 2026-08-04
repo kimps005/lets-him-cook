@@ -52,6 +52,13 @@ namespace Scripts.UI
             ("CupEmpty", "빈 컵"),
             ("ServingTray", "트레이"),
             ("Mop", "대걸레"),
+            ("Furniture_Wallpaper", "벽지"),
+            ("Furniture_Floor", "바닥재"),
+            ("Furniture_Bed", "침대"),
+            ("Furniture_Desk", "책상"),
+            ("Furniture_Plant", "화분"),
+            ("Furniture_Rug", "러그"),
+            ("Furniture_TV", "TV"),
         };
 
         private VisualElement[] _slots;

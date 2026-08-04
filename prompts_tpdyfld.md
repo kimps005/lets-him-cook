@@ -1091,3 +1091,284 @@
   - `verticalOverflow = Overflow` — 한글 줄 높이가 박스를 넘어 글자가 통째로 사라지던 문제 방지
   - 카드 높이 190/간격 10 — 3행이 하단 합계 바에 물리지 않는 최대치로 실측 조정
   - TimeManager 시계 전용 배속 50 → **80** (씬 설정상 키는 F7이 아니라 **M**)
+
+---
+
+## 📌 12단계: 브랜딩 교체 · 아이콘 색 통일 · 청소 시스템 철거
+
+### 사용자 지시 프롬프트 원문
+> 메인메뉴씬의 로고이미지 이 두번째 사진 배경 지워서 로고 바꿔줘
+
+> ㅋㅋㅋ 이거 COOK마트 COOK팡으로 바꿔줘 쿠팡같이 ㅋㅋㅋ 근데 저작권에 안 걸리겠지..
+
+> 그리고 재료들이 너무 밝아보여 아 그리고 우리 전에 재료가 보관함에 들어갔다가 어두워지면 다시 재료를 집었을 때 어두운 색으로 인벤토리에 들어온다고 했던 말 기억나? 지금 트레이도 그래서 트레이도 인벤토리 색은 하나로 통일해줘. 글고 대걸레는 이제 집을 수 없게 해주고, 오염물 생기는것도 아예 지워줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (에셋 교체 시 GUID 보존)**: 새 로고를 별도 파일로 추가하지 않고 기존 `game_logo.png`에 덮어썼다. Unity의 참조는 경로가 아닌 `.meta`의 GUID로 걸리므로, 같은 파일에 쓰면 `MainMenu.unity`의 `m_Sprite` 참조가 자동 유지된다. 새 파일을 만들면 병합 불가능한 씬 YAML을 직접 수정해야 해서 팀 규칙(6-5)상 위험이 더 크다.
+- **ADR-2 (아이콘 색 통일 — 캐시 키 재정의)**: `ItemIconGenerator`의 캐시 키를 **GameObject 인스턴스 → 종류(정규화 이름)** 로 바꿨다. 개체별로 촬영하면 같은 물건도 촬영 시점의 씬 상태에 따라 다른 색으로 영구 고착된다. 종류당 1장만 찍어 공유하면 색 불일치가 구조적으로 불가능해진다. 부수적으로 촬영 횟수가 O(개체 수) → O(종류 수)로 줄어든다.
+- **ADR-3 (촬영 환경 결정화)**: 캐시 키만 바꾸면 "최초 1장이 어둡게 찍히면 전체가 어두워지는" 위험이 남는다. 그래서 촬영 시 씬 조명 잔재를 모두 차단했다 — 복제본 렌더러의 `lightmapIndex`/라이트프로브/리플렉션프로브 해제(정적 오브젝트가 베이크된 실내 조명을 물고 오는 경로), `_EMISSION` 해제(줍기 하이라이터 발광이 펄스 위상대로 섞이는 경로), 촬영 중 안개 off. 기존의 씬 라이트 off + 스튜디오 조명 교체와 합쳐 촬영 환경이 완전히 결정론적이 되었다.
+- **ADR-4 (씬 편집 방식 — 수작업 YAML)**: 오염물 스포너 제거 대상이 4개 씬이었는데, 에디터로 열어 저장하면 재직렬화로 diff가 폭증해 팀 규칙 6-5(씬 병합 불가)에 정면으로 걸린다. GameObject/Transform/MonoBehaviour 블록 3개와 부모 자식 목록 1줄만 스크립트로 제거해 **씬당 정확히 55줄 삭제**의 순수 삭제 diff를 만들었다. 파일별 개행(Maps/AI_Maps/ServeMode=LF, MainMenuBackground=CRLF)을 감지해 유지했다.
+- **ADR-5 (대걸레 비활성 방식)**: `Player_ItemPickup`에 이름 기반 예외 분기를 넣지 않고 `Mop.prefab`에서 `PickupableItem` 컴포넌트만 제거했다. 줍기 시스템은 컴포넌트 유무로 대상을 판정하는 구조라, 데이터(프리팹) 쪽을 고치는 것이 로직에 특수 케이스를 심는 것보다 결합도가 낮다. 모델은 소품으로 그대로 남는다.
+
+### 🕒 [2026-08-03 13:20] - 로고 교체 · COOK팡 · 아이콘 색 통일 · 대걸레/오염물 제거
+- **변경 목적**: 메인메뉴 로고 갱신, 재료 신청 UI 브랜딩 변경, 인벤토리 아이콘 색 불일치 해소, 사용하지 않는 청소(오염물) 시스템 철거
+- **수정/추가된 파일**:
+  - [game_logo.png](file:///C:/mainproject/Assets/game_logo.png) (수정 — 1380×742 투명 배경으로 교체, GUID 유지)
+  - [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정 — 상단바 문구)
+  - 재료 썸네일 PNG 11종 (수정 — 감광)
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정 — 캐시 키 + 촬영 결정화)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정 — TrayIconSync 등록 제거)
+  - ServeModeTrayIconSync.cs (삭제)
+  - [Mop.prefab](file:///C:/mainproject/Assets/Assets_Used/Mop.prefab) (수정 — PickupableItem 제거)
+  - Contamination.cs / ContaminationSpawner.cs / Player_MopCleaning.cs (삭제)
+  - [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab), [AI.prefab](file:///C:/mainproject/Assets/Prefabs/AI.prefab) (수정 — Player_MopCleaning 컴포넌트 제거)
+  - Maps / AI_Maps / MainMenuBackground / ServeMode .unity (수정 — CleaningSystem 오브젝트 제거)
+  - SI_Prop_SauceSpill_Red / _Yellow / SI_Prop_WaterSpill_01 .prefab (수정 — Contamination 컴포넌트 제거)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs), [TeleopReplayPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopReplayPlayer.cs) (수정 — 입력 차단 목록에서 Player_MopCleaning 제외)
+- **세부 변경점**:
+  - 로고: 불투명 bbox `(84,92)~(1464,834)` 크롭으로 여백 제거. 비율 1.885 → 1.860
+  - 상단바 `"  COOK  마트 — 재료 신청"` → `"  COOK팡 — 재료 신청"`
+  - 썸네일: 배경 `RGB(242,242,245)` 는 보존하고 오브젝트 픽셀만 0.82배. 경계 픽셀은 배경 색거리에 비례한 가중치로 부분 적용해 회색 테두리 방지 (예: 패티 윗면 `(255,211,172)` → `(209,173,141)`, R채널 클리핑 해소)
+  - `GetTypeKey()` 신설 — `"Potato (Clone)"`, `"ServingTray (1)"` 등 괄호 접미사를 벗겨 종류 키로 정규화
+  - `.materials`로 만든 사본은 렌더러 파괴 시 자동 회수되지 않으므로 촬영 후 명시적 파기(누수 차단)
+  - 트레이 적재 상태별 아이콘 재촬영 기능은 종류별 캐시와 상충하므로 제거 — 트레이는 항상 동일 아이콘
+- **잔여 사항**: `Assets/_Recovery/0.unity`(복구용 백업 씬)에 ContaminationSpawner 참조가 남아 있으나 빌드/작업 대상이 아니라 손대지 않음
+
+---
+
+## 📌 13단계: 썸네일 재촬영 · 레시피북 입력 게이트
+
+### 사용자 지시 프롬프트 원문
+> 음료가 왜이래!!!! 베이컨도 좀 색이 이상한디...? 너무 허얘
+
+> 그리고 저 창 떴을땐 탭(레시피북) 못 누르게 해줘.
+
+> 글고 레시피북 킨 상태에서도 F 못 누르게 해주고
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (후보정 포기 → 재촬영)**: 12단계에서 넣은 감광 후보정은 음료·베이컨에 통하지 않았다. 원인은 노출 부족이 아니라 **채널 클리핑**이었다 — 음료 컵 본체가 `(255,255,255)` 11,970px, 베이컨이 `(255,255,255)` 7,713px로 R·G 채널이 255에 붙어 정보가 이미 소실된 상태였다. 어떤 곱셈·감마 커브로도 분홍색을 복원할 수 없으므로, 3D 원본에서 노출을 낮춰 다시 찍는 것 외에는 답이 없다고 판단했다.
+- **ADR-2 (촬영 원본 = 씬의 실제 선반 재고)**: 프리팹을 직접 지목하는 대신 열린 Maps 씬에서 이름 접두사로 실제 선반 재고 오브젝트를 찾아 촬영했다. 프리팹 후보가 갈리는 항목(토마토는 Ingredients/Organic 두 종, 음료는 Drink/Cola/CupEmpty)에서 "플레이어가 실제로 보는 물건"과 썸네일이 어긋나지 않게 하기 위함이다. 확인 결과 음료의 정체는 **CupEmpty(흰 컵, 알베도 0.95)** 였고, 이것이 클리핑의 근본 원인이었다.
+- **ADR-3 (에디터 상태 오염 방지)**: 촬영 스크립트가 사용자가 열어 둔 Maps 씬을 더럽히지 않도록, 임시 카메라·조명·복제본을 전부 `HideFlags.HideAndDontSave`로 생성했다(직렬화 대상에서 제외). 씬 조명과 `RenderSettings`는 껐다가 같은 동기 블록 안에서 원복했다. 촬영 전후 `scene.isDirty`가 모두 False임을 확인했다.
+- **ADR-4 (노출값 0.65 채택)**: 디렉셔널 0.65/0.85 두 세트를 렌더해 클리핑률로 비교했다. 0.85는 빵·치즈가 따뜻해지지만 베이컨이 23.2% 재클리핑되어 사용자가 지적한 문제로 되돌아간다. 0.65에서 베이컨·패티·양파·빵 모두 클리핑 0%를 달성했고, 음료만 25%가 남지만 이는 흰 컵의 물리적 특성이라 형태 판독에는 지장이 없다. **지적된 항목을 지키는 쪽**으로 0.65를 택했다.
+- **ADR-5 (F 차단 = 정적 플래그 + 가드절)**: 프로젝트에 중앙 입력 매니저가 없고 F를 읽는 지점이 10개로 흩어져 있다(ESC 설정창조차 이동/카메라 컴포넌트만 끄고 F는 통과시킨다). 새 입력 시스템을 도입하는 대신 기존 `RoomDecor.IsPlacingFurniture` 관례를 따라 `RecipeBookUI.IsBookOpen` 정적 프로퍼티를 노출하고, 각 소비 지점에 조건 한 개씩만 추가했다. 정적 플래그는 씬을 넘어 살아남아 F가 영구 차단될 수 있으므로 `OnDisable`에서 반드시 내린다.
+
+### 🕒 [2026-08-03 14:05] - 재료 썸네일 재촬영 · 레시피북 열림 중 Tab/F 차단
+- **변경 목적**: 음료·베이컨 썸네일의 색 왜곡 해소, 재료 신청 창/레시피북이 떠 있는 동안의 입력 충돌 제거
+- **수정/추가된 파일**:
+  - 재료 썸네일 PNG 11종 (수정 — 씬 원본에서 재촬영, GUID/meta 유지)
+  - [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정 — IsBookOpen 정적 프로퍼티, SupplyOrderUI 열림 중 Tab 차단, OnDisable 초기화)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs), [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs), [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs), [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs), [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs), [ServingMat.cs](file:///C:/mainproject/Assets/Scripts/ServingMat.cs), [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs), [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs), [DeliveryBox.cs](file:///C:/mainproject/Assets/Scripts/DeliveryBox.cs), [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — F 가드절 각 1개소)
+- **세부 변경점**:
+  - 촬영 파라미터: 256×256, 배경 `RGB(242,242,245)`, 쿼터뷰 직교, 디렉셔널 0.65 / 주변광 1.0 / 안개 off / 라이트맵·프로브 해제
+  - 결과: 베이컨 `(212,165,144)` 분홍 줄무늬 복원, 패티 `(131,92,82)` 생고기색 복원, 음료는 빨대까지 형태 판독 가능
+  - 재료 원본 매핑 확정 — 치즈=`cheese`, 양파=`onion`, 토마토=`SI_Food_Organic_Tomato`, 음료=`CupEmpty`
+  - 재료 신청 창이 열려 있으면 Tab을 소비하지 않는다. 태블릿 뒤에 책이 남아 Tab이 막히는 교착을 막기 위해 이때 펼쳐진 책은 함께 덮는다
+  - `IngredientProcessor`는 그릴 자동 가공이 입력과 무관하게 계속 돌아야 하므로 상단 일괄 차단이 아니라 F 입력 지점 2곳에만 가드를 넣었다
+  - `SupplyKiosk`는 여는 분기만 막고 닫는 분기(F/ESC)는 열어 두었다 — 창이 뜬 상태를 되돌릴 길을 항상 보장
+  - 슬롯 선택(1~5)과 마우스 휠은 차단 대상에서 제외 (사용자 지시는 F 한정)
+
+---
+
+## 📌 14단계: 방 꾸미기 개선 — 회전/배치 버그 수정, 방 확장, 바닥재
+
+### 사용자 지시 프롬프트 원문
+> 이거 도는 각도를 좀 더 세세하게 해줘 일자로 되지가 않네 글고 버그 있다 가구 들은 상태로 다른 가구위에다가 f로 배치하려고 F 누르면 갑자기 다른 가구가 들어져. 글고 방 넓이 넓힐 수 있는것도 추가해주고, 벽지 구매하면 인벤토리에 지금 흰색으로 뜨는데 고른 색에 맞게 해줘. 그리고 바닥 색도 바꿀 수 있게 해주고, 인벤토리에 또 영어로 써져있는데 한국어로 바꿔줘
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (회전 — 스텝이 아니라 기준점이 문제)**: "일자로 안 된다"의 원인은 스텝 크기(15°)가 아니라 **초기값**이었다. `_ghostYaw`를 카메라의 임의 yaw로 잡은 뒤 15°씩 더하면 격자가 임의 오프셋 위에 놓여 0/90/180°에 영원히 도달하지 못한다. 초기값을 가장 가까운 90°로 스냅해 격자를 정각에 정렬하고, 그 위에서 스텝을 5°로 낮춰 미세 조정을 얹었다.
+- **ADR-2 (F 충돌 — 플래그로는 부족, 프레임 래치 필요)**: `RoomDecor`(실행순서 0)가 `PlaceFurnitureAtGhost` 안에서 `ClearGhost()`로 `IsPlacingFurniture`를 즉시 내리는데, `Player_ItemPickup`은 실행순서 150이라 **같은 프레임 뒤쪽**에서 이미 내려간 플래그를 보고 방금 놓은 가구를 도로 집는다. 상태 플래그만으로는 이 창을 막을 수 없어 `InteractConsumedThisFrame`(프레임 번호 래치)를 함께 뒀다. 또한 배치 중에는 `CurrentPickupCandidate` 양보 가드를 끄지 않으면 "놓으려던 F"가 조준한 가구를 집는 쪽으로 새어 나간다.
+- **ADR-3 (벽지 아이콘 — 13단계 회귀 수정)**: 13단계에서 아이콘 캐시 키를 종류(이름)로 바꿨는데, 벽지는 색이 달라도 전부 `Furniture_Wallpaper`라 **먼저 산 색의 아이콘이 모든 색에 고정**됐다. 키에 첫 렌더러의 재질 색을 붙여(`이름#R,G,B`) 해결했다. `sharedMaterial`은 인스턴스 재질이 꽂혀 있으면 그것을 돌려주므로 런타임 틴트가 그대로 반영되고, 틴트가 없는 물건(트레이·재료)은 색이 같아 종류 통합이 유지된다.
+- **ADR-4 (방 확장 — 상수를 런타임 값으로)**: `ROOM_HALF` 상수를 `RoomHalf` 프로퍼티로 바꾸고 확장 단계에서 유도했다. `ResolveAxis`가 static이라 프로퍼티에 접근할 수 없어 방 반폭을 인자로 넘기는 형태로 바꿨다. `IsInsideRoom`의 고정 마진(6m)도 함께 확장 연동했다 — 그대로 두면 넓힌 방의 바깥쪽에 놓은 가구가 "방 밖"으로 판정돼 저장에서 통째로 누락된다.
+- **ADR-5 (바닥재 — 씬 데이터 무수정)**: 상점 카탈로그는 씬에 직렬화된 배열이라 항목 추가가 곧 씬 diff다. 바닥재는 벽지 항목을 **런타임에 복제**해 카테고리와 이름만 바꾸는 방식으로 만들어 씬을 전혀 건드리지 않았다. 롤 프리팹·색 스와치·가격을 벽지와 공유하므로 나중에 색을 추가하면 벽지·바닥에 동시에 반영된다. 용도 구분은 생성 시 오브젝트 이름(`Furniture_Floor`)으로만 한다.
+- **ADR-6 (구 세이브 호환)**: `RoomSaveData`에 필드를 추가하면 JsonUtility가 구 세이브에서 필드 초기값을 그대로 남긴다. `floorColor`를 흰색으로 초기화하면 **기존 세이브의 바닥이 흰색으로 덮인다**. 알파 0을 "저장된 적 없음" 센티넬로 써서 구 세이브는 바닥을 건드리지 않게 했다.
+
+### 🕒 [2026-08-03 14:50] - 가구 회전/배치 수정 · 방 확장 5단계 · 바닥재 시공 · 인벤토리 한글화
+- **변경 목적**: 방 꾸미기 조작 버그 2건 수정, 벽지 아이콘 회귀 수정, 방 확장·바닥재 신규 기능, 인벤토리 표기 한글화
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 회전 스냅, F 래치, 방 확장, 바닥재 시공, 세이브 필드)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 바닥/방 확장 카테고리, 생성 항목, Buy 분기)
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정 — 캐시 키에 틴트 접미사)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 배치 중/소비된 F 양보)
+  - [Inventory_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정 — 가구 7종 한글명)
+- **세부 변경점**:
+  - 회전: 초기 yaw를 시선 방향의 최근접 90°로 스냅, `ROTATE_STEP` 15° → 5°
+  - 방 확장: 최대 5단계, 단계당 $300, 한 변 8.2m → 최대 18.2m (단계당 +2m). Lv0 계산값이 씬 원본(`wallCenter 4.40 / slab 9.40 / doorZ -4.03`)과 정확히 일치함을 검증
+  - 확장 시 바닥·천장 슬래브, 벽 4면의 위치·길이, 남쪽 벽의 문이 함께 이동한다
+  - 바닥재: 상점 "바닥" 탭 → 구매 → 바닥 조준 F 시공 (벽지와 동일 조작)
+  - 인벤토리 한글명: 벽지 / 바닥재 / 침대 / 책상 / 화분 / 러그 / TV
+- **미검증**: 플레이 모드 실행은 하지 않았다. 방 확장 시 벽/문의 실제 배치와 확장 후 문 통과 동작은 인게임 확인이 필요하다
+
+---
+
+## 📌 15단계: 플레이 분량 확정 — F7 배속 100배, 10일차 종료
+
+### 사용자 지시 프롬프트 원문
+> 아 f7? 눌렀을 때 시간 80배 빠르게 흐르는거 100배로 바꿔저ㅜ
+
+> 글고 지금 하루에 08시부터 18시까지 하면 현실 시간으로 몇분이지? 아니 일단은 Maps만 해줘.
+
+> 3일 하면 45분이니까... 10일까지로 만들까? 플레이 타임 총 2시간은 나오게
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (하루 길이 유지)**: 하루는 준비 5분(24배) + 영업 10분(48배) = 현실 15분, 마감은 취침 전까지 최대 5분이다. 10일이면 필수 150분으로 목표(2시간)를 30분 초과하지만, 사용자가 하루 길이를 줄이지 않고 15분을 유지하는 쪽을 택했다. 시간 수치는 손대지 않았다.
+- **ADR-2 (마지막 날은 다음날로 넘기지 않는다)**: `SleepToNextDay`는 `Day++` 직후 `SaveManager.SaveCurrentGame()`을 호출한다. 10일차 밤에 그대로 호출하면 **존재하지 않는 11일차가 세이브에 남아** 이어하기가 즉시 종료 상태로 시작한다. 그래서 마지막 날 밤에는 `SleepToNextDay` 자체를 건너뛰어 날짜·저장을 모두 동결하고 메인메뉴로 나간다.
+- **ADR-3 (정산서를 결과 화면으로 대용)**: 결과 화면은 나중에 만들기로 했으므로, 마지막 날은 셔터를 올리지 않고 정산서를 마지막 화면으로 남긴 뒤 페이드로 전환한다. 우상단 문구도 "슬롯 N 저장 완료" 대신 "10일차 영업 종료"로 바꿔, 저장하지 않았다는 사실이 화면과 어긋나지 않게 했다.
+- **ADR-4 (씬 수정 회피)**: `_mainMenuSceneName`을 새 SerializeField로 추가했는데, 씬 YAML에 없는 필드는 Unity가 C# 초기값("MainMenu")으로 역직렬화하므로 씬 파일을 건드리지 않고도 값이 들어간다. 빌드 세팅에 MainMenu 씬이 등록·활성 상태임을 확인했다.
+
+### 🕒 [2026-08-03 15:35] - F7 시계 배속 100배 · 10일차 종료 판정
+- **변경 목적**: 테스트용 시계 배속 상향, 플레이 분량을 10일로 확정
+- **수정/추가된 파일**:
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — `_debugClockFastMultiplier` 80 → 100, 1줄)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정 — `FINAL_DAY` 상수, `IsFinalDay` 프로퍼티)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 마지막 날 밤 분기, 메인메뉴 복귀, `_mainMenuSceneName` 필드)
+- **세부 변경점**:
+  - F7 시계 전용 배속 100배 (Maps만. AI_Maps·ServeMode는 코드 기본값 50 유지)
+  - `FINAL_DAY = 10` — 10일차 취침 시 날짜를 넘기지 않고 정산서를 보여준 뒤 페이드로 메인메뉴 복귀
+  - 마지막 날 우상단 문구를 "10일차 영업 종료"로 교체 (저장이 일어나지 않으므로)
+  - `ScreenFader`는 `Scripts.UI`가 아니라 전역 `UI` 네임스페이스라 `global::UI.ScreenFader`로 호출
+- **미구현/미검증**: 최종 결과 화면(총 매출·서빙 수 등)은 미작성. 플레이 모드로 10일차까지 진행한 실검증은 하지 않았다
+
+---
+
+## 📌 16단계: 신규 메뉴 2종 — 치킨(5일차) · 새우버거(6일차)
+
+### 사용자 지시 프롬프트 원문
+> 새우도 베이컨처럼 두개가 한 세트인거로 하고, 그릴에 구울 수 있게 해줘. 구우면 좀 더 빨간색으로 되게 해주고, 치킨도 두개가 한쌍으로 하자. 튀김기에 굽는거로 해줘. 그럼 치킨이랑 새우 배치를 좀 바꿔야될듯?
+
+> 아니 새우 버거 만들어줘. maps 나만 건드리고 있어. 새우버거 레시피는 번 + 새우 + 패티 + 양상추 + 양파 + 피클 + 번 이렇게 해줘.
+
+> 치킨은 그냥 치킨으로 하자
+
+> 5일차에 치킨, 6일차에 새우버거, 7일차에 쿠키, 8일차에 브라우니 하기로 했잖아
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (세트 = 프리팹 구조, 코드 아님)**: "두 개가 한 세트"를 수량 필드로 표현하지 않고 `BaconRaw.prefab`의 기존 규약(루트에 `PickupableItem` 1개 + 자식 메시 2개)을 그대로 복제했다. 줍기·가공·수납은 전부 "루트 1개 = 아이템 1개"를 전제로 동작하므로, 데이터(프리팹) 쪽에서 세트를 표현하면 `Player_ItemPickup`/`IngredientProcessor`/`IngredientBin` 어디에도 특수 분기가 필요 없다. 세트 1개가 곧 재고 1, 가공 1회, 수납 1개다.
+- **ADR-2 (색 변경 = 아틀라스 텍스처 부분 복제)**: SimpleShopInteriors 프랍은 전부 공용 아틀라스 머티리얼을 쓴다. ① `_Color` 틴트 곱셈은 어둡게만 가능해 "생치킨을 허옇게"를 만들 수 없고, ② 단색 머티리얼 교체는 치킨 다리의 **뼈(밝은 베이지)까지 살 색으로 덮는다**. 그래서 아틀라스 PNG를 복제한 뒤 해당 UV 영역 안에서 **살 색 판정(R>G>B, R−B>40, R<200)에 걸린 픽셀만** 치환했다. 뼈는 R≈G≈B라 판정에서 제외되어 원본 색을 유지한다. 명암 계조는 원본 밝기를 생닭색 대역으로 재매핑해 보존했다.
+- **ADR-3 (`Fried_` 접두사 충돌 — 사전 차단)**: 히터 포장대의 조건이 `sourceNamePrefix: Fried_`로 넓어, 튀긴 치킨(`Fried_Chicken`)을 히터에 넣으면 감자튀김 포장(`Packed_Fries`)으로 둔갑한다. 씬의 히터 조건과 `InteractionSystem.ITEM_TABLE`의 `("fries", "Fried_")`를 **둘 다 `Fried_PotatoFried`로 좁혔다**. 세 씬(Maps/AI_Maps/ServeMode)의 튀김기가 모두 같은 `PotatoFried.prefab`(guid 9a76a5d0…)을 쓰는 것을 확인해, 이 축소가 AI 학습용 씬의 감자튀김 흐름을 깨지 않음을 검증했다.
+- **ADR-4 (치킨 = 조립 메뉴가 아니라 기계 조리 메뉴)**: 치킨을 버거 재료로 넣지 않고 감자튀김·콜라와 같은 경로(`ServingTray._machineMenus`)에 얹었다. 덕분에 `IngredientType`에 Chicken을 추가할 필요도, 재료통 칸을 만들 필요도 없다. 부수 효과로 `Customer.ChooseOrderItems`의 세트 판정(`ingredients.Count > 0`이면 버거)에서 치킨이 자동 제외되어 **단품으로만 주문**된다 — AI가 모르는 조합이 나오지 않아야 한다는 제약과도 맞는다.
+- **ADR-5 (재료통 10칸 — 카운터 폭이 진짜 제약)**: 진열대 9칸이 간격 0.75로 x −3~+3에 꽉 차 있고 부모 카운터 폭은 6.938m(±3.469)다. 10번째 칸을 x=3.75에 붙이면 상판 밖(월드 16.25 vs 상판 끝 15.969)으로 나간다. 간격을 0.69로 좁히고 칸 콜라이더 폭을 0.70→0.65로 줄여 10칸이 9.070~15.930에 들어가게 했다(상판 안, 칸 사이 0.04 여유로 조준 구분 유지). 새우 칸은 육류 그룹(패티·베이컨) 옆에 두어 `RecipeBoard.DISPLAY_ORDER`(재료통 진열 순서와 일치시키는 규약)와 함께 갱신했다.
+- **ADR-6 (선반 배치 — 마리 수 보존)**: 세트로 묶으면 한 자리 폭이 2배가 된다. 재고량(마리 수)을 유지하는 쪽을 택해 새우 8열×2단(16마리) → **4열×2단 8세트**, 치킨 6열×2단(12마리) → **3열×2단 6세트**로 열 수를 절반으로 줄이고 간격을 2배로 벌렸다. 실측 결과 세트 폭(새우 0.461 / 치킨 0.505)이 열 간격(0.52 / 0.65)과 선반 깊이(0.54) 안에 들어오고, `ShelfSlot`의 세로줄 판정 반경(0.25)보다 열 간격이 커서 줄 구분도 유지된다.
+
+### 🕒 [2026-08-03 17:07] - 새우/치킨 세트화 · 그릴/튀김기 가공 · 치킨·새우버거 메뉴 등록
+- **변경 목적**: 새우·치킨을 베이컨과 같은 2개 1세트 재료로 만들고 각각 그릴/튀김기 가공을 붙인 뒤, 치킨(단품)과 새우버거(조립 메뉴)를 판매 메뉴로 등록
+- **수정/추가된 파일**:
+  - [SimpleShopInterior_ChickenRaw.png](file:///C:/mainproject/Assets/Assets_Used/SimpleShopInterior_ChickenRaw.png), [SimpleShopInterior_ShrimpCooked.png](file:///C:/mainproject/Assets/Assets_Used/SimpleShopInterior_ShrimpCooked.png) (신규 — 아틀라스 부분 복제)
+  - [M_ChickenRaw.mat](file:///C:/mainproject/Assets/Assets_Used/M_ChickenRaw.mat), [M_ShrimpCooked.mat](file:///C:/mainproject/Assets/Assets_Used/M_ShrimpCooked.mat) (신규)
+  - [ShrimpRaw.prefab](file:///C:/mainproject/Assets/Assets_Used/ShrimpRaw.prefab), [Shrimp.prefab](file:///C:/mainproject/Assets/Assets_Used/Shrimp.prefab), [ChickenRaw.prefab](file:///C:/mainproject/Assets/Assets_Used/ChickenRaw.prefab), [Chicken.prefab](file:///C:/mainproject/Assets/Assets_Used/Chicken.prefab) (신규 — 2개 1세트)
+  - [Menu_ShrimpBurger.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_ShrimpBurger.asset), [Menu_Chicken.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_Chicken.asset) (신규)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 선반 재배치, 가공대 레시피 3건, 재료통 10칸, 트레이 11개, 주문 후보, 레시피판/북)
+  - [MenuItemData.cs](file:///C:/mainproject/Assets/_Project/Scripts/Data/MenuItemData.cs) (수정 — `IngredientType.Shrimp`)
+  - [MenuUnlocks.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MenuUnlocks.cs) (수정 — chicken 5일차, burger_shrimp 6일차)
+  - [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs) (수정 — 재료 테이블, 새우버거 레시피, 원물 안내)
+  - [InteractionSystem.cs](file:///C:/mainproject/Assets/Scripts/InteractionSystem.cs) (수정 — 아이템 ID 4종, fries 매핑 축소)
+  - [RecipeBoard.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBoard.cs) (수정 — 표기 순서·한글명)
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — 새우 $1.2 / 치킨 $1.5 원가)
+- **세부 변경점**:
+  - 조리 흐름: 생새우(선반) → 그릴 3초 → `Cooked_Shrimp` → 재료통 "구운 새우" → 조립 / 생치킨(선반) → 튀김기 3초 → `Fried_Chicken` → 트레이 직접 적재
+  - 새우버거 = 번아래+새우+패티+양상추+양파+피클+번위, $22, 조리 14초 (레시피 6종 → 7종)
+  - 치킨 = 재료 없는 기계 조리 메뉴, $10, 조리 6초
+  - 선반: 새우 4열×2단(x ±0.26/±0.78), 치킨 3열×2단(x −0.65/0/+0.65). 단 높이(y)는 기존 값 유지
+  - 재료통 진열: 번아래·번위·패티·베이컨·**새우**·양상추·양파·피클·토마토·치즈 (간격 0.69, 콜라이더 폭 0.65)
+  - 정적 검증 통과: 그릴/튀김기 산출 이름 → 재료통 수납 → 조립대 재료 인식(`Cooked_Shrimp`→새우) → 새우버거 판정 → 트레이 기대 이름(`Burger_새우버거`/`Fried_Chicken`) → 해금일(5/6일차). 클래식버거 판정 회귀 없음
+- **미검증/잔여**: 플레이 모드 실행 검증은 하지 않았다(에디트 모드 정적 검증만). AI_Maps·ServeMode 씬은 의도적으로 손대지 않았다(치킨·새우가 없어 히터 조건 축소가 불필요). 4일차 이전 맵에도 새우·치킨 **모델은 선반에 상시 노출**된 상태다 — 해금일 전 비활성화가 필요하면 별도 작업. 쿠키(7일차)·브라우니(8일차)는 미착수
+
+### 🕒 [2026-08-03 17:35] - 세트 조각 배치 교정 · 레시피북 마우스 커서 제거
+- **변경 목적**: 새우 세트의 두 마리가 벌어져 보이고 치킨 두 다리가 겹쳐 한 덩어리로 뭉개지는 문제, 레시피북을 펴면 마우스 커서가 뜨는 문제
+- **수정/추가된 파일**:
+  - [ShrimpRaw.prefab](file:///C:/mainproject/Assets/Assets_Used/ShrimpRaw.prefab), [Shrimp.prefab](file:///C:/mainproject/Assets/Assets_Used/Shrimp.prefab) (수정 — 조각 간격 ±0.115→±0.075, 회전 15/−15→10/16으로 같은 방향 정렬)
+  - [ChickenRaw.prefab](file:///C:/mainproject/Assets/Assets_Used/ChickenRaw.prefab), [Chicken.prefab](file:///C:/mainproject/Assets/Assets_Used/Chicken.prefab) (수정 — 두 다리를 x축 겹침에서 z축 앞뒤 나란히로: 위치 z ±0.075, 회전 68/74)
+  - [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정 — `SetPlayerControlLocked`가 펼침 상태에서도 커서를 잠근 채 유지)
+- **세부 변경점**:
+  - 치킨은 다리 길이축(로컬 z 0.374)이 회전 40°/50°에서 서로 파고들어 실루엣이 하나로 합쳐졌다. 회전을 70° 부근(길이축이 선반 가로와 나란해지는 각도)으로 바꾸고 오프셋을 깊이 방향으로 돌려 두 다리가 평행하게 놓이도록 했다
+  - 교정 후 실측: 새우 세트 가로 0.374(열간격 0.52) / 치킨 세트 가로 0.396·깊이 0.395(선반 깊이 0.54) — 모두 여유 안
+  - 레시피북은 좌우 방향키로 장을 넘길 수 있어(기존 구현) 커서 없이도 조작에 지장이 없다. 화살표 버튼은 페이지 잔량 표시로 남지만 클릭 대상은 아니게 된다
+
+### 🕒 [2026-08-03 17:48] - 생치킨 색 재조정 (순백 → 생닭 분홍빛)
+- **변경 목적**: 생치킨이 순백에 가까워 조명 아래에서 플라스틱처럼 보이는 문제
+- **수정/추가된 파일**: [SimpleShopInterior_ChickenRaw.png](file:///C:/mainproject/Assets/Assets_Used/SimpleShopInterior_ChickenRaw.png) (수정 — 원본 아틀라스에서 재생성, GUID 유지)
+- **세부 변경점**:
+  - 살 색 매핑을 `(226,203,190)~(248,227,215)` → `(203,165,155)~(230,193,183)`으로 낮췄다. 이전 값은 텍스처 단계에서 이미 밝아 조명·앰비언트를 받으면 흰색으로 클리핑됐다
+  - R−G 차 약 38을 남겨 분홍빛 생고기 톤을 유지했다. 뼈(R≈G≈B) 판정 제외는 그대로라 뼈 색은 원본 유지
+  - 변환은 반드시 **원본 아틀라스**에서 다시 수행한다 — 이미 변환된 파일에 재적용하면 살 판정(R<200)에 걸리지 않아 색이 누적되지 않는다
+
+### 🕒 [2026-08-03 17:56] - 생치킨 색 재조정 (노란기 추가·명도 하향)
+- **변경 목적**: 분홍빛 생닭색이 옅어 노란기를 더하고 더 진하게 해달라는 요청
+- **수정/추가된 파일**: [SimpleShopInterior_ChickenRaw.png](file:///C:/mainproject/Assets/Assets_Used/SimpleShopInterior_ChickenRaw.png) (수정 — 원본 아틀라스에서 재생성, GUID 유지)
+- **세부 변경점**:
+  - 살 색 `(203,165,155)~(230,193,183)` → `(188,158,118)~(215,185,143)`. B 채널을 약 37 낮춰 노란기를 넣고 R을 15 낮춰 전체 명도를 내렸다
+  - 채널 차이 R−G 30 / G−B 40 — 분홍 계열에서 황토·베이지 계열로 이동
+
+### 🕒 [2026-08-03 18:04] - 생치킨 색 재조정 (채도 상향 — 명도 하향 오적용 수정)
+- **변경 목적**: "더 진하게" 요청을 명도 하향으로 잘못 반영했던 것을 채도 상향으로 정정
+- **수정/추가된 파일**: [SimpleShopInterior_ChickenRaw.png](file:///C:/mainproject/Assets/Assets_Used/SimpleShopInterior_ChickenRaw.png) (수정 — 원본 아틀라스에서 재생성, GUID 유지)
+- **세부 변경점**:
+  - 살 색 `(188,158,118)~(215,185,143)` → `(215,170,105)~(240,197,130)`
+  - HSV 기준 S 0.37 → 0.51, V 0.74 → 0.84로 명도를 되돌리면서 채도만 올렸다 (색상 H는 35° 유지)
+  - 상한을 240에 두어 조명·앰비언트 합산 시 R 채널이 255로 클리핑되지 않게 했다 (초기 순백 사고와 같은 원인 회피)
+
+---
+
+## 📌 17단계: 새우 소지 각도 · 방 가구 재배치 회귀 수정 · 천장 높이 1.8배
+
+### 사용자 지시 프롬프트 원문
+> 새우도 너무 빨개.. 오히려 흰끼있다가 익은게 기존 익히기 전 색으로 하는게 나을 것 같은데
+
+> 새우가 손으로 집으면 각도가 바뀌는데 새우 각도 좀 그대로 해주고, 집에서 가구에 f 누르면 위치 수정할 수 있게 해줘. 있던 기능이 왜 없어졌나모르겠네 그리고 지금 천장이 너무 낮아서 집이 답답해 천장 좀 더 높여줘 지금 높이의 1.8배?
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (새우 색 구조 반전)**: 치킨과 같은 규약으로 통일했다 — **생 = 색을 바꾼 복제 텍스처, 익힘 = 원본 아틀라스**. 기존의 `M_ShrimpCooked`(빨강 강조)를 버리고 `M_ShrimpRaw`(흰기 도는 연분홍)를 새로 만들어 `ShrimpRaw.prefab`에 물리고, `Shrimp.prefab`은 원본 머티리얼로 되돌렸다. 쓰이지 않게 된 `M_ShrimpCooked.mat`·`SimpleShopInterior_ShrimpCooked.png`는 참조를 끊은 뒤 삭제했다.
+- **ADR-2 (`SaveAsPrefabAsset`이 씬 링크를 끊는다 — 사고 기록)**: `LoadPrefabContents` → 수정 → `SaveAsPrefabAsset`으로 프리팹을 덮어쓰면 **기존 씬 인스턴스의 프리팹 연결이 끊어진다**. 그 결과 프리팹 머티리얼을 바꿔도 씬 재고에 반영되지 않았고(생새우가 계속 주황), 검증에서 `IsPartOfPrefabInstance`가 14개 전부 false로 나왔다. 조각 배치처럼 **먼저 반영된 것처럼 보이는 변경도 있어 발견이 늦었다**. 대응: 프리팹을 수정하면 씬 재고를 지우고 `PrefabUtility.InstantiatePrefab`으로 다시 까는 것을 고정 절차로 삼는다. 이 과정에서 치킨 세트가 7개로 하나 늘어나 있던 중복도 함께 정리됐다.
+- **ADR-3 (가구 재배치 회귀 — 반대 방향 프레임 래치 누락)**: 빈손 F로 가구를 집으면 `Player_ItemPickup`(순서 150)이 집고, **같은 프레임에** `RoomDecor`(200)가 "손에 가구가 있다"고 보고 고스트를 세운 뒤 아직 살아 있는 그 F로 곧바로 도로 배치했다. 사용자에게는 "F를 눌러도 아무 일도 안 일어나는" 것으로 보인다. 14단계에서 방→줍기 방향 래치(`RoomDecor.InteractConsumedThisFrame`)만 만들고 **줍기→방 방향이 없었던 것이 원인**이다. `Player_ItemPickup.PickupConsumedThisFrame`(프레임 번호 래치)을 대칭으로 추가하고 `RoomDecor`가 F 처리 앞에서 확인하게 했다.
+- **ADR-4 (천장 높이 — 상수와 씬 값을 함께 올린다)**: 벽 높이는 코드 상수(`WALL_HEIGHT`)가 방 확장 때 다시 씌우고, 천장·조명의 y는 씬 값이 유지된다. 둘 중 하나만 고치면 확장하는 순간 원래 높이로 되돌아간다. 상수 4.5→8.1과 씬의 벽/천장/조명 y를 같이 올렸다. `IsInsideRoom`의 상한(y<8f)도 고정값이라 새 천장(8.1)보다 낮아져 `WALL_HEIGHT + 2f`로 연동했다 — 그대로 뒀다면 높은 곳에 놓은 가구가 "방 밖"으로 판정돼 저장에서 누락된다.
+
+### 🕒 [2026-08-03 18:30] - 새우 색 반전·각도 고정, 가구 F 재배치 복구, 천장 8.1m
+- **변경 목적**: 새우 색 규약을 치킨과 통일, 손에 든 새우 각도 고정, 방 가구 재배치 기능 복구, 실내 답답함 해소
+- **수정/추가된 파일**:
+  - [SimpleShopInterior_ShrimpRaw.png](file:///C:/mainproject/Assets/Assets_Used/SimpleShopInterior_ShrimpRaw.png), [M_ShrimpRaw.mat](file:///C:/mainproject/Assets/Assets_Used/M_ShrimpRaw.mat) (신규)
+  - M_ShrimpCooked.mat / SimpleShopInterior_ShrimpCooked.png (삭제 — 참조 없음)
+  - [ShrimpRaw.prefab](file:///C:/mainproject/Assets/Assets_Used/ShrimpRaw.prefab), [Shrimp.prefab](file:///C:/mainproject/Assets/Assets_Used/Shrimp.prefab) (수정 — 머티리얼 교체, 조각 회전 10°/16° → 0°)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — `PickupConsumedThisFrame` 정적 래치)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 줍기 소비 프레임 확인, `WALL_HEIGHT` 4.5→8.1, `IsInsideRoom` 상한 연동)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 선반 재고 14세트 재배치, PlayerRoom 벽/천장/조명 높이)
+- **세부 변경점**:
+  - 새우 두 마리의 조각 회전을 0으로 통일 — 손에 들었을 때 `uprightFacing`만 적용되므로 선반에서와 같은 각도로 보인다
+  - 방: 실내 높이 4.5m → 8.1m. 벽 scaleY 8.1·posY 4.05, 천장 y 8.25(아랫면 8.10), 조명 y 7.50(천장에서 0.6m 아래 관계 유지), 문(3.2m)은 그대로
+- **미검증**: 플레이 모드 실행 검증은 하지 않았다. 가구 F 재배치와 천장 높이는 인게임 확인이 필요하다
+
+### 🕒 [2026-08-04 14:53] - ServeMode 영역 변경 전면 원복 (작업 영역 침범 회수)
+- **변경 목적**: 12단계(오염물 시스템 철거) 작업이 손대면 안 되는 ServeMode 영역까지 일괄 적용된 것을 회수. 사용자가 말한 "충돌"은 Maps 씬 한정이었음
+- **수정/추가된 파일** (전부 HEAD 상태로 복원):
+  - [ServeMode.unity](file:///C:/mainproject/Assets/Scene/ServeMode.unity) (원복 — CleaningSystem 오브젝트 55줄 복구)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (원복 — TrayIconSync 등록 복구)
+  - [ServeModeTrayIconSync.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeTrayIconSync.cs) (복구 — 삭제 취소)
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (원복 — 종류별 캐시·촬영 결정화 철회, 오브젝트별 캐시로 복귀)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs), [TeleopReplayPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopReplayPlayer.cs) (원복 — 입력 차단 목록에 Player_MopCleaning 복구)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs), [Contamination.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Contamination.cs), [ContaminationSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/ContaminationSpawner.cs) (복구 — 삭제 취소)
+- **세부 변경점**:
+  - **원복 범위 판정**: ServeMode 씬/스크립트뿐 아니라 `ItemIconGenerator`(ServeMode의 `ServingCounterManager`가 호출)와 AI Teleop 2종도 침범 대상이었다. 공유 스크립트는 파일 경로가 ServeMode 밖이어도 ServeMode가 의존하면 침범으로 본다
+  - **스크립트 3종 복구가 필수인 이유**: `ServeMode.unity`의 CleaningSystem이 `ContaminationSpawner`를 참조하고(없으면 Missing Script), Teleop 2종이 `Player_MopCleaning`을 **컴파일 타임에** 참조한다. 씬만 되돌리면 깨진다
+  - **아이콘 통일 철회의 구조적 이유**: 종류별 캐시(`Dictionary<string, _>`)와 `ServeModeTrayIconSync`의 개체별 무효화(`Dictionary<GameObject, _>` 리플렉션)는 **동시에 성립할 수 없다**. TrayIconSync만 되살리면 캐스팅 실패로 자기 비활성화되므로 캐시 구조 자체를 되돌렸다
+  - **Maps 쪽은 유지**: `Mop.prefab`(PickupableItem 제거), 오염물 프리팹 3종, `Player.prefab`, `Maps.unity`, `MainMenuBackground.unity`의 변경은 그대로 둔다. 스크립트 파일이 되살아나도 컴포넌트는 붙어 있지 않으므로 Maps에서 오염물/대걸레 기능은 여전히 비활성
+  - **검증**: 대상 파일 전체 `git status` 무변경 확인, `ItemIconGenerator` 호출부 2곳이 모두 `GetIcon`(양쪽 버전에 존재)만 사용함 확인, `Player_MopCleaning`이 쓰는 `Player_ItemPickup.GetItemInSlot`/`HeldSlotIndex` 잔존 확인
+- **미결**: `AI_Maps.unity`·`AI.prefab`의 CleaningSystem/MopCleaning 제거는 ServeMode 영역 여부가 모호해 사용자 판단 대기 중
+
+### 🕒 [2026-08-04 15:10] - 청소 시스템 철거 범위를 Maps 씬으로 축소
+- **변경 목적**: "Maps 씬만 바뀌게 하라"는 지시에 따라, 12단계 작업이 건드린 다른 씬·공유 프리팹을 전부 원복
+- **수정/추가된 파일** (전부 HEAD 상태로 복원):
+  - [AI_Maps.unity](file:///C:/mainproject/Assets/Scene/AI_Maps.unity), [MainMenuBackground.unity](file:///C:/mainproject/Assets/Scene/MainMenuBackground.unity) (원복 — CleaningSystem 오브젝트 복구)
+  - [AI.prefab](file:///C:/mainproject/Assets/Prefabs/AI.prefab), [Player.prefab](file:///C:/mainproject/Assets/Prefabs/Player.prefab) (원복 — Player_MopCleaning 컴포넌트 복구)
+  - [SI_Prop_SauceSpill_Red.prefab](file:///C:/mainproject/Assets/Assets_Used/SI_Prop_SauceSpill_Red.prefab), [SI_Prop_SauceSpill_Yellow.prefab](file:///C:/mainproject/Assets/Assets_Used/SI_Prop_SauceSpill_Yellow.prefab), [SI_Prop_WaterSpill_01.prefab](file:///C:/mainproject/Assets/Assets_Used/SI_Prop_WaterSpill_01.prefab) (원복 — Contamination 컴포넌트 복구)
+- **세부 변경점**:
+  - **프리팹 원복이 기능 손실 없이 가능한 이유**: 오염물은 `ContaminationSpawner`만 생성하고, 그 스포너는 씬 오브젝트(CleaningSystem)로만 존재한다. Maps.unity에서 오브젝트를 지운 순간 Maps에는 오염물이 나올 경로가 없다. 따라서 스필 프리팹의 `Contamination` 컴포넌트는 되살려도 Maps 동작에 영향이 없다
+  - `Player_MopCleaning`도 `Update()` 첫 줄에서 `IsHoldingMop()` 아니면 즉시 return하고, 그 뒤 `FindNearestContamination()`이 null이면 또 return한다. Maps에 오염물이 없으므로 프리팹에 컴포넌트가 붙어 있어도 무동작이다
+  - **공유 프리팹의 구조적 한계 발견**: `Player.prefab`·`AI.prefab`·`Mop.prefab`은 GUID 참조 검색 결과 **Maps / AI_Maps / ServeMode 세 씬 모두**가 물고 있다. 프리팹을 고치는 방식은 원리적으로 "Maps만 변경"이 불가능하다
+  - 결과적으로 청소 철거의 잔여 변경은 `Maps.unity`(오브젝트 제거)와 `Mop.prefab`(PickupableItem 제거) 두 개다
+- **미결**: `Mop.prefab`은 ServeMode도 참조하므로 "Maps만" 원칙과 "대걸레 못 집게" 요구가 충돌한다. 사용자 판단 대기
+
+### 🕒 [2026-08-04 15:25] - Mop.prefab 유지 확정 (범위 정리 완료)
+- **변경 목적**: 대걸레 비활성이 ServeMode에 함께 적용되는 것을 사용자가 승인 — 파일 변경 없이 결정만 확정
+- **수정/추가된 파일**: 없음 (`Assets/Assets_Used/Mop.prefab` 현행 유지)
+- **세부 변경점**:
+  - 청소 철거 작업의 최종 잔여 변경은 [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity)(CleaningSystem 오브젝트 제거)와 [Mop.prefab](file:///C:/mainproject/Assets/Assets_Used/Mop.prefab)(PickupableItem 제거) 2개다
+  - **기록해 둘 함정**: `ServeMode.unity`는 diff가 0이지만 그 안의 Mop 프리팹 인스턴스 13개는 동작이 바뀐다. 프리팹 인스턴스는 원본을 실시간 참조하므로 **공유 프리팹 수정은 git diff에 드러나지 않는 씬 동작 변경을 만든다**. 작업 영역을 씬 단위로 나눌 때 프리팹은 그 경계를 넘는다는 점을 전제해야 한다
+  - 남은 위험은 `Mop.prefab`에 대한 동시 편집 병합 충돌 하나뿐이다 (프리팹도 씬과 같이 텍스트 병합 불가)

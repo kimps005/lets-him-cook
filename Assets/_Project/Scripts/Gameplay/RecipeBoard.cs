@@ -142,6 +142,7 @@ namespace Gameplay
             IngredientType.BunBottom,
             IngredientType.Patty,
             IngredientType.Bacon,
+            IngredientType.Shrimp,
             IngredientType.Lettuce,
             IngredientType.Onion,
             IngredientType.Pickle,
@@ -171,6 +172,7 @@ namespace Gameplay
                 case IngredientType.Onion: return "양파";
                 case IngredientType.Pickle: return "피클";
                 case IngredientType.Bacon: return "베이컨";
+                case IngredientType.Shrimp: return "새우";
                 default: return type.ToString();
             }
         }

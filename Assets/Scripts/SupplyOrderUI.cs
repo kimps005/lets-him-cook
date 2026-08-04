@@ -264,7 +264,7 @@ namespace Scripts
             RectTransform bar = CreateRect("TopBar", _panel, new Vector2(0.5f, 1f),
                 new Vector2(0f, -TOP_BAR_HEIGHT * 0.5f), new Vector2(pageWidth, TOP_BAR_HEIGHT));
             bar.gameObject.AddComponent<Image>().color = COLOR_BRAND;
-            CreateText(bar, "  COOK  마트 — 재료 신청", 30, FontStyle.Bold, Color.white,
+            CreateText(bar, "  COOK팡 — 재료 신청", 30, FontStyle.Bold, Color.white,
                 new Vector2(0.5f, 0.5f), new Vector2(20f, 0f), new Vector2(pageWidth - 40f, 44f), TextAnchor.MiddleLeft);
             CreateText(bar, "내일 아침 가게 앞 배달  ", 22, FontStyle.Normal, Color.white,
                 new Vector2(0.5f, 0.5f), new Vector2(-20f, 0f), new Vector2(pageWidth - 40f, 44f), TextAnchor.MiddleRight);

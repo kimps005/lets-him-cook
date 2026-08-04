@@ -9,7 +9,7 @@ namespace Scripts
     /// 트레이마다 동시에 하나의 조립이 진행될 수 있고, 번(위)을 올리는 순간 조립이 완성되어
     /// 완성 버거가 그 트레이의 슬롯에 적재된다 (이후 서빙 흐름은 기존 트레이 적재와 동일).
     /// 번(아래)는 한 조립에 하나만 — 같은 류의 번이 겹쳐 쌓이는 것을 막는다.
-    /// 완성 시 번 사이 속재료의 구성(종류·개수)을 레시피 6종과 대조해 일치하면 해당 버거 이름,
+    /// 완성 시 번 사이 속재료의 구성(종류·개수)을 레시피 7종과 대조해 일치하면 해당 버거 이름,
     /// 아니면 "이상한버거"가 되고 (속재료 순서는 무관, 번은 아래/위 규격 필수),
     /// 스택 전체가 하나의 PickupableItem으로 합쳐져 F 한 번에 햄버거 하나로 들 수 있다.
     /// 자기 구역 콜라이더는 트레이 조준을 가로채므로 시작 시 전부 끈다 —
@@ -44,6 +44,7 @@ namespace Scripts
             ("SI_Food_Ingredients_BunTop", TOP_BUN_KEY),
             ("Cooked_meat-patty", "패티"),
             ("Cooked_Bacon", "베이컨"),
+            ("Cooked_Shrimp", "새우"),
             ("Sliced_SI_Food_Ingredients_Cheese", "치즈"),
             ("Sliced_SI_Food_Ingredients_Tomato", "토마토"),
             ("SI_Food_Ingredients_Lettuce", "양상추"),
@@ -54,7 +55,7 @@ namespace Scripts
         // 버거 이름 → 번 사이에 들어가는 속재료 구성.
         // 완성 스택은 "번아래 + 속재료 + 번위" 규격에, 속재료의 종류·개수가 일치하면 해당 버거로 판정된다.
         // (쌓는 순서는 자유 — 종류만 맞으면 같은 버거로 인정)
-        // (개편된 메뉴 6종 — 메뉴 축소 결정 반영)
+        // (메뉴 7종 — 6일차 해금 새우버거 포함)
         private static readonly (string burgerName, string[] fillings)[] RECIPES =
         {
             ("햄버거", new[] { "패티", "양상추" }),
@@ -63,6 +64,7 @@ namespace Scripts
             ("베이컨버거", new[] { "패티", "베이컨", "양상추", "토마토" }),
             ("치즈버거", new[] { "패티", "양상추", "양파", "피클", "치즈" }),
             ("올인원버거", new[] { "패티", "치즈", "토마토", "양상추", "양파", "피클" }),
+            ("새우버거", new[] { "새우", "패티", "양상추", "양파", "피클" }),
         };
 
         // 원물(가공 전) 재료 접두사 → 어떤 가공이 부족한지 매핑 — Assemble 실패 사유의 정밀화에 사용.
@@ -71,6 +73,7 @@ namespace Scripts
         {
             ("SI_Food_Ingredients_Patty", ActionResult.REASON_INGREDIENT_NOT_COOKED, "생패티는 그릴(grill)에 먼저 구워야 함"),
             ("BaconRaw", ActionResult.REASON_INGREDIENT_NOT_COOKED, "생베이컨은 그릴(grill)에 먼저 구워야 함"),
+            ("ShrimpRaw", ActionResult.REASON_INGREDIENT_NOT_COOKED, "생새우는 그릴(grill)에 먼저 구워야 함"),
             ("cheese", ActionResult.REASON_INGREDIENT_NOT_CUT, "치즈는 도마(cutting_board)에 먼저 썰어야 함"),
             ("SI_Food_Organic_Tomato", ActionResult.REASON_INGREDIENT_NOT_CUT, "토마토는 도마(cutting_board)에 먼저 썰어야 함"),
             ("onion", ActionResult.REASON_INGREDIENT_NOT_CUT, "양파는 도마(cutting_board)에 먼저 썰어야 함"),
@@ -114,7 +117,9 @@ namespace Scripts
             SyncAssemblies();
 
             // 빈손 F(완성된 버거/트레이/맨 위 층 줍기)는 Player_ItemPickup의 에임 줍기가 담당한다
-            if (_itemPickup == null || !_itemPickup.IsHoldingItem || !Input.GetKeyDown(_interactKey))
+            // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
+            if (_itemPickup == null || !_itemPickup.IsHoldingItem || !Input.GetKeyDown(_interactKey) ||
+                Gameplay.RecipeBookUI.IsBookOpen)
             {
                 return;
             }
@@ -213,7 +218,7 @@ namespace Scripts
                 }
 
                 return ActionResult.Fail(ActionResult.REASON_NOT_INGREDIENT,
-                    held.name + "은(는) 버거 재료가 아님 — 허용: 번위/번아래/구운패티/구운베이컨/썰린치즈/썰린토마토/양상추/썰린양파/피클");
+                    held.name + "은(는) 버거 재료가 아님 — 허용: 번위/번아래/구운패티/구운베이컨/구운새우/썰린치즈/썰린토마토/양상추/썰린양파/피클");
             }
 
             _assemblies.TryGetValue(tray, out AssemblyState state);
@@ -465,7 +470,7 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 쌓인 재료 구성을 레시피 6종과 대조해 버거 이름을 반환한다.
+        /// 쌓인 재료 구성을 레시피 7종과 대조해 버거 이름을 반환한다.
         /// 맨 아래 번(아래), 맨 위 번(위) 규격을 지키지 못했거나 어떤 레시피와도 구성이 다르면 "이상한버거".
         /// </summary>
         private static string MatchRecipeName(List<string> stackedKeys)

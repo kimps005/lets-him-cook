@@ -369,6 +369,13 @@ namespace Scripts
         /// </summary>
         private void HandleMouseLook()
         {
+            // 레시피 북이 펼쳐진 동안에는 마우스가 커서(페이지 넘김 화살표) 몫이다.
+            // 시점만 막고 이동(WASD)은 그대로 두어 책을 보며 걸어다닐 수 있게 한다.
+            if (Gameplay.RecipeBookUI.IsBookOpen)
+            {
+                return;
+            }
+
             _mouseYawSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             float mouseX = Input.GetAxis("Mouse X") * _mouseYawSensitivity;
             transform.Rotate(Vector3.up, mouseX, Space.World);

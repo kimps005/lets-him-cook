@@ -30,6 +30,12 @@ namespace Gameplay
         private const float CLOSE_HOUR = 18f;
         private const float MIDNIGHT_HOUR = 24f;
 
+        /// <summary>
+        /// 플레이 분량의 마지막 날. 이 날의 영업을 마치고 잠들면 한 판이 끝난다.
+        /// 하루가 현실 15분(준비 5 + 영업 10)이므로 10일 = 약 2시간 30분.
+        /// </summary>
+        public const int FINAL_DAY = 10;
+
         [Header("단계별 현실 소요 시간(분)")]
         [Tooltip("준비 시간(08~10시)이 현실에서 걸리는 분")]
         [SerializeField] private float _preparationRealMinutes = 5f;
@@ -61,6 +67,9 @@ namespace Gameplay
 
         /// <summary>1일차부터 시작하는 날짜.</summary>
         public int Day { get; private set; } = 1;
+
+        /// <summary>오늘이 마지막 날인지 — 오늘 밤 취침하면 한 판이 끝난다.</summary>
+        public bool IsFinalDay => Day >= FINAL_DAY;
 
         /// <summary>현재 하루 단계.</summary>
         public DayPhase Phase { get; private set; } = DayPhase.Preparation;

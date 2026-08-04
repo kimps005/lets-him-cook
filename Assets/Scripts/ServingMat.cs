@@ -55,7 +55,8 @@ namespace Scripts
         {
             ReleaseTakenTray();
 
-            if (_itemPickup == null || !Input.GetKeyDown(_interactKey))
+            // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
+            if (_itemPickup == null || !Input.GetKeyDown(_interactKey) || Gameplay.RecipeBookUI.IsBookOpen)
             {
                 return;
             }

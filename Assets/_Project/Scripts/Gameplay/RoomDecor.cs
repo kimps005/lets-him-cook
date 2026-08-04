@@ -31,6 +31,11 @@ namespace Gameplay
         {
             public List<Color> wallColors = new List<Color>();
             public List<PlacedFurniture> furniture = new List<PlacedFurniture>();
+            public int expandLevel;                  // 방 확장 단계 (0 = 기본 크기)
+
+            // 시공한 바닥재 색. 알파 0 = "저장된 적 없음"(구 세이브)이라는 뜻으로 쓴다 —
+            // 이 필드가 없던 세이브를 흰색으로 덮어써 바닥이 초기화되는 것을 막는다.
+            public Color floorColor = new Color(0f, 0f, 0f, 0f);
         }
 
         /// <summary>가구 이름 규약 — 이 접두사로 시작하는 아이템만 방 세이브 대상으로 본다.</summary>
@@ -38,6 +43,9 @@ namespace Gameplay
 
         /// <summary>벽지 롤의 프리팹 이름 — 손에 든 것이 벽지인지 판정하는 기준.</summary>
         private const string WALLPAPER_NAME = "Furniture_Wallpaper";
+
+        /// <summary>바닥재 롤의 이름 — 벽지와 같은 롤 모델을 쓰고 이름으로만 용도를 가른다.</summary>
+        public const string FLOOR_ROLL_NAME = "Furniture_Floor";
 
         [Header("복원에 사용할 가구 프리팹 (이름으로 매칭)")]
         [SerializeField] private GameObject[] _furniturePrefabs;
@@ -52,8 +60,25 @@ namespace Gameplay
         // 반투명 미리보기(고스트) 색 — 놓을 수 있는 자리를 조준 중임을 알린다
         private static readonly Color GHOST_COLOR = new Color(0.45f, 0.82f, 1f, 0.42f);
 
-        private const float ROTATE_STEP = 15f;     // 휠 한 칸당 회전 각도
-        private const float ROOM_HALF = 4.1f;      // 벽 안쪽 면까지의 거리(로컬 기준)
+        private const float ROTATE_STEP = 5f;      // 휠 한 칸당 회전 각도 (미세 조정용)
+
+        // ── 방 크기 (씬의 PlayerRoom 기본 배치에서 뽑은 수치) ──────────────
+        // 벽은 중심이 ±WALL_CENTER, 두께 WALL_THICKNESS라서 안쪽 면은 ±(중심 - 두께/2)에 온다.
+        // 바닥/천장 슬래브는 벽 바깥면까지 덮도록 SLAB_SIZE로 깔린다.
+        private const float BASE_WALL_CENTER = 4.4f;
+        private const float WALL_THICKNESS = 0.6f;
+        private const float BASE_SLAB_SIZE = 9.4f;
+        private const float WALL_HEIGHT = 8.1f;   // 실내가 답답해 기존 4.5m에서 1.8배로 높였다
+        private const float DOOR_INSET = 0.07f;    // 남쪽 벽 안쪽 면에서 문이 떨어진 거리
+
+        /// <summary>방 확장 1단계당 벽이 바깥으로 밀려나는 거리(m). 한 변 기준으로는 2배가 늘어난다.</summary>
+        private const float EXPAND_STEP = 1.0f;
+
+        /// <summary>방 확장 최대 단계.</summary>
+        public const int MAX_EXPAND_LEVEL = 5;
+
+        /// <summary>방 확장 1단계 가격($).</summary>
+        public const int EXPAND_PRICE = 300;
         // 가구와 벽 사이에 이보다 좁은 틈이 남으면 플레이어가 끼어 얇은 벽을 뚫고 나간다.
         // 사람이 지나갈 수 없는 폭이면 아예 벽에 붙여 틈을 없앤다.
         private const float WALL_SNAP_GAP = 1.0f;
@@ -64,7 +89,33 @@ namespace Gameplay
         /// </summary>
         public static bool IsPlacingFurniture { get; private set; }
 
+        // 이 프레임의 F를 방 꾸미기(배치/시공)가 가져갔는지 기록한다.
+        // 배치가 끝나면 IsPlacingFurniture가 곧바로 내려가는데, Player_ItemPickup은
+        // 실행 순서가 뒤(150)라 같은 프레임의 F로 방금 놓은 가구를 도로 집어 버린다.
+        // 프레임 번호를 남겨 "이미 소비된 F"임을 알린다.
+        private static int _interactConsumedFrame = -1;
+
+        /// <summary>이번 프레임의 F를 방 꾸미기가 이미 소비했는지 — Player_ItemPickup이 줍기를 양보하는 기준.</summary>
+        public static bool InteractConsumedThisFrame
+        {
+            get { return _interactConsumedFrame == Time.frameCount; }
+        }
+
         private readonly List<Renderer> _walls = new List<Renderer>();
+        private Renderer _floor;      // 바닥재 시공 대상 (전용 인스턴스 머티리얼)
+        private Transform _ceiling;
+        private Transform _door;
+        private int _expandLevel;     // 0 = 기본 크기, 최대 MAX_EXPAND_LEVEL
+
+        /// <summary>현재 방 확장 단계. 상점 UI가 표시/구매 가능 여부에 쓴다.</summary>
+        public int ExpandLevel { get { return _expandLevel; } }
+
+        /// <summary>현재 벽 안쪽 면까지의 거리(로컬 기준) — 확장 단계에 따라 늘어난다.</summary>
+        private float RoomHalf
+        {
+            get { return BASE_WALL_CENTER + _expandLevel * EXPAND_STEP - WALL_THICKNESS * 0.5f; }
+        }
+
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor;
         private UnityEngine.Camera _camera;
@@ -100,7 +151,23 @@ namespace Gameplay
                 _walls.Add(renderer);
             }
 
+            // 바닥도 벽과 같은 이유로 인스턴스 머티리얼로 갈아끼운다 (원본 .mat 오염 방지)
+            Transform floor = transform.Find("Floor");
+            _floor = floor != null ? floor.GetComponent<Renderer>() : null;
+            if (_floor != null)
+            {
+                _floor.material = new Material(_floor.sharedMaterial);
+            }
+            else
+            {
+                Debug.LogWarning("[RoomDecor] 바닥(Floor)을 찾지 못해 바닥재 시공이 비활성화됩니다.", this);
+            }
+
+            _ceiling = transform.Find("Ceiling");
+            _door = transform.Find("Door");
+
             RestoreFromSave();
+            ApplyRoomSize(); // 복원한 확장 단계를 실제 지오메트리에 반영
         }
 
         private void Update()
@@ -111,8 +178,10 @@ namespace Gameplay
             }
 
             PickupableItem held = _playerActor.IsHoldingItem ? _playerActor.HeldItem : null;
+            // 벽지·바닥재 롤은 "놓는 가구"가 아니라 "바르는 자재"라 고스트 배치 대상이 아니다
             bool isFurniture = held != null && held.name.StartsWith(FURNITURE_PREFIX)
-                               && !held.name.StartsWith(WALLPAPER_NAME);
+                               && !held.name.StartsWith(WALLPAPER_NAME)
+                               && !held.name.StartsWith(FLOOR_ROLL_NAME);
             bool inRoom = _home == null || _home.IsInRoom;
 
             // 방 안에서 가구를 들고 있는 동안에는 손 대신 조준 지점에 고스트를 세운다
@@ -130,9 +199,30 @@ namespace Gameplay
                 return;
             }
 
-            // 같은 프레임의 F가 이미 "조준한 아이템 줍기"로 소비됐다면 관여하지 않는다 (스테이션 공통 가드)
-            if (_itemPickup.CurrentPickupCandidate != null || held == null)
+            // 같은 프레임의 F를 줍기가 이미 썼다면 배치로 이어가지 않는다.
+            // 실행 순서가 앞인 Player_ItemPickup(150)이 방금 집어 손에 들린 가구를
+            // 살아 있는 그 F로 도로 놓아 버려, 배치된 가구를 F로 집어 옮길 수 없게 된다.
+            if (Scripts.Player_ItemPickup.PickupConsumedThisFrame)
             {
+                return;
+            }
+
+            // 가구를 들고 배치 중이면 이 F는 배치 몫이다 — 다른 가구를 조준하고 있어도 양보하지 않는다.
+            // (양보하면 "놓으려던 F"가 조준한 가구를 집는 동작으로 새어 나간다)
+            // 배치 중이 아닐 때만, 같은 프레임의 F가 줍기로 소비됐는지 확인한다 (스테이션 공통 가드)
+            if (held == null || (!IsPlacingFurniture && _itemPickup.CurrentPickupCandidate != null))
+            {
+                return;
+            }
+
+            // 바닥재는 바닥을 조준했을 때만 "시공"으로 처리한다 (벽지와 동일 규약)
+            if (held.name.StartsWith(FLOOR_ROLL_NAME))
+            {
+                if (_floor != null && IsAimingAtFloor())
+                {
+                    _interactConsumedFrame = Time.frameCount;
+                    ApplyFloorColor(held);
+                }
                 return;
             }
 
@@ -141,6 +231,7 @@ namespace Gameplay
             {
                 if (TryGetAimedWall(out Renderer wall))
                 {
+                    _interactConsumedFrame = Time.frameCount;
                     ApplyWallpaper(wall, held);
                 }
                 return;
@@ -149,6 +240,7 @@ namespace Gameplay
             // 그 밖의 가구는 고스트가 서 있는 자리에 확정 배치한다
             if (isFurniture && _ghost != null && _ghostPlaceable)
             {
+                _interactConsumedFrame = Time.frameCount;
                 PlaceFurnitureAtGhost(held);
             }
         }
@@ -174,8 +266,11 @@ namespace Gameplay
                 _ghost = Instantiate(prefab, transform);
                 _ghost.name = "__Ghost";
                 _ghostSourceName = held.name;
-                // 처음 꺼낼 때는 지금 보는 방향으로 세우고, 이후에는 휠로만 돌린다
-                _ghostYaw = _camera != null ? _camera.transform.eulerAngles.y : 0f;
+                // 처음 꺼낼 때는 지금 보는 방향에서 가장 가까운 직각으로 세운다.
+                // 시선 각도(임의 값)를 그대로 쓰면 이후 스텝을 아무리 돌려도 정각에 떨어지지 않아
+                // 가구를 벽과 나란히(일자로) 놓을 수 없다.
+                float lookYaw = _camera != null ? _camera.transform.eulerAngles.y : 0f;
+                _ghostYaw = Mathf.Round(lookYaw / 90f) * 90f;
 
                 // 고스트는 조준 레이를 가로막으면 안 되고, 주울 수도 없어야 한다
                 foreach (Collider collider in _ghost.GetComponentsInChildren<Collider>(true))
@@ -203,7 +298,7 @@ namespace Gameplay
             HideHeldVisual(held);
             IsPlacingFurniture = true;
 
-            // 마우스 휠로 15°씩 돌린다 (슬롯 전환은 Player_ItemPickup이 양보한다)
+            // 마우스 휠로 ROTATE_STEP씩 돌린다 (슬롯 전환은 Player_ItemPickup이 양보한다)
             float scroll = Input.mouseScrollDelta.y;
             if (!Mathf.Approximately(scroll, 0f))
             {
@@ -247,18 +342,19 @@ namespace Gameplay
             Vector3 extents = bounds.extents;
             var shift = Vector3.zero;
 
-            shift.x = ResolveAxis(localCenter.x, extents.x);
-            shift.z = ResolveAxis(localCenter.z, extents.z);
+            shift.x = ResolveAxis(localCenter.x, extents.x, RoomHalf);
+            shift.z = ResolveAxis(localCenter.z, extents.z, RoomHalf);
             target.position += transform.TransformVector(shift);
         }
 
         /// <summary>
         /// 한 축에서 벽까지 남는 틈을 계산해, 좁으면 붙이고 넘치면 방 안으로 되돌리는 보정량을 준다.
+        /// 방 반폭(roomHalf)은 확장 단계에 따라 달라지므로 인자로 받는다.
         /// </summary>
-        private static float ResolveAxis(float center, float extent)
+        private static float ResolveAxis(float center, float extent, float roomHalf)
         {
-            float positiveGap = ROOM_HALF - (center + extent); // +쪽 벽까지 남은 틈
-            float negativeGap = (center - extent) + ROOM_HALF;  // -쪽 벽까지 남은 틈
+            float positiveGap = roomHalf - (center + extent); // +쪽 벽까지 남은 틈
+            float negativeGap = (center - extent) + roomHalf;  // -쪽 벽까지 남은 틈
 
             if (positiveGap < 0f)
             {
@@ -429,6 +525,108 @@ namespace Gameplay
             return false;
         }
 
+        // ─────────────────────── 방 확장 ───────────────────────
+
+        /// <summary>
+        /// 현재 확장 단계에 맞춰 바닥·천장·벽 4면·문의 크기와 위치를 다시 잡는다.
+        /// 벽은 바깥으로 밀려나고, 밀려난 만큼 바닥/천장 슬래브와 벽의 길이 방향 스케일이 함께 늘어난다.
+        /// </summary>
+        private void ApplyRoomSize()
+        {
+            float wallCenter = BASE_WALL_CENTER + _expandLevel * EXPAND_STEP;
+            float slab = BASE_SLAB_SIZE + _expandLevel * EXPAND_STEP * 2f;
+
+            if (_floor != null)
+            {
+                Transform t = _floor.transform;
+                t.localScale = new Vector3(slab, t.localScale.y, slab);
+            }
+            if (_ceiling != null)
+            {
+                _ceiling.localScale = new Vector3(slab, _ceiling.localScale.y, slab);
+            }
+
+            foreach (Renderer wall in _walls)
+            {
+                Transform t = wall.transform;
+                Vector3 position = t.localPosition;
+                bool runsAlongX = t.localScale.x > t.localScale.z; // N/S 벽은 x축으로 길다
+
+                if (runsAlongX)
+                {
+                    position.z = Mathf.Sign(position.z) * wallCenter;
+                    t.localScale = new Vector3(slab, WALL_HEIGHT, WALL_THICKNESS);
+                }
+                else
+                {
+                    position.x = Mathf.Sign(position.x) * wallCenter;
+                    t.localScale = new Vector3(WALL_THICKNESS, WALL_HEIGHT, slab);
+                }
+                t.localPosition = position;
+            }
+
+            // 문은 남쪽(-z) 벽 안쪽 면에 붙어 있으므로 벽을 따라 함께 밀려난다
+            if (_door != null)
+            {
+                Vector3 doorPosition = _door.localPosition;
+                doorPosition.z = -(wallCenter - WALL_THICKNESS * 0.5f) + DOOR_INSET;
+                _door.localPosition = doorPosition;
+            }
+        }
+
+        /// <summary>
+        /// 방을 한 단계 넓힌다. 최대 단계이거나 잔액이 부족하면 실패 사유를 담아 false를 반환한다.
+        /// 상점 UI(RoomShopUI)가 호출한다.
+        /// </summary>
+        public bool TryExpandRoom(out string failReason)
+        {
+            if (_expandLevel >= MAX_EXPAND_LEVEL)
+            {
+                failReason = $"이미 최대 크기입니다 ({MAX_EXPAND_LEVEL}/{MAX_EXPAND_LEVEL})";
+                return false;
+            }
+
+            if (!MoneyManager.TrySpend(EXPAND_PRICE))
+            {
+                failReason = $"잔액 부족 — ${EXPAND_PRICE} 필요 (보유 ${MoneyManager.Balance:0.##})";
+                return false;
+            }
+
+            _expandLevel++;
+            ApplyRoomSize();
+            failReason = null;
+            Debug.Log($"[RoomDecor] 방 확장 {_expandLevel}/{MAX_EXPAND_LEVEL} — 한 변 {RoomHalf * 2f:0.0}m");
+            return true;
+        }
+
+        /// <summary>조준한 바닥에 롤의 색을 바르고 롤을 소모한다 (벽지와 같은 규약).</summary>
+        private void ApplyFloorColor(PickupableItem roll)
+        {
+            Renderer rollRenderer = roll.GetComponentInChildren<Renderer>();
+            _floor.material.color = rollRenderer != null ? rollRenderer.material.color : Color.white;
+
+            PickupableItem consumed = _playerActor.TakeHeldItem();
+            if (consumed != null)
+            {
+                Destroy(consumed.gameObject);
+            }
+
+            Debug.Log("[RoomDecor] 바닥재 시공 완료");
+        }
+
+        /// <summary>화면 중앙 레이가 이 방의 바닥을 조준 중인지 판정한다.</summary>
+        private bool IsAimingAtFloor()
+        {
+            if (_camera == null || _floor == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            return Physics.Raycast(aimRay, out RaycastHit hit, _aimDistance, ~0, QueryTriggerInteraction.Ignore)
+                   && hit.collider.transform == _floor.transform;
+        }
+
         /// <summary>조준한 벽 한 면에 롤의 색을 바르고 롤을 소모한다 (한 롤 = 한 면).</summary>
         private void ApplyWallpaper(Renderer wall, PickupableItem roll)
         {
@@ -455,6 +653,8 @@ namespace Gameplay
             {
                 data.wallColors.Add(wall.material.color);
             }
+            data.expandLevel = _expandLevel;
+            data.floorColor = _floor != null ? _floor.material.color : Color.white;
 
             // 방 안(자식 계층 무관)에 놓인 가구를 위치로 훑어 수집한다.
             // 손에 든 것은 플레이어를 따라다니므로 제외한다 — 저장 후 방 밖에 복원되는 것을 막는다
@@ -503,6 +703,13 @@ namespace Gameplay
             if (data == null)
             {
                 return;
+            }
+
+            // 확장 단계: 세이브가 최대치보다 크더라도(밸런스 조정 등) 현재 상한으로 잘라 복원한다
+            _expandLevel = Mathf.Clamp(data.expandLevel, 0, MAX_EXPAND_LEVEL);
+            if (_floor != null && data.floorColor.a > 0f)
+            {
+                _floor.material.color = data.floorColor;
             }
 
             // 벽 색: 저장 당시보다 벽 수가 줄었을 수 있으므로 짧은 쪽에 맞춘다
@@ -556,8 +763,11 @@ namespace Gameplay
         /// <summary>월드 좌표가 이 방 내부인지 판정한다 (방은 맵과 멀리 떨어져 있어 여유 있게 잡아도 안전하다).</summary>
         private bool IsInsideRoom(Vector3 worldPosition)
         {
+            // 판정 범위는 확장 단계를 따라간다 — 고정값으로 두면 넓힌 방의 바깥쪽에 놓은
+            // 가구가 "방 밖"으로 판정돼 저장에서 누락된다
+            float margin = RoomHalf + 2f;
             Vector3 local = transform.InverseTransformPoint(worldPosition);
-            return Mathf.Abs(local.x) < 6f && Mathf.Abs(local.z) < 6f && local.y > -2f && local.y < 8f;
+            return Mathf.Abs(local.x) < margin && Mathf.Abs(local.z) < margin && local.y > -2f && local.y < WALL_HEIGHT + 2f;
         }
     }
 }

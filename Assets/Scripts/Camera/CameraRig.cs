@@ -90,6 +90,12 @@ namespace Scripts.Camera
         /// </summary>
         private void HandleMousePitch()
         {
+            // 레시피 북이 펼쳐진 동안에는 마우스가 커서 몫이다 (Player_Movement의 yaw 차단과 동일 규약)
+            if (Gameplay.RecipeBookUI.IsBookOpen)
+            {
+                return;
+            }
+
             _mousePitchSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", 2f);
             float mouseY = Input.GetAxis("Mouse Y") * _mousePitchSensitivity;
             // 설정: 상하 반전 (1이면 반전)

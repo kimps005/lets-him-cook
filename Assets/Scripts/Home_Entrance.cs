@@ -35,6 +35,9 @@ namespace Scripts
         [Header("연출 설정")]
         [SerializeField] private float _fadeDuration = 0.4f;
 
+        [Tooltip("마지막 날(TimeManager.FINAL_DAY) 영업을 마치면 돌아갈 씬 이름")]
+        [SerializeField] private string _mainMenuSceneName = "MainMenu";
+
         private const float PANEL_WIDTH = 560f;            // 정산서(영수증) 패널 폭
         private const float PANEL_BOTTOM_PAD = 34f;        // 마지막 줄 아래 여백 (패널 높이는 줄 수에 맞춰 자동 계산)
         private const float REVEAL_INTERVAL = 0.8f;        // 한 줄씩 나타나는 간격(초)
@@ -176,7 +179,8 @@ namespace Scripts
                 return;
             }
 
-            if (!Input.GetKeyDown(_interactKey))
+            // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
+            if (!Input.GetKeyDown(_interactKey) || Gameplay.RecipeBookUI.IsBookOpen)
             {
                 return;
             }
@@ -474,9 +478,14 @@ namespace Scripts
             // 정산서는 취침 처리(SleepToNextDay)가 오늘 통계를 리셋하기 "전"에 조립해야 한다.
             BuildSummaryCanvas();
 
+            // 마지막 날 밤이면 다음날로 넘기지 않는다 — 넘기면 존재하지 않는 11일차가 세이브에 남는다.
+            // 정산서는 위에서 이미 조립됐으므로, 오늘 실적을 보여준 뒤 메인메뉴로 돌아간다.
+            bool isFinalNight = Gameplay.TimeManager.Instance != null
+                                && Gameplay.TimeManager.Instance.IsFinalDay;
+
             // 취침 처리 — 다음날 아침(08:00)으로 넘어가며, 내 슬롯 자동 저장까지 함께 수행된다.
             // (정규 귀가는 CanSleep일 때만 진입하고, 자정 쓰러짐은 force로 잔여 주문 검사를 건너뛴다)
-            if (Gameplay.TimeManager.Instance != null)
+            if (Gameplay.TimeManager.Instance != null && !isFinalNight)
             {
                 Gameplay.TimeManager.Instance.SleepToNextDay(forcedByMidnight);
             }
@@ -487,14 +496,29 @@ namespace Scripts
 
             if (_savingText != null)
             {
-                int slot = SaveManager.CurrentSlot;
-                _savingText.text = slot >= 0 ? $"슬롯 {slot + 1} 저장 완료" : "저장 실패 — 빈 슬롯 없음";
+                if (isFinalNight)
+                {
+                    _savingText.text = $"{Gameplay.TimeManager.FINAL_DAY}일차 영업 종료";
+                }
+                else
+                {
+                    int slot = SaveManager.CurrentSlot;
+                    _savingText.text = slot >= 0 ? $"슬롯 {slot + 1} 저장 완료" : "저장 실패 — 빈 슬롯 없음";
+                }
             }
 
             // F 또는 마우스 좌클릭으로 정산서를 닫을 때까지 대기한다.
             while (!Input.GetKeyDown(_interactKey) && !Input.GetMouseButtonDown(0))
             {
                 yield return null;
+            }
+
+            // 마지막 날은 셔터를 올리지 않고 그대로 메인메뉴로 돌아간다.
+            // (결과 화면은 아직 없으므로 정산서를 마지막 화면으로 삼는다)
+            if (isFinalNight)
+            {
+                global::UI.ScreenFader.FadeToScene(_mainMenuSceneName);
+                yield break;
             }
 
             if (_summaryCanvas != null)

@@ -17,7 +17,8 @@ namespace Data
         Tomato,    // 토마토
         Onion,     // 양파
         Pickle,    // 피클
-        Bacon      // 베이컨 (두 줄 한 세트)
+        Bacon,     // 베이컨 (두 줄 한 세트)
+        Shrimp     // 새우 (두 마리 한 세트)
     }
 
     /// <summary>

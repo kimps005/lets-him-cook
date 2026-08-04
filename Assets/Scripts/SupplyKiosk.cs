@@ -72,7 +72,9 @@ namespace Scripts
                 return;
             }
 
-            if (!Input.GetKeyDown(_interactKey) || _itemPickup == null)
+            // 레시피 북이 펼쳐진 동안에는 F로 신청 창을 열지 않는다.
+            // (위쪽 닫기 분기는 그대로 둔다 — 창이 떠 있는 상태를 되돌릴 길은 항상 열어 둔다)
+            if (!Input.GetKeyDown(_interactKey) || _itemPickup == null || RecipeBookUI.IsBookOpen)
             {
                 return;
             }

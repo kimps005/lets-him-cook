@@ -21,6 +21,8 @@ namespace Gameplay
         {
             Furniture,
             Wallpaper,
+            Floor,
+            Expand,
         }
 
         /// <summary>판매 품목 하나 — 인스펙터에서 이름·가격·분류·프리팹·썸네일을 함께 정한다.</summary>
@@ -41,6 +43,8 @@ namespace Gameplay
 
         [Header("참조 (비우면 자동 탐색)")]
         [SerializeField] private Home_Entrance _home;
+
+        private RoomDecor _roomDecor;
 
         [Header("키")]
         [SerializeField] private KeyCode _toggleKey = KeyCode.Tab;
@@ -102,6 +106,7 @@ namespace Gameplay
             _playerMovement = FindFirstObjectByType<Player_Movement>();
             _cameraRig = FindFirstObjectByType<Scripts.Camera.CameraRig>();
             _crosshair = FindFirstObjectByType<Scripts.UI.Crosshair_UI>();
+            _roomDecor = FindFirstObjectByType<RoomDecor>(); // 방 확장 구매를 위임할 대상
 
             if (_home == null)
             {
@@ -314,8 +319,11 @@ namespace Gameplay
                 TextAnchor.MiddleLeft);
 
             _categoryButtons.Clear();
-            string[] labels = { "가구", "벽지" };
-            ShopCategory[] values = { ShopCategory.Furniture, ShopCategory.Wallpaper };
+            string[] labels = { "가구", "벽지", "바닥", "방 확장" };
+            ShopCategory[] values =
+            {
+                ShopCategory.Furniture, ShopCategory.Wallpaper, ShopCategory.Floor, ShopCategory.Expand
+            };
             for (int i = 0; i < labels.Length; i++)
             {
                 float y = (pageHeight - TOP_BAR_HEIGHT) * 0.5f - 78f - i * 56f;
@@ -351,6 +359,54 @@ namespace Gameplay
             }
         }
 
+        /// <summary>
+        /// 씬 카탈로그에 없는 품목(바닥재·방 확장)을 코드로 만들어 준다.
+        /// 바닥재는 벽지와 같은 롤 모델·색 스와치를 쓰므로 벽지 항목을 복제해 카테고리와 이름만 바꾼다 —
+        /// 같은 데이터를 인스펙터에 두 벌로 두지 않기 위함이다(색을 추가하면 벽지·바닥에 동시에 반영된다).
+        /// </summary>
+        private List<CatalogEntry> BuildGeneratedEntries(ShopCategory category)
+        {
+            var generated = new List<CatalogEntry>();
+
+            if (category == ShopCategory.Floor)
+            {
+                foreach (CatalogEntry entry in _catalog)
+                {
+                    if (entry == null || entry.category != ShopCategory.Wallpaper)
+                    {
+                        continue;
+                    }
+
+                    generated.Add(new CatalogEntry
+                    {
+                        displayName = entry.displayName.Replace("벽지", "바닥재"),
+                        price = entry.price,
+                        category = ShopCategory.Floor,
+                        prefab = entry.prefab,
+                        thumbnail = entry.thumbnail,
+                        tint = entry.tint,
+                    });
+                }
+                return generated;
+            }
+
+            if (category == ShopCategory.Expand)
+            {
+                int level = _roomDecor != null ? _roomDecor.ExpandLevel : 0;
+                generated.Add(new CatalogEntry
+                {
+                    displayName = $"방 넓히기  ({level}/{RoomDecor.MAX_EXPAND_LEVEL})",
+                    price = RoomDecor.EXPAND_PRICE,
+                    category = ShopCategory.Expand,
+                    prefab = null,
+                    thumbnail = null,
+                    tint = new Color(0.55f, 0.75f, 0.95f),
+                });
+            }
+
+            return generated;
+        }
+
         /// <summary>현재 카테고리의 품목만 카드 그리드로 다시 그린다.</summary>
         private void RebuildGrid()
         {
@@ -372,6 +428,7 @@ namespace Gameplay
                     shown.Add(entry);
                 }
             }
+            shown.AddRange(BuildGeneratedEntries(_category));
 
             float startX = 22f + CARD_WIDTH * 0.5f;
             float startY = -22f - CARD_HEIGHT * 0.5f;
@@ -443,6 +500,27 @@ namespace Gameplay
         /// </summary>
         private void Buy(CatalogEntry entry)
         {
+            // 방 확장은 손에 드는 물건이 아니라 즉시 적용되는 업그레이드다 — 결제도 RoomDecor가 맡는다
+            if (entry.category == ShopCategory.Expand)
+            {
+                if (_roomDecor == null)
+                {
+                    ShowNotice("방을 찾지 못해 확장할 수 없습니다", false);
+                    return;
+                }
+
+                string failReason;
+                if (!_roomDecor.TryExpandRoom(out failReason))
+                {
+                    ShowNotice(failReason, false);
+                    return;
+                }
+
+                ShowNotice($"방을 넓혔습니다 ({_roomDecor.ExpandLevel}/{RoomDecor.MAX_EXPAND_LEVEL})", true);
+                RebuildGrid(); // 카드의 현재 단계 표시를 갱신한다
+                return;
+            }
+
             if (entry.prefab == null)
             {
                 ShowNotice("프리팹이 연결되지 않은 품목입니다", false);
@@ -456,11 +534,16 @@ namespace Gameplay
             }
 
             GameObject item = Instantiate(entry.prefab, _itemPickup.transform.position + Vector3.up, Quaternion.identity);
-            item.name = entry.prefab.name; // "(Clone)" 접미사 제거 — 이름 규약 유지
 
-            // 벽지는 같은 롤 프리팹을 색만 바꿔 쓴다. 공유 머티리얼을 건드리면 원본 에셋이 오염되므로
+            // 바닥재는 벽지와 같은 롤 프리팹을 쓰므로, 이름으로 용도를 구분해 준다
+            // (RoomDecor가 이 이름을 보고 벽이 아니라 바닥에 바른다)
+            item.name = entry.category == ShopCategory.Floor
+                ? RoomDecor.FLOOR_ROLL_NAME
+                : entry.prefab.name; // "(Clone)" 접미사 제거 — 이름 규약 유지
+
+            // 벽지·바닥재는 같은 롤 프리팹을 색만 바꿔 쓴다. 공유 머티리얼을 건드리면 원본 에셋이 오염되므로
             // 인스턴스 머티리얼(renderer.material)로 갈아끼운다.
-            if (entry.category == ShopCategory.Wallpaper)
+            if (entry.category == ShopCategory.Wallpaper || entry.category == ShopCategory.Floor)
             {
                 foreach (Renderer renderer in item.GetComponentsInChildren<Renderer>())
                 {

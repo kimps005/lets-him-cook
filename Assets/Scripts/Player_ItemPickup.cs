@@ -52,6 +52,18 @@ namespace Scripts
         /// <summary>지금 F키를 누르면 집게 될 줍기 후보. 없으면 null. 하이라이터가 구독한다.</summary>
         public PickupableItem CurrentPickupCandidate => _pickupCandidate;
 
+        // 이 프레임의 F를 줍기가 가져갔는지 기록한다.
+        // 방(RoomDecor)은 실행 순서가 뒤(200)라, 방금 집어 손에 들린 가구를 같은 프레임의 F로
+        // 곧바로 도로 배치해 버린다 — "F를 눌러도 아무 일도 안 일어나는" 것처럼 보이는 원인이다.
+        // 프레임 번호를 남겨 "이미 소비된 F"임을 알린다. (RoomDecor.InteractConsumedThisFrame의 반대 방향)
+        private static int _pickupConsumedFrame = -1;
+
+        /// <summary>이번 프레임의 F를 줍기가 이미 소비했는지 — 방 꾸미기가 배치를 양보하는 기준.</summary>
+        public static bool PickupConsumedThisFrame
+        {
+            get { return _pickupConsumedFrame == Time.frameCount; }
+        }
+
         /// <summary>
         /// 외부 시스템(재료통 등)이 아이템을 인벤토리에 직접 지급하고 손에 들려준다.
         /// 인벤토리가 가득 차면 받지 않고 false를 반환한다(호출자가 아이템을 정리해야 한다).
@@ -145,7 +157,14 @@ namespace Scripts
 
             UpdatePickupCandidate();
 
-            if (Input.GetKeyDown(_pickupKey))
+            // F 줍기를 양보하는 경우 (슬롯 선택·휠은 그대로 둔다):
+            //  - 레시피 북이 펼쳐져 있을 때
+            //  - 방에서 가구를 배치 중일 때 — F는 배치 몫이다
+            //  - 이번 프레임의 F를 이미 방 꾸미기가 소비했을 때 — 방금 놓은 가구를 도로 집는 것을 막는다
+            if (Input.GetKeyDown(_pickupKey) &&
+                !Gameplay.RecipeBookUI.IsBookOpen &&
+                !Gameplay.RoomDecor.IsPlacingFurniture &&
+                !Gameplay.RoomDecor.InteractConsumedThisFrame)
             {
                 // 우선순위: ① 원래 자리에 되돌려놓기 → ② 줍기
                 // (같은 종류 위에 쌓기는 재료가 겹쳐 보이는 문제로 제거 — 재료는 보관함에만 모은다)
@@ -383,6 +402,7 @@ namespace Scripts
             }
 
             _inventory[emptySlotIndex] = target;
+            _pickupConsumedFrame = Time.frameCount; // 이 F는 줍기가 썼다 — 같은 프레임의 가구 배치를 막는다
 
             // 손 안이나 인벤토리 안에서 물리 충돌을 일으키지 않도록 콜라이더를 비활성화한다.
             foreach (Collider itemCollider in target.GetComponentsInChildren<Collider>())

@@ -16,6 +16,7 @@ namespace Gameplay
             { "burger", 1 }, { "burger_cheese", 1 },
             { "burger_onion", 2 }, { "burger_bacon", 2 },
             { "burger_classic", 3 }, { "burger_allinone", 3 },
+            { "chicken", 5 }, { "burger_shrimp", 6 },
         };
 
         /// <summary>이 메뉴의 해금 일차를 반환한다 (해금표에 없으면 1일차 = 상시).</summary>

@@ -37,7 +37,10 @@ serve_image = base_image.pip_install(
 
 app = modal.App("vla-smolvla-serve", image=serve_image)
 
-CHECKPOINT_PATH = "/out/smolvla_t2/step_030000"
+# 서빙할 체크포인트 — 실험 라운드마다 바꾼다(볼륨 경로 그대로).
+#   smolvla_t2      : pos_weight 51.5 (n=100 기준선)
+#   smolvla-t2-pw25 : pos_weight 25   (2026-08-04 재학습)
+CHECKPOINT_PATH = "/out/smolvla-t2-pw25/step_030000"
 
 
 @app.function(

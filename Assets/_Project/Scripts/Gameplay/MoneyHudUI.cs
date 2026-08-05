@@ -4,15 +4,14 @@ using UnityEngine.UI;
 namespace Gameplay
 {
     /// <summary>
-    /// 시간 HUD 바로 아래(화면 왼쪽 위)에 보유 현금($)을 표시하는 HUD.
-    /// TimeHudUI와 동일하게 캔버스를 코드로 조립하고 매 프레임 폴링한다.
+    /// 상태 카드(TimeHudUI) 위에 겹쳐 보유 현금(코인 + 금액)을 표시하는 HUD.
+    /// TimeHudUI의 카드 좌표 상수를 공유해 돈 행 위치를 맞추고, 매 프레임 폴링한다.
     /// </summary>
     public class MoneyHudUI : MonoBehaviour
     {
         [Header("표시 색상")]
-        [SerializeField] private Color _backgroundColor = new Color(0f, 0f, 0f, 0.55f);
-        [SerializeField] private Color _moneyColor = new Color(1f, 0.85f, 0.35f); // 금액 — 노랑
-        [SerializeField] private Color _deltaColor = new Color(0.4f, 0.95f, 0.45f); // 수입 표시 — 초록
+        [SerializeField] private Color _amountColor = new Color(0.20f, 0.15f, 0.13f); // 금액 — 카드 본문 진갈색
+        [SerializeField] private Color _deltaColor = new Color(0.28f, 0.62f, 0.30f);  // 수입 표시 — 초록 (크림 배경 대비)
 
         private const float DELTA_SHOW_SECONDS = 1.5f; // +$ 표시가 유지되는 시간
 
@@ -36,10 +35,11 @@ namespace Gameplay
                 MoneyManager.Add(100f);
             }
 
+            // $ 기호는 코인 스프라이트에 각인돼 있어 숫자만 표시한다
             float balance = MoneyManager.Balance;
-            _moneyText.text = $"$ {balance:#,0.##}";
+            _moneyText.text = $"{balance:#,0.##}";
 
-            // 잔액이 늘었으면 패널 오른쪽에 "+$N"을 잠시 띄운다 (표시 중 추가 수입은 누적)
+            // 잔액이 늘었으면 카드 오른쪽에 "+$N"을 잠시 띄운다 (표시 중 추가 수입은 누적)
             if (balance > _lastBalance)
             {
                 _deltaAccum += balance - _lastBalance;
@@ -65,7 +65,7 @@ namespace Gameplay
             }
         }
 
-        /// <summary>시간 패널(높이 62, y -16) 바로 아래에 붙는 돈 패널을 코드로 조립한다.</summary>
+        /// <summary>상태 카드의 돈 행(코인 + 금액 + 수입 연출)을 코드로 조립한다.</summary>
         private void BuildCanvas()
         {
             GameObject canvasGo = new GameObject("MoneyHudCanvas");
@@ -73,57 +73,67 @@ namespace Gameplay
 
             Canvas canvas = canvasGo.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 5;
+            canvas.sortingOrder = 6; // 카드(TimeHudUI, 5) 위에 겹쳐 그린다
 
             CanvasScaler scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
 
-            // 배경 패널 (시간 패널 아래, 왼쪽 위 앵커)
-            GameObject panelGo = new GameObject("Panel");
-            RectTransform panelRect = panelGo.AddComponent<RectTransform>();
-            panelRect.SetParent(canvas.transform, false);
-            panelRect.anchorMin = new Vector2(0f, 1f);
-            panelRect.anchorMax = new Vector2(0f, 1f);
-            panelRect.pivot = new Vector2(0f, 1f);
-            panelRect.anchoredPosition = new Vector2(16f, -84f);
-            panelRect.sizeDelta = new Vector2(260f, 40f);
-            panelGo.AddComponent<Image>().color = _backgroundColor;
+            // 카드와 같은 위치/스케일의 컨테이너 — 내부는 카드 로컬 좌표(디자인 원본 수치)로 배치한다
+            RectTransform container = CreateRect("MoneyRow", canvas.GetComponent<RectTransform>(),
+                new Vector2(0f, 1f), new Vector2(TimeHudUI.CARD_X, TimeHudUI.CARD_Y),
+                new Vector2(TimeHudUI.CARD_WIDTH, TimeHudUI.CARD_HEIGHT));
+            container.localScale = Vector3.one * TimeHudUI.HUD_SCALE;
+            float rowY = -TimeHudUI.MONEY_ROW_Y; // 돈 행 중심 y (카드 상단 기준)
 
-            GameObject textGo = new GameObject("Text");
-            RectTransform textRect = textGo.AddComponent<RectTransform>();
-            textRect.SetParent(panelRect, false);
-            textRect.anchorMin = Vector2.zero;
-            textRect.anchorMax = Vector2.one;
-            textRect.offsetMin = new Vector2(12f, 0f);
-            textRect.offsetMax = new Vector2(-12f, 0f);
+            // 코인 ($ 각인 포함)
+            RectTransform coinRect = CreateRect("Coin", container, new Vector2(0.5f, 0.5f),
+                new Vector2(127f, rowY), new Vector2(54f, 54f));
+            Image coinImage = coinRect.gameObject.AddComponent<Image>();
+            coinImage.sprite = Resources.Load<Sprite>("UI/StatusHud/Coin");
+            if (coinImage.sprite == null)
+            {
+                Debug.LogWarning("[MoneyHudUI] 코인 스프라이트를 찾지 못했습니다: UI/StatusHud/Coin", coinRect.gameObject);
+            }
 
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            _moneyText = textGo.AddComponent<Text>();
+
+            // 금액 (진갈색 큰 숫자)
+            RectTransform moneyRect = CreateRect("Amount", container, new Vector2(0f, 0.5f),
+                new Vector2(170f, rowY), new Vector2(150f, 60f));
+            _moneyText = moneyRect.gameObject.AddComponent<Text>();
             _moneyText.font = font;
-            _moneyText.fontSize = 22;
+            _moneyText.fontSize = 40;
             _moneyText.fontStyle = FontStyle.Bold;
-            _moneyText.color = _moneyColor;
+            _moneyText.color = _amountColor;
             _moneyText.alignment = TextAnchor.MiddleLeft;
-            _moneyText.text = "$ 0";
+            _moneyText.text = "0";
 
-            // 수입 발생 순간 표시되는 "+$N" (같은 패널의 오른쪽 정렬)
-            GameObject deltaGo = new GameObject("DeltaText");
-            RectTransform deltaRect = deltaGo.AddComponent<RectTransform>();
-            deltaRect.SetParent(panelRect, false);
-            deltaRect.anchorMin = Vector2.zero;
-            deltaRect.anchorMax = Vector2.one;
-            deltaRect.offsetMin = new Vector2(12f, 0f);
-            deltaRect.offsetMax = new Vector2(-12f, 0f);
-
-            _deltaText = deltaGo.AddComponent<Text>();
+            // 수입 발생 순간 표시되는 "+$N" (같은 행의 카드 오른쪽 가장자리 정렬)
+            RectTransform deltaRect = CreateRect("Delta", container, new Vector2(1f, 0.5f),
+                new Vector2(TimeHudUI.CARD_WIDTH - 14f, rowY), new Vector2(160f, 30f));
+            _deltaText = deltaRect.gameObject.AddComponent<Text>();
             _deltaText.font = font;
-            _deltaText.fontSize = 20;
+            _deltaText.fontSize = 22;
             _deltaText.fontStyle = FontStyle.Bold;
             _deltaText.color = _deltaColor;
             _deltaText.alignment = TextAnchor.MiddleRight;
             _deltaText.text = "";
+        }
+
+        /// <summary>왼쪽 위 앵커 기준의 자식 RectTransform을 만든다.</summary>
+        private static RectTransform CreateRect(string childName, RectTransform parent, Vector2 pivot, Vector2 anchoredPosition, Vector2 size)
+        {
+            GameObject go = new GameObject(childName);
+            RectTransform rect = go.AddComponent<RectTransform>();
+            rect.SetParent(parent, false);
+            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMax = new Vector2(0f, 1f);
+            rect.pivot = pivot;
+            rect.anchoredPosition = anchoredPosition;
+            rect.sizeDelta = size;
+            return rect;
         }
     }
 }

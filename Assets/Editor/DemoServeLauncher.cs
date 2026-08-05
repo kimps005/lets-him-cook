@@ -1,0 +1,130 @@
+using System.Reflection;
+using Scripts.ServeMode;
+using Scripts.ServeMode.Demo;
+using Scripts.VLA;
+using UnityEditor;
+using UnityEngine;
+
+namespace Editor
+{
+    /// <summary>
+    /// 데모 서빙 배관을 **플레이 중에** 원클릭 조립·시작한다 — 씬 파일을 수정하지 않는
+    /// <see cref="TeleopEvalLauncher"/>의 관례(§5.4.3)를 그대로 따른다.
+    ///
+    /// 조립 자체는 평가 런처의 `Assemble`을 재사용한다: 리그·관측 카메라(AICameraRig 부착)·
+    /// VlaInferenceClient·그림자 실루엣 정렬·몸 마스크까지 이미 검증된 절차라 중복 구현하면
+    /// 두 경로가 어긋날 때 관측 분포 버그(그림자·몸 노출)가 조용히 재발한다.
+    /// `Assemble`이 private인 것은 팀원 코드 무수정 원칙상 노출을 바꾸지 않고
+    /// 리플렉션으로 호출한다 (ServeMode의 private 접근 관례와 동일).
+    /// </summary>
+    public static class DemoServeLauncher
+    {
+        private const string MENU_ROOT = "Tools/데모 서빙/";
+
+        /// <summary>평가 런처가 만드는 하네스 오브젝트 이름 — 데모 디렉터도 여기에 얹는다.</summary>
+        private const string HARNESS_NAME = "TeleopEvalHarness";
+
+        [MenuItem(MENU_ROOT + "시작 (배관 조립 포함)", priority = 0)]
+        private static void StartDemo()
+        {
+            DemoServeDirector director = AssembleDirector(out _);
+            if (director != null)
+            {
+                director.StartDemo();
+            }
+        }
+
+        [MenuItem(MENU_ROOT + "리허설 10회 시작", priority = 2)]
+        private static void StartRehearsal()
+        {
+            DemoServeDirector director = AssembleDirector(out TeleopEvalRunner runner);
+            if (director == null)
+            {
+                return;
+            }
+
+            if (director.IsDemoRunning)
+            {
+                director.StopDemo();   // F9 상시 루프와 배치가 같은 사이클을 두 번 돌면 안 된다
+            }
+
+            var spawner = Object.FindFirstObjectByType<ManualCustomerSpawner>(FindObjectsInactive.Include);
+            GameObject harness = GameObject.Find(HARNESS_NAME);
+            var batch = harness.GetComponent<DemoRehearsalBatch>()
+                ?? harness.AddComponent<DemoRehearsalBatch>();
+            batch.Configure(director, runner, spawner);
+            batch.StartBatch();
+            Debug.Log("[DemoLauncher] 데모 리허설 배치 시작 — 사이클별 결과는 콘솔, 최종 집계는 완료 시 출력됩니다.");
+        }
+
+        /// <summary>
+        /// 데모 디렉터까지의 공용 조립 — 평가 배관 조립(Assemble) 재사용 + 디렉터 부착·배선.
+        /// </summary>
+        private static DemoServeDirector AssembleDirector(out TeleopEvalRunner runner)
+        {
+            runner = null;
+
+            if (!EditorApplication.isPlaying)
+            {
+                Debug.LogError("[DemoLauncher] 플레이 모드에서 실행하십시오.");
+                return null;
+            }
+
+            // ① 평가 배관 조립 재사용 — out 매개변수(runner, batch)는 리플렉션 규약상 배열로 받는다.
+            MethodInfo assemble = typeof(TeleopEvalLauncher).GetMethod(
+                "Assemble", BindingFlags.NonPublic | BindingFlags.Static);
+            if (assemble == null)
+            {
+                Debug.LogError("[DemoLauncher] TeleopEvalLauncher.Assemble을 찾지 못했습니다 — 시그니처 변경 여부를 확인하십시오.");
+                return null;
+            }
+
+            object[] args = { null, null };
+            if (!(bool)assemble.Invoke(null, args))
+            {
+                return null;   // 실패 사유는 Assemble이 이미 콘솔에 남겼다
+            }
+
+            runner = (TeleopEvalRunner)args[0];
+
+            // ② 조립 결과에서 데모가 쓸 참조를 그대로 물려받는다 — 같은 카메라·같은 리그여야
+            //    힌트 판정 기하가 모델이 보는 프레임과 일치한다(러너 주석과 동일한 이유).
+            GameObject harness = GameObject.Find(HARNESS_NAME);
+            var policy = harness.GetComponent<VlaInferenceClient>();
+            var hintCamera = ServeModeReflection.GetField<UnityEngine.Camera>(runner, "_hintCamera");
+            var policyRig = ServeModeReflection.GetField<Transform>(runner, "_policyRig");
+
+            var director = harness.GetComponent<DemoServeDirector>()
+                ?? harness.AddComponent<DemoServeDirector>();
+            SetField(director, "_policy", policy);
+            SetField(director, "_hintCamera", hintCamera);
+            SetField(director, "_policyRig", policyRig);
+            return director;
+        }
+
+        [MenuItem(MENU_ROOT + "정지", priority = 1)]
+        private static void StopDemo()
+        {
+            var director = Object.FindFirstObjectByType<DemoServeDirector>(FindObjectsInactive.Include);
+            if (director == null)
+            {
+                Debug.LogWarning("[DemoLauncher] 데모 디렉터가 없습니다 — 시작한 적이 없는 상태입니다.");
+                return;
+            }
+            director.StopDemo();
+        }
+
+        /// <summary>private [SerializeField] 배선 — 평가 런처의 SetField와 같은 방식.</summary>
+        private static void SetField(object target, string fieldName, object value)
+        {
+            FieldInfo field = target.GetType().GetField(
+                fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field == null)
+            {
+                Debug.LogError($"[DemoLauncher] {target.GetType().Name}.{fieldName} 필드를 찾지 못했습니다.");
+                return;
+            }
+            field.SetValue(target, value);
+        }
+    }
+}

@@ -1372,3 +1372,287 @@
   - 청소 철거 작업의 최종 잔여 변경은 [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity)(CleaningSystem 오브젝트 제거)와 [Mop.prefab](file:///C:/mainproject/Assets/Assets_Used/Mop.prefab)(PickupableItem 제거) 2개다
   - **기록해 둘 함정**: `ServeMode.unity`는 diff가 0이지만 그 안의 Mop 프리팹 인스턴스 13개는 동작이 바뀐다. 프리팹 인스턴스는 원본을 실시간 참조하므로 **공유 프리팹 수정은 git diff에 드러나지 않는 씬 동작 변경을 만든다**. 작업 영역을 씬 단위로 나눌 때 프리팹은 그 경계를 넘는다는 점을 전제해야 한다
   - 남은 위험은 `Mop.prefab`에 대한 동시 편집 병합 충돌 하나뿐이다 (프리팹도 씬과 같이 텍스트 병합 불가)
+
+---
+
+## 📌 18단계: 새우 재료통 제거 · 재료보관함 정렬 복구
+
+### 사용자 지시 프롬프트 원문
+> 이거 틀 안 맞아. 그냥 새우 지워줘 쩔 수 없다...
+
+> 아니 메뉴에서 빼는게 아니고, 저 재료보관함 자리를 없애달라고
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (근본 원인 — 통과 틀의 이원화)**: 재료보관함은 **논리(IngredientBin 9~10개)와 외형(BinDividers 칸막이 8개 + BinTrayPlate 폭 6.9)이 서로 다른 오브젝트**로 분리돼 있고 둘을 잇는 코드가 없다. 새우 통을 추가할 때 통 간격만 0.750 → 0.690으로 좁혔고 칸막이·받침대는 그대로 둬서, 통이 칸 경계와 어긋나고 양 끝 통이 마지막 칸막이 바깥(±3.105)으로 밀려났다. 사용자가 본 "틀 안 맞음"이 이것이다.
+- **ADR-2 (틀을 늘리지 않고 통을 되돌린 이유)**: 칸막이 8개가 만드는 9칸 구조는 이미 완성돼 있었다. 10칸으로 늘리려면 칸막이 추가 + 받침대/뒷판 폭 확대 + 카운터 메시까지 연쇄 수정이 필요한데, 새우 통을 빼면 **기존 틀에 정확히 들어맞는다**. 결과 배치는 새우 추가 이전 커밋(76c7381f)과 좌표까지 완전히 동일함을 대조 검증했다.
+- **ADR-3 (씬 수작업 YAML 편집)**: Unity 에디터로 열어 저장하면 전체 재직렬화로 diff가 폭증해 팀 규칙 6-5에 걸린다. 앵커 단위로 블록 5개(GameObject/Transform/BoxCollider/IngredientBin/InteractableId)와 부모 자식목록 1줄만 제거하고 좌표 9줄을 치환해, **순수 삭제 102줄 + 변경 9줄**의 최소 diff를 만들었다. 개행(LF) 보존을 검증에 포함했다.
+- **ADR-4 (부수 효과 — 중복 InteractableId 해소)**: 새우 통은 베이컨 통을 복제해 만들면서 `InteractableId._id`를 갱신하지 않아 `bin_bacon_cooked`가 씬에 2개 존재했다. ID로 대상을 찾는 음성/AI 경로에서 오작동 소지가 있던 잠재 결함인데, 새우 통 제거로 함께 해소됐다.
+- **ADR-5 (메뉴는 건드리지 않음)**: 사용자가 "메뉴에서 빼는 게 아니라 보관함 자리만"이라고 명확히 했으므로, `BurgerAssembler`의 새우버거 레시피·`MenuUnlocks`의 6일차 해금·`Menu_ShrimpBurger.asset`·프리팹/머티리얼/텍스처는 전부 유지했다. 새우버거는 계속 주문되며, 새우는 생새우를 그릴에 구워 조달한다.
+
+### 🕒 [2026-08-04 16:05] - 새우 재료통 제거 및 9칸 정렬 복구
+- **변경 목적**: 재료보관함 통이 칸막이 틀과 어긋나고 양 끝이 넘치는 문제 해소
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 이 파일 하나만)
+- **세부 변경점**:
+  - `Bin_CookedShrimp` 제거 — GameObject 1개 + Transform/BoxCollider/IngredientBin/InteractableId 4개 블록, 자식 없음. `IngredientBins`(&925124053) 자식 목록에서 1줄 제거
+  - 남은 9개 통 x좌표를 0.750 간격으로 복구: -3.000 / -2.250 / -1.500 / -0.750 / 0 / 0.750 / 1.500 / 2.250 / 3.000
+  - 순서는 기존 규약 유지 — 번(아래) → 번(위) → 구운 패티 → 구운 베이컨 → 양상추 → 썰린 양파 → 피클 → 썰린 토마토 → 썰린 치즈
+  - **검증**: 블록 5개/자식 1줄/좌표 9개 삭제·치환 카운트 일치, 잔여 `IngredientBin` 9개, `Cooked_Shrimp` 참조 0건, `bin_` ID 중복 0건, 76c7381f 배치와 좌표 완전 일치, CRLF 유입 없음
+  - 안쪽 7개 통은 칸 중심과 오차 0. 양 끝 2개는 끝칸이 0.825로 안칸(0.750)보다 넓어 중심에서 0.038 벗어나는데, 이는 새우 추가 이전부터의 원래 설계값이다
+- **미검증**: 플레이 모드 실행 검증은 하지 않았다(정적 검증만). 인게임에서 라벨과 칸 정렬 육안 확인 필요
+
+### 🕒 [2026-08-04 15:45] - 새우 재료통 제거 인게임 검증 (에디터 반영 누락 해소)
+- **변경 목적**: 파일은 고쳤는데 인게임에 반영되지 않는다는 보고 → 원인 규명 및 실행 검증
+- **수정/추가된 파일**: 없음 (Unity 에디터 씬 리로드만 수행)
+- **세부 변경점**:
+  - **원인**: Unity 에디터가 **디스크가 아닌 메모리의 옛 씬**을 들고 있었다. `manage_scene(get_active)`는 `isDirty:false`인데 `find_gameobjects`로는 `Bin_CookedShrimp`(instanceID 47304)가 잡혔다. Unity는 열려 있는 씬을 외부 파일 변경에 따라 자동 리로드하지 않는다
+  - **잠재 위험**: 그 상태에서 에디터가 씬을 저장했다면 메모리의 옛 내용이 디스크를 덮어써 수정이 소실됐을 것이다. **외부에서 씬 YAML을 편집한 뒤에는 에디터 씬 리로드를 반드시 확인 절차에 넣는다**
+  - **처리**: 플레이 모드·컴파일·dirty 여부를 `mcpforunity://editor/state`로 먼저 확인(전부 안전)한 뒤 씬 리로드
+  - **검증 결과**: `Bin_CookedShrimp` 0개 / `IngredientBin` 컴포넌트 9개 / 콘솔 경고 `[InteractableId] 중복 ID 'bin_bacon_cooked'` **소멸**(리로드 전 로그에는 존재했음) / 플레이 모드 스크린샷으로 9칸 라벨이 칸막이 안에 정렬된 것 육안 확인 (구운 베이컨 → 양상추 직결)
+  - 스크린샷은 `Assets/Screenshots/`에 저장되며 해당 경로는 `.gitignore:109`로 제외돼 있어 저장소에 영향 없음
+
+---
+
+## 📌 19단계: 먹튀 손님 · 재료 도둑 쥐 · 대걸레 스윙
+
+### 사용자 지시 프롬프트 원문
+> 그럼 그 돈 안 내고 가는 손님이랑 재료 훔쳐가는 쥐들 추가해도 되나? 쥐랑 손님은 대걸레로 패야함 ㅋㅋ
+
+> 엉 원본으로 해주고, 쥐는 이틀차부터, 사람은 4일차부터 해줘. 때리는건 대걸레 들고 마우스 좌클릭하면 대걸레로 스윙하는것처럼 되나? 쥐는 이 구역 내에서만 랜덤 생성으로 해줘. (알림 방식 논의 → 1+3: 경보음 + 방향 가장자리 플래시)
+
+> 1번 사운드는 손님이 다 먹고 돈 들어올때 사운드로 넣고, 두번째 사운드는 앞에 1.5초만 잘라서 돈 안 낸 손님이 발생 했을 때 들리게 해줘. … 쥐 나왔을 땐 3번째 사운드 앞에 4초만 들리게 해줘. 쥐가 훔쳐서 나가는 시간은... 10초로 하자. 쥐는 훔친다음에 무조건 뒷문 뚫고 나가는거로 해줘. 그리고 재료 챙겨서 나가다가 사람이 패서 잡으면 쥐는 점점 투명해지면서 사라지고, 쥐가 들고있던 재료는 바닥에 떨어져있게해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (대걸레 원복 = 무기화)**: `Mop.prefab`의 `PickupableItem`을 HEAD로 원복. 어제 "못 집게" 한 근거(청소 기능 소멸로 무용)가 무기라는 새 용도로 사라졌고, 원복으로 공유 프리팹 diff 자체가 소멸해 ServeMode도 학습 데이터가 수집된 원래 상태로 돌아간다.
+- **ADR-2 (스윙 구현 위치)**: 신규 컴포넌트 대신 `Player_MopCleaning`(이미 Player.prefab에 부착)에 추가 — 프리팹 무수정. 스윙 포즈는 기존 파지 자세 코드와 같은 방식(LateUpdate에서 그립 오프셋을 몸 둘레로 회전)이라 애니메이션 에셋이 필요 없다. 타격 판정은 `Rat.Active`/`Customer.Active` 정적 등록 목록의 수평 거리+부채꼴 검사 — 프레임당 Find 금지 규칙(3-1) 준수.
+- **ADR-3 (씬 스위치 = 컴포넌트 존재 여부)**: 먹튀 발동 조건에 `DineDashAlert.Exists`를 넣어, 경보기가 배치되지 않은 씬(ServeMode)에서는 **전역 Random을 소비하기 전에** false로 단락시킨다. ServeMode 평가 하네스의 무작위 결정론(동일 시드 재현, vla_spec §5.4)이 손님 식사 종료마다 Random 소비가 하나 늘면 깨지기 때문 — 일차 게이팅만으로는 부족한 부분을 구조로 막았다.
+- **ADR-4 (사운드 트리밍 = 재생 컷)**: mp3를 자르지 않고 전용 AudioSource에서 Play 후 코루틴으로 지정 시각(1.5초/4초)에 Stop. 원본 무손실이고 인스펙터 값으로 조절 가능하다.
+- **ADR-5 (도주 시간 고정 역산)**: 쥐 도주 속도 = 뒷문까지 거리 ÷ 10초. 어디서 훔치든 잡을 기회가 정확히 10초로 일정하다 (하한 0.6m/s).
+- **ADR-6 (트리거 콜라이더 함정)**: 스폰 지점 겹침 검사 `Physics.CheckSphere`가 KitchenZone **자신의 트리거 콜라이더**에 걸려 전 지점 불합격이 나던 버그 — `QueryTriggerInteraction.Ignore`로 해결. 플레이 모드 검증에서 발견.
+
+### 🕒 [2026-08-04 17:05] - 먹튀·쥐·스윙 구현 및 플레이 모드 검증 완료
+- **변경 목적**: 게임적 재미 요소 추가 (멘토링 회의록 4.3 쥐 이벤트 포함)
+- **수정/추가된 파일**:
+  - [Mop.prefab](file:///C:/mainproject/Assets/Assets_Used/Mop.prefab) (원복 — PickupableItem 복구, diff 소멸)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 좌클릭 스윙 0.35초 + 전방 1.8m/120° 부채꼴 타격)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — `StealOne()`/`CreateLootItem()` 추가, 아이템 생성부 `CreateItemInstance()`로 공용화)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 4일차+ 확률 20% 먹튀, 어두운 틴트+1.5배속 도주, 타격 시 그 자리 결제, `Active` 정적 목록)
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs), [RatSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RatSpawner.cs) (신규 — 2일차+ 영업 중 KitchenZone 내 랜덤 스폰(동시 2), 재료 1개 도둑질→뒷문(5,0,24.6) 10초 도주, 타격 시 1.2초 페이드아웃+장물 실물 드랍, 프리미티브 조립 모델)
+  - [DineDashAlert.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/DineDashAlert.cs) (신규 — 경보음 앞 1.5초 + 도주 방향 화면 가장자리 빨간 플래시(뒤쪽이면 양쪽), 오버레이는 런타임 생성)
+  - [GameSfx.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GameSfx.cs) (신규 — 결제음 전체 재생 / 쥐 등장음 앞 4초)
+  - SFX_Payment / SFX_DineDashAlarm / SFX_RatSqueak .mp3 (신규 — 사용자 제공 파일을 Assets_Used로 복제)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — PestControl 오브젝트 1개: RatSpawner+DineDashAlert+GameSfx, 클립 3종 연결. 에디터 저장 diff 검증: 신규 블록 외 재직렬화 오염 0)
+- **플레이 모드 검증 결과** (에디터에서 직접 실행):
+  - 쥐: 스폰(트리거 버그 수정 후) → 빈 통이면 그냥 통과 → 치즈 5개 입고 후 재스폰 → 도둑질(재고 5→4, 등에 장물 표시) → 10초 도주 → 뒷문 소멸까지 전 사이클 로그 확인. 스포너 타이머로 자연 스폰도 확인
+  - 타격: `DoWhack` 부채꼴 판정으로 정면 1.2m 쥐 명중(1→0마리), 장물 `Sliced_SI_Food_Ingredients_Cheese` 실물이 바닥(y 0.15)에 생성됨을 좌표로 확인, 페이드 소멸 확인
+  - 먹튀 경보: 발동 직후 좌측 알파 상승·우측 0(손님 방향 일치), 경보음 재생 중 확인. 오버레이 캔버스 ScreenSpaceOverlay 정상
+  - 콘솔: 게임 코드발 에러/경고 0 (PlayerLoop 재귀 경고는 MCP 도구 아티팩트)
+- **미검증/알려진 한계**:
+  - 실제 마우스 클릭→스윙 애니메이션 육안, 사운드 실제 청취(트리밍 포함), 먹튀 자연 발동(4일차 도달 필요)은 실플레이 확인 필요
+  - 쥐는 콜라이더가 없어 가구를 통과한다("틈새로 다니는" 컨셉으로 수용). 타격에 시야(LOS) 검사가 없어 카운터 너머의 쥐도 맞으며, 그 경우 장물이 손 안 닿는 곳에 떨어질 수 있다
+  - 페이드는 `Legacy Shaders/Transparent/Diffuse`를 Shader.Find로 찾는다 — 빌드에서 셰이더가 스트리핑되면 페이드 없이 즉시 소멸로 강등(널 가드 없음 주의)
+
+### 🕒 [2026-08-04 17:20] - 먹튀 2대 검거 · 확률 10% · 쥐 하루 4마리 상한
+- **변경 목적**: 밸런스 조정 요청 (확률 20→10%, 먹튀범 두 대 때려야 검거, 쥐 일일 상한 4)
+- **수정/추가된 파일**:
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — `_dineDashChance` 0.1, `_dineDashHitsRequired` 2 신설. 1대째는 0.25초 붉은 번쩍(타격 피드백) 후 도주 틴트 복귀, 2대째에 검거·결제(결제음은 기존 PayForMeal 경로에 포함))
+  - [RatSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RatSpawner.cs) (수정 — `_maxPerDay` 4, `_spawnedToday` 카운터, `TimeManager.DayStarted` 구독으로 매일 리셋)
+- **검증**: 플레이 모드에서 Customer 컴포넌트 단위 검증 — 1대 후 도주 유지(누적 1), 2대 후 검거(도주 해제), 확률 필드 0.1 확인. 컴파일 에러 0
+- **비고**: 검거 결제음은 별도 코드 없이 성립 — 검거가 일반 결제와 같은 `PayForMeal`을 타고, 거기에 `GameSfx.PlayPayment()`가 이미 있다
+
+### 🕒 [2026-08-04 17:35] - 대걸레 픽업 복구 (HEAD 이동으로 인한 원복 무효 수정)
+- **변경 목적**: "대걸레가 안 집어져" — 19단계의 Mop.prefab 원복이 실제로는 무효였던 문제
+- **수정/추가된 파일**: [Mop.prefab](file:///C:/mainproject/Assets/Assets_Used/Mop.prefab) (수정 — 9f4ebf93 버전으로 복구, PickupableItem 복원)
+- **세부 변경점**:
+  - **원인**: 사용자가 세션 중(15:15, 0b0c770e) 커밋하면서 "PickupableItem 제거 상태"가 HEAD로 굳었다. 이후의 `git checkout HEAD -- Mop.prefab`(16:45)은 제거된 버전을 다시 쓰는 무의미한 동작이었고, 검증이 `git status` 무변경(=HEAD와 일치)만 확인해 통과로 오판했다
+  - **대응**: 제거 이전 커밋(9f4ebf93)에서 파일 복구. 두 버전 diff가 PickupableItem 블록 하나뿐임을 먼저 확인
+  - **검증**: 디스크 grep 1건 + 에디터 리프레시 후 씬 Mop 인스턴스 componentTypes에 PickupableItem 확인
+  - **교훈**: 세션 중 사용자가 커밋하면 HEAD가 움직인다. "원복"의 완료 판정은 상태 비교(git status)가 아니라 **내용 확인(컴포넌트/블록 존재)**으로 한다
+
+### 🕒 [2026-08-04 17:40] - 스윙 궤적 개선(헤드 스윙) · 쥐 사망음 추가
+- **변경 목적**: "손잡이가 아니라 대걸레 아래부분(헤드)을 휘두르게" + 쥐 사망 효과음 추가
+- **수정/추가된 파일**:
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 스윙 재설계)
+  - [GameSfx.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GameSfx.cs) (수정 — `_ratDeathClip`/`PlayRatDeath()`, 등장음 재생 중이면 끊고 우선 재생)
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (수정 — 타격 시 사망음 호출)
+  - [SFX_RatDeath.mp3](file:///C:/mainproject/Assets/Assets_Used/SFX_RatDeath.mp3) (신규 — 사용자 제공)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — PestControl에 사망음 클립 연결)
+- **세부 변경점**:
+  - **스윙 재설계 근거**: Mop 모델은 피벗이 봉 중간, 헤드가 로컬 -Y(-0.95), 손잡이 위끝 +0.95다. 기존 스윙은 피벗을 몸 둘레로 돌려 위쪽(손잡이)이 크게 돌고 헤드는 끌려다녔다
+  - **새 방식**: 손(그립) 위치를 몸 앞 고정점으로 삼고, 대걸레 피벗을 `손위치 - R×(0, 그립높이 0.65, 0)`으로 역산. 봉을 스윙 정점에서 -80°로 눕혀(헤드가 전방) yaw +70°→-80° 호를 그리게 함 — 헤드가 몸 앞 ~2m, 높이 ~0.6m를 야구 스윙처럼 휩쓴다
+  - **검증**: 플레이 모드에서 대걸레를 손에 쥐여주고 스윙 타이머를 고정, 두 진행률 시점의 실제 회전값이 수식 기대치와 일치함을 확인 (진행률 0.76: lean -48.6°/yaw 136.1° = 기대 -48.5°/136°)
+- **미검증**: 스윙 체감(속도·궤적 높이)과 사망음 청감은 실플레이 확인 필요. 낮게 다니는 쥐 기준으로 헤드 높이(~0.6m)가 높다고 느껴지면 `_swingGripLocalHeight`나 정점 lean(-80)을 조절
+
+### 🕒 [2026-08-04 17:50] - 스윙 바닥 박힘 수정 (그립 보정을 눕힘 비례로)
+- **변경 목적**: "휘두르질 않고 바닥에 박히는데" — 스윙 시작/끝 구간에서 대걸레가 지면 아래로 침하
+- **수정/추가된 파일**: [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 1줄)
+- **세부 변경점**:
+  - 원인: 그립 역보정(-R×0.65m)을 스윙 전 구간에 상수로 적용 → 봉이 아직 서 있는 시작 구간(dip≈0)에 피벗이 손 아래 0.65m로 내려앉아 헤드(피벗-0.95)가 y≈-0.5 지하로 박힘
+  - 수정: 보정량을 `_swingGripLocalHeight × dip`으로 — dip=0(수직)이면 평소 파지와 동일, 눕을수록 보정 증가
+  - 검증: 플레이 모드에서 진행률 5/50/95% 시점 헤드 월드 y = 0.06/0.81/0.06m — 전 구간 지상 유지
+
+### 🕒 [2026-08-04 17:55] - 스윙 효과음(휙) 추가 — 앞 0.5초
+- **변경 목적**: 대걸레 휘두를 때 줄넘기 휙 소리 (요청 중 1초→0.5초로 조정됨)
+- **수정/추가된 파일**:
+  - [SFX_MopSwing.mp3](file:///C:/mainproject/Assets/Assets_Used/SFX_MopSwing.mp3) (신규 — 사용자 제공)
+  - [GameSfx.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GameSfx.cs) (수정 — 스윙 전용 AudioSource 분리: 연타해도 쥐 등장음(트림 소스)을 끊지 않음, 연타 시 이전 스윙음만 교체)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 스윙 시작 시 재생 호출 1줄, GameSfx 부재 씬에서는 무음)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — PestControl 클립 연결)
+- **미검증**: 청감(0.5초 트림 길이 체감)은 실플레이 확인 필요
+
+### 🕒 [2026-08-04 18:10] - 쥐 파란 페이드 수정 · 눈 추가 · 몸통 각지게 · 쥐 2대 · 먹튀 밸런스
+- **변경 목적**: 타격 시 쥐가 파랗게 변하는 문제, 눈 시인성, 몸통 실루엣, 쥐 2대 퇴치, 먹튀범 속도/퇴장 체류 조정
+- **수정/추가된 파일**:
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (수정)
+  - [GameSfx.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GameSfx.cs) (수정 — 쥐 타격음 전용 소스: 새로 맞으면 이전 찍찍을 끊고 처음부터)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정)
+- **세부 변경점**:
+  - **파란 페이드 원인/수정**: 페이드 때 Legacy Transparent/Diffuse로 셰이더를 갈아끼우면 조명 반응이 달라져 회색 몸이 푸르게 보였다. 몸이 쓰던 **Standard 머티리얼을 그 자리에서 Fade 모드로 전환**(SetOverrideTag/블렌드/키워드 — 인스펙터 Rendering Mode 드롭다운의 코드 재현)해 색·조명 반응을 유지한 채 알파만 내린다. Shader.Find 의존이 사라져 이전의 빌드 스트리핑 우려도 함께 소멸
+  - 눈 추가: 흰자(0.055)+검은 눈동자(0.028) 2겹 4파트 — 회색 몸에서 또렷 (플레이 모드 스크린샷 확인)
+  - 몸통: Sphere → **Cube**(0.24×0.15×0.38) 각진 실루엣
+  - 쥐 2대 퇴치: `HITS_TO_KILL=2`, 1대째는 0.2초 붉은 번쩍 + 찍찍 재시작, 2대째에 기존 사망 경로. 붉은 번쩍 중 죽어도 페이드 시작 시 원색 복원
+  - 먹튀: 속도 배율 1.5→**1.0**, 타격마다 붉은 번쩍(검거 타에도), 미검거 먹튀범은 길가 소멸 지점 도착 후 **1초 더 걸어가고 소멸**(체감 퇴장 ~2초)
+- **검증** (플레이 모드): 몸통 메시=Cube, 쥐 1대 생존→2대 퇴치, 페이드 머티리얼 셰이더 Standard·렌더큐 3000(Fade) 확인, 손님 신규 필드 기본값(1배속/1초 체류) 적용 확인, 컴파일 에러 0
+- **미검증**: 페이드 색감·찍찍 재시작 청감·번쩍임 체감은 실플레이 확인 필요
+
+### 🕒 [2026-08-04 18:30] - UI 열림 중 스윙 차단 · 낮 방문 (집 입장 상시화)
+- **변경 목적**: ESC/주문표 등 UI에서 메뉴 클릭이 대걸레 스윙으로 새는 버그, 낮에도 집 입장 허용
+- **수정/추가된 파일**:
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 스윙 입력 게이트: 커서 잠금 해제 상태(설정·주문표·가구상점) 또는 `RecipeBookUI.IsBookOpen`이면 새 스윙·소리 차단. 레시피 북은 커서를 잠근 채 열리므로 lockState만으로는 못 잡는다)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — `CanSleep`이 아니면 입장 거부 대신 **낮 방문**(`VisitRoomRoutine`): 취침·정산 없이 페이드→방 이동. 방 안 시계 정지는 아침 방과 동일 규약, 기존 문 나가기(LeaveRoomRoutine)가 재개까지 담당. `_roomSpawnPoint` 미지정 씬은 기존대로 입장 거부)
+- **검증** (플레이 모드): Preparation(CanSleep=False) 상태에서 방 이동(x≈200)·IsInRoom=True·`_isClockPaused`=True 확인 → 나가기 후 가게 앞(27,-18.5) 복귀·시계 재개 확인. 컴파일 에러 0
+- **알려진 한계**: 방 안 시계는 멈추지만 홀의 손님 진행(인내심 등)은 실시간이라 계속 흐른다 — 영업 중 방에 숨으면 손님이 화나서 나가는 건 플레이어 책임으로 남겨둠
+
+---
+
+## 📌 20단계: 낮 방문 매장 동결 · 파산(경고 도장) · 스태미너 UI 교체 · 카운트업 비례
+
+### 사용자 지시 프롬프트 원문
+> 집 들어가면 손님도 같이 얼려줘. B로 하고 첫날에 집 들어갈 때 정산서에서 다 나온다음에 사진같은느낌으로 도장 쾅 찍히게 할 수 있나?
+> slider_basictrapezoid02_white prefab 사용해서 스태미너 ui도 변경해줘
+> 그리고 돈이 얼마나 오르냐에 따라서 돈 올라가는 사운드 길이도 조절할 수 있어?
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (매장 동결 = 컴포넌트 비활성)**: `Time.timeScale`은 페이드 연출까지 얼려 쓸 수 없다. 손님·쥐의 `Active` 정적 목록과 스포너 2종의 `enabled`를 끄는 `SetStoreActorsFrozen`으로 FSM(Update)만 정지 — 방문 시작/문 퇴장이 짝으로 호출한다.
+- **ADR-2 (파산 B안 상태 관리)**: 경고 여부를 슬롯별 PlayerPrefs 키(`Bankruptcy_Warned_{slot}`)로 기억. 정산(일급·일세 차감) 후 잔액 음수 → 첫날 WARNING 도장, 이틀 연속 → 폐업 도장 + (F 입력 후) 메인메뉴. 흑자 회복·파산 확정 시 키 삭제. 판정·연출 모두 기존 정산서 파이프라인(Reveal 완료 직후) 안에 삽입.
+- **ADR-3 (도장 연출)**: 정산서 캔버스에 코드 생성 UI(붉은 테두리+종이색 속판+62pt 붉은 글자, 12° 기울임). 큰 스케일(2.4)에서 가속 축소 착지 → 착지 순간 셔터 클립의 충격 지점(0.97초~)만 빌려 "쾅" → 반동 8% 부풀기. 별도 에셋 없이 기존 리소스 재활용.
+- **ADR-4 (카운트업 비례)**: 고정 3초 → `clamp(0.4 + 매출×0.026, 0.5, 3)`초. 상승음은 카운트업 종료 시점에 끊는 기존 구조라 시간만 바꾸면 소리 길이가 자동으로 따라온다 ($3≈0.5초, $50≈1.7초, $100+=3초).
+- **ADR-5 (스태미너 UI 교체)**: `Slider_BasicTrapezoid02_White` 프리팹을 Assets_Used로 복제(meta 없이 — GUID 충돌 방지, 스프라이트는 원본 팩 참조 유지) 후 씬의 StaminaSlider를 프리팹 인스턴스로 교체. 기존 RectTransform 앵커/위치/폭을 승계하고 `Stamina_UI` 컴포넌트를 부착 — 스크립트는 무수정(Slider 바인딩 규약 동일).
+
+### 🕒 [2026-08-05 10:35] - 20단계 구현 및 검증
+- **수정/추가된 파일**:
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 동결/파산/도장/카운트업)
+  - [Slider_BasicTrapezoid02_White.prefab](file:///C:/mainproject/Assets/Assets_Used/Slider_BasicTrapezoid02_White.prefab) (신규 복제)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — StaminaSlider 교체)
+- **검증** (플레이 모드): WARNING 도장 스크린샷 확인(기울어진 붉은 도장 + 사유 문구), 새 스태미너 바 렌더·값 바인딩 확인(크롭 스크린샷), 컴파일 에러 0. 사유 문구가 도장에 살짝 가려 -140→-158로 하향 조정
+- **미검증**: 파산 실제 시나리오(이틀 연속 적자 → 메인메뉴), 동결 중 손님 정지 육안, 카운트업 길이 체감, 도장 쾅 소리 청감 — 실플레이 확인 필요
+
+### 🕒 [2026-08-05 10:50] - 파산 엔딩 강화: CLOSING DOWN 도장 + GAME OVER 시퀀스
+- **변경 목적**: 이틀 연속 적자 시 "폐 업" 텍스트 도장 대신 CLOSING DOWN 도장(참고 이미지 규격) + 페이드아웃 + GAME OVER 연출
+- **수정/추가된 파일**: [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+- **세부 변경점**:
+  - `StampRoutine`에 도장 크기·글자 크기 파라미터 추가 (기본값 = 기존 WARNING 규격, 호출부 무변경) — 폐업 도장은 430×250, 68pt 두 줄("CLOSING\nDOWN")
+  - 사유 문구 y가 도장 높이에 연동되도록 변경 (키 큰 도장에서 겹치지 않게)
+  - `GameOverRoutine` 신설: 정산서 캔버스(정렬 1000)가 암전 오버레이(999)보다 위라 **영수증 알파를 내리면서 화면을 검게** 물들인다(1.2초) → 검은 화면 위 GAME OVER(96pt 적색)가 1초에 걸쳐 떠오름 → 1.6초 유지 → 메인메뉴 전환
+- **검증** (플레이 모드): GameOverRoutine 실제 실행으로 **MainMenu 씬 전환까지 확인**, 게임 코드발 콘솔 에러 0. 도장 시각 규격은 앞서 WARNING 도장 스크린샷으로 검증된 동일 경로(크기·줄 수만 다름). 이번 세션 스크린샷 도구가 오버레이 UI를 못 담는 캡처 경로로 떨어져(HUD도 같이 소실) CLOSING DOWN 도장 자체의 화면 캡처는 실패 — 렌더 상태는 프로그램 검증(캔버스 활성·정렬·도장 스케일 1.0)으로 갈음
+- **미검증**: 도장·GAME OVER 육안 및 자연 발동(이틀 적자) 시나리오 — 실플레이 확인 필요
+
+### 🕒 [2026-08-05 11:00] - 도장 사운드 교체 (전통 도장 소리)
+- **변경 목적**: 도장 착지음을 셔터 충격음 차용 대신 사용자 제공 도장 소리로
+- **수정/추가된 파일**:
+  - [StampPress.mp3](file:///C:/mainproject/Assets/_Project/Resources/Audio/StampPress.mp3) (신규 — Home_Entrance 효과음 관례에 따라 Resources/Audio 배치)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — `STAMP_SFX_PATH`/`_stampAudio` 신설, 기존 `CreateSfxSource` 파이프라인 재사용. 셔터 차용 재생·꼬리 끊기 코드 제거)
+- **검증**: 컴파일 에러 0. 청감은 실플레이 확인 필요
+
+### 🕒 [2026-08-05 11:10] - ⚠ 테스트용 밸런스 임시 변경 (원복 필요)
+- **변경 목적**: 먹튀·쥐 기능 실플레이 테스트를 위한 임시 값
+- **수정/추가된 파일**:
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — `_dineDashChance` 0.1→**1.0**, `_dineDashMinDay` 4→**1**, "⚠ 테스트값" 주석 표기)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — PestControl RatSpawner: 간격 35~60→**10초 고정**, `_minDay` 2→**1**, `_maxPerDay` 4→**999**)
+- **⚠ 원복 목록** (테스트 끝나면 되돌릴 것): 확률 0.1 / 먹튀 4일차 / 쥐 간격 35~60초 / 쥐 2일차 / 하루 4마리
+
+### 🕒 [2026-08-05 11:40] - 쥐 전면 개선: 충돌·무광·실물 운반·선반 등반 도둑질
+- **변경 목적**: 몸통 원복(둥글게), 가구 관통 금지, 파란 번들거림 제거, 실물 재료를 등에 지고 가다 맞으면 드랍, 창고 선반을 벽 타고 올라가 훔치기
+- **수정/추가된 파일**:
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (전면 재작성)
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — `TakeTopForTheft()` 추가: 최상단 자리 실물을 떼어 반환, 자리표 유지·재스캔 규약과 무충돌. ServeMode 공유 스크립트지만 동작 중립적 추가)
+  - [RatSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RatSpawner.cs) (수정 — 목표 후보를 재고 있는 재료통+선반 칸 통합 추첨으로)
+- **세부 변경점**:
+  - **충돌**: CharacterController(반경 0.13) 도입 — 가구에 막히고 벽을 따라 미끄러진다. 등반 중엔 끄고, 2.5초 이상 갇히면 목표 포기(도둑질 전) 또는 틈새 통과 폴백(도주 중)
+  - **파란 번들거림 원인/수정**: 프리미티브 기본 광택 0.5가 하늘색을 반사(페이드 중 더 도드라짐) — 전 파트 `_Glossiness/_Metallic` 0 무광 처리
+  - **실물 운반**: 가짜 노란 큐브 제거. 통 도둑질은 `CreateLootItem` 실물을, 선반 도둑질은 선반 위 실물 그 자체를 등에 인다(운반 중 콜라이더·줍기 비활성). 맞으면 그 자리 바닥에 원상 복원 드랍, 도주 성공 시 쥐와 함께 소멸
+  - **선반 등반**: 칸 라벨의 정면 방향으로 접근점·등반점을 계산, 몸을 세워(-75° 피치) 기어올라 0.6초 집기 후 하강. 몸통은 Sphere 원복
+- **검증** (플레이 모드): 강제 지정 선반(양파 칸) 등반→실물 탈취(재고 6→4)→도주 확인. 이후 **자연 스폰 쥐가 음료 선반에서 CupEmpty를 훔치다 2대 타격에 실물 드랍(콜라이더 복원 확인)** — 스폰·추첨·등반·운반·드랍 전 경로가 자연 플레이로 검증됨. 컴파일 에러 0
+- **미검증**: 등반 자세·충돌 슬라이드 육안, 무광 처리 후 색감 — 실플레이 확인 필요
+
+### 🕒 [2026-08-05 11:50] - 쥐 하강 자세 수정 (머리부터 내려오기)
+- **변경 목적**: 선반에서 내려올 때 등반 자세 그대로 미끄러져 뒷걸음질처럼 보이던 문제
+- **수정/추가된 파일**: [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (수정 — `SetClimbPose(noseDown)` 헬퍼로 오르기(코 위 -80°)/내려오기(코 아래 +80°) 자세 분리)
+- **비고**: 재료통은 1개씩 차감(기존 StealOne 규약), 선반은 실물 1개(묶음이면 묶음째) — 사용자 확인 회신
+
+### 🕒 [2026-08-05 12:05] - 쥐 도주 경로 개선 (경유지 + 옆걸음 우회)
+- **변경 목적**: 도주가 직선 경로라 그릴·조리대 뒤편을 대각선으로 관통(끼면 즉시 유령화)하던 문제
+- **수정/추가된 파일**:
+  - [RatSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RatSpawner.cs) (수정 — `_exitApproachPoint`(4.9, 0, 22.5) 직렬화 필드 추가)
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (수정 — 도주를 2단계 경로(주방 통로 경유지 → 문)로, 속도는 경로 총 길이/10초 역산. 끼임 시 즉시 유령화하지 않고 좌/우 옆걸음 0.6초 우회를 먼저 시도, 3회 누적 실패 시에만 충돌 해제 폴백)
+- **검증** (플레이 모드): 동쪽(20,22) 스폰 쥐가 카운터 앞 통로(z≈22.5)를 따라 서진 → 경유지 통과 → 문으로 북진 확인. 2회차(12,21) 스폰은 전 구간 충돌 유지 상태로 완주·소멸. 1회차의 폴백 발동은 테스트 모드 다중 쥐의 상호 충돌로 판단(폴백 설계 목적에 부합)
+
+### 🕒 [2026-08-05 12:25] - 쥐 통로 기반 길찾기 · 운반 재료 자세 고정 · 대걸레 헤드 위로
+- **변경 목적**: 하강 시 재료가 발바닥 쪽으로 돌아가던 문제, 대걸레를 헤드가 위로 오게 들기, 도주 길찾기 실패(카운터 정면 충돌 → 유령화) 해소
+- **수정/추가된 파일**:
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (수정 — ① 운반 재료를 LateUpdate에서 월드 상방 고정(자세 무관 머리 위) ② 도주를 경유지 사슬로: 뒷벽 뒤편이면 통로(z 22.3)로 하강, 재료통 남쪽이면 카운터(x 9~16) 양옆 틈으로 우회 후 북진 → 통로 서진 → 문. Maps 지형 상수 기반)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 평소 파지 +180° 반전: 헤드가 위, 봉 아래쪽을 쥔 자세)
+- **검증** (플레이 모드): 최악 지점(카운터 정남 12.5, 17.5) 스폰 쥐의 경로 사슬 (17, 17.5)→(17, 22.3)→(4.9, 22.5)→문 생성 확인, 충돌 유지·끼임 0회로 완주 소멸. 컴파일 에러 0
+- **비고**: 통로/카운터 좌표는 Maps 전용 상수 — 맵 구조가 바뀌면 `BeginFleeing`의 LANE_Z/COUNTER_MIN_X/MAX_X를 함께 갱신해야 한다
+
+### 🕒 [2026-08-05 12:35] - 뒷문 좌표 실측 보정(x=3.0) · 하강 자세(등 바깥) 수정
+- **변경 목적**: 도주 쥐가 문 오른쪽 벽에 부딪히던 문제(문 중심 오인), 하강 때 배가 바깥을 보던 자세
+- **수정/추가된 파일**:
+  - [RatSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RatSpawner.cs), [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — `_exitPoint`/`_exitApproachPoint` x 5→**3.0**. 벽 조각(SI_Env_Wall_Door_Small_01)은 (5,0,25)에 있지만 문짝은 조각 안에서 왼쪽으로 치우쳐 있어 실측 필요했음. 카메라를 문 정면에 세워 3단계(5→4.2→3.5→3.0) 이분 탐색으로 보정)
+  - [Rat.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Rat.cs) (수정 — `SetClimbPose`를 up벡터 지정 방식으로 재작성: 등(로컬 +Y)이 항상 바깥, 오르기=코 위/내려오기=코 아래. 운반 재료는 월드 고정이라 영향 없음)
+- **검증** (플레이 모드): x=3.0 목표의 쥐가 문짝 정면에서 소멸(스크린샷), 선반 하강 쥐의 등이 실내 쪽으로 보이는 것 확인
+
+### 🕒 [2026-08-05 12:55] - 빈손 쥐·겹침 스폰 수정
+- **변경 목적**: 안 훔치고 나가는 쥐(도달 불가 목표), 가구와 겹쳐 생성되는 쥐
+- **수정/추가된 파일**: [RatSpawner.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RatSpawner.cs) (수정)
+- **세부 변경점**:
+  - **빈손 쥐 원인**: 목표 추첨에 동쪽 음료·디저트 선반(x 23~30)이 포함돼 있었는데 주방에서 도달 경로가 없어 끼임→포기(빈손 도주)만 반복 — `_shelfTargetMaxX`(8.5) 필터로 **창고(서쪽) 선반 + 재료통만** 대상이 되게 제한. 추첨 20회 샘플에서 동쪽 선반 0회 확인
+  - **겹침 스폰 원인**: 한 점 구(0.35 높이, r0.22) 검사가 상판 아래 틈을 통과 — 쥐 몸 부피 캡슐(0.3~0.5 높이, r0.2)로 강화. 1차 시도에서 캡슐 하단이 바닥 콜라이더를 파고들어 전 지점 불합격이 나는 버그를 겪고 바닥 이격 반영
+  - 검증: 30회 강제 스폰 전수에서 가구 겹침 0
+- **비고**: 전부 빈 상태(재고 0)면 여전히 "그냥 지나가는 쥐"가 정상 동작으로 나온다 — 게임 초반 창고가 비기 전에는 드묾
+
+### 🕒 [2026-08-05 13:15] - 스윙을 내려찍기(패는 모션)로 재설계
+- **변경 목적**: 수평 야구 스윙 → 어깨 뒤로 들었다 정면 바닥으로 내려찍는 타격감
+- **수정/추가된 파일**: [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정)
+- **세부 변경점**:
+  - 3단계 피치 곡선: 들어올림 200°→250°(감속) 0~30% / 내려찍기 250°→55°(가속) 30~60% / 복귀 55°→200°(스무스) 60~100%. 평소 파지(헤드 위 200°)에서 끊김 없이 이어진다
+  - 피치 하한 55° = 헤드가 바닥 y≈0.16을 때리되 파고들지 않는 실측값. 그립 보정은 상수 적용(내려찍기 전 구간에서 봉이 손 안에 머묾)
+  - 타격 판정을 임팩트 순간(진행 60%)으로 이동, 스윙 시간 0.35→0.45초(들어올림 예비 동작 몫)
+- **검증** (플레이 모드): 임팩트 프레임 고정 스크린샷 — 헤드가 정면 바닥에 닿고 봉이 손으로 이어지는 내려찍기 자세 확인. 컴파일 에러 0
+
+---
+
+## 📌 21단계: 방 가구 4종 · 펫 시스템 (강아지/고양이/사료/침대) · 스윙 지렛대 수정
+
+### 사용자 지시 프롬프트 원문
+> 근데 지금 뭔가 때려질 때 위에 대걸레 헤드쪽보다 아래쪽이 더 나가는게 먼저 보이네... 그리고 가구 같은것도 더 추가했으면 좋겠어... 소파라던가, 의자, 책장, 식탁 이런거 강아지나 고양이 같은것도 키울 수 있고, 막 강아지, 고양이 사료나 강아지 침대 이런것도 할 수 있었으면 좋겠네. 에셋은 없지만 너가 만들어줘..
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (스윙 지렛대 아티팩트)**: 손이 봉 중간(0.65)을 쥐어 손 아래 토막(0.3m)이 내려찍기 때 반대로 튀어나왔다. 그립을 봉 끝(0.9)으로 옮기고 임팩트 피치를 55→60°로 보정(헤드 바닥 높이 유지).
+- **ADR-2 (코드 카탈로그)**: 신규 품목 8종을 씬/프리팹 에셋 없이 `RoomExtraCatalog` 정적 클래스가 프리미티브로 조립한 **비활성 템플릿**으로 제공. 상점의 기존 "코드 생성 품목" 경로(BuildGeneratedEntries — 바닥재 선례)에 가구 탭 분기를 추가해 등록한다. 씬 diff 0으로 품목이 늘어나는 구조.
+- **ADR-3 (저장/복원 연결)**: `RoomDecor.FindPrefab`이 씬 배열에서 못 찾으면 코드 카탈로그로 폴백. 비활성 템플릿의 복제본은 구매/복원 두 경로 모두 `SetActive(true)`로 깨운다. 펫도 가구와 같은 규약(PickupableItem+이름)으로 저장되므로 위치까지 복원된다.
+- **ADR-4 (펫 = 방 전용 자율 FSM)**: `Pet` 컴포넌트 — 배회↔쉬기 기본, 방에 사료 그릇이 있으면 18% 확률로 가서 식사(머리 까딱 3~5초), 침대가 있으면 14%로 가서 옆으로 누워 잠(6~11초). 꼬리 살랑임(개 9Hz/고양이 5Hz). **방 밖에서는 완전 정지** — 가게로 데려가도 AI 관측·매장 로직에 영향 없는 조각상이 된다. 외부 이동(플레이어가 들고 다님) 감지 시 1.2초 대기 후 재개. 배회 경계는 `RoomDecor.RoomHalf`(public 승격)와 연동해 방 확장을 따라간다.
+
+### 🕒 [2026-08-05 13:35] - 21단계 구현 및 검증
+- **수정/추가된 파일**:
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (신규 — 소파/의자/책장(책 10권 포함)/식탁/강아지/고양이/사료 그릇/펫 침대 프리미티브 조립 + 카탈로그 항목)
+  - [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (신규 — 자율 행동 FSM)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 가구 탭 코드 품목 + 구매 복제본 SetActive)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — FindPrefab 폴백, 복원 SetActive, RoomHalf public)
+  - [Inventory_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정 — 핫바 한글 라벨 8종)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 그립 0.9/임팩트 60°)
+- **검증** (플레이 모드): 카탈로그 8종($25/$10/$20/$18/$50/$45/$5/$12) 생성 확인, 방에 직접 배치한 강아지·고양이가 방 경계(RoomHalf 4.1) 안에서 배회하는 것 좌표로 확인, 방 스크린샷으로 소파·식탁·사료 그릇·침대·강아지 육안 확인. 컴파일 에러 0
+- **미검증**: 상점 UI 실제 구매 흐름(Tab→카드 클릭), 저장 후 리로드 복원, 식사/잠 연출 육안, 스윙 수정 체감 — 실플레이 확인 필요
+
+### 🕒 [2026-08-05 13:45] - 신규 품목 가격 조정
+- **변경 목적**: 밸런스 지시 — 강아지/고양이 $100, 펫 침대 $30, 식탁 $25, 의자 $15
+- **수정/추가된 파일**: [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 가격표만. 소파 $25·책장 $20·사료 그릇 $5는 유지)

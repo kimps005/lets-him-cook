@@ -59,6 +59,14 @@ namespace Scripts.UI
             ("Furniture_Plant", "화분"),
             ("Furniture_Rug", "러그"),
             ("Furniture_TV", "TV"),
+            ("Furniture_Sofa", "소파"),
+            ("Furniture_Chair", "의자"),
+            ("Furniture_Bookshelf", "책장"),
+            ("Furniture_DiningTable", "식탁"),
+            ("Pet_Dog", "강아지"),
+            ("Pet_Cat", "고양이"),
+            ("Pet_FoodBowl", "사료 그릇"),
+            ("Pet_Bed", "펫 침대"),
         };
 
         private VisualElement[] _slots;

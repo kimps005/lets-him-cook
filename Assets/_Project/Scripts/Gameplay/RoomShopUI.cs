@@ -368,6 +368,13 @@ namespace Gameplay
         {
             var generated = new List<CatalogEntry>();
 
+            // 가구 탭: 프리미티브 조립 품목(소파·의자·책장·식탁·펫·펫 용품)을 코드 카탈로그에서 추가
+            if (category == ShopCategory.Furniture)
+            {
+                generated.AddRange(RoomExtraCatalog.BuildEntries());
+                return generated;
+            }
+
             if (category == ShopCategory.Floor)
             {
                 foreach (CatalogEntry entry in _catalog)
@@ -540,6 +547,7 @@ namespace Gameplay
             item.name = entry.category == ShopCategory.Floor
                 ? RoomDecor.FLOOR_ROLL_NAME
                 : entry.prefab.name; // "(Clone)" 접미사 제거 — 이름 규약 유지
+            item.SetActive(true); // 코드 카탈로그 템플릿은 비활성 상태라 복제본을 깨워야 한다
 
             // 벽지·바닥재는 같은 롤 프리팹을 색만 바꿔 쓴다. 공유 머티리얼을 건드리면 원본 에셋이 오염되므로
             // 인스턴스 머티리얼(renderer.material)로 갈아끼운다.

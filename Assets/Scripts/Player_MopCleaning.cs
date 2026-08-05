@@ -36,11 +36,26 @@ namespace Scripts
         [Tooltip("시선을 위로 올릴 때 대걸레를 들어올리는 최대 높이(m) — 봉이 시야에 들어오는 연출")]
         [SerializeField] private float _lookUpLift = 0.85f;
 
+        [Header("스윙(타격) 설정 — 쥐·먹튀 손님 퇴치")]
+        [Tooltip("스윙 타격이 닿는 수평 거리(m)")]
+        [SerializeField] private float _whackRange = 1.8f;
+
+        [Tooltip("몸 정면 기준 타격 판정 부채꼴 각도(도)")]
+        [SerializeField] private float _whackArcDegrees = 120f;
+
+        [Tooltip("스윙 한 번의 동작 시간(초) — 이 시간 동안 재입력은 무시된다")]
+        [SerializeField] private float _swingSeconds = 0.45f;
+
+        [Tooltip("스윙 때 손이 잡는 지점이 대걸레 피벗에서 위로 떨어진 거리(m) — 봉 끝을 쥐어야 손 아래 토막이 반대로 튀지 않는다")]
+        [SerializeField] private float _swingGripLocalHeight = 0.9f;
+
         private Player_ItemPickup _itemPickup;
         private UnityEngine.Camera _camera;
         private Gameplay.Contamination _target;
         private Vector3 _targetOriginalScale;
         private float _cleanTimer;
+        private float _swingTimer;   // 남은 스윙 시간 — 0 초과면 스윙 중
+        private bool _swingHitDone;  // 이번 스윙의 타격 판정을 이미 했는지
 
         private void Awake()
         {
@@ -54,12 +69,16 @@ namespace Scripts
 
         private void Update()
         {
-            // 대걸레를 들고 있지 않으면 청소 불가 — 진행 중이던 오염은 원상 복구한다
+            // 대걸레를 들고 있지 않으면 청소/스윙 불가 — 진행 중이던 오염은 원상 복구한다
             if (!IsHoldingMop())
             {
                 ResetProgress();
+                _swingTimer = 0f;
                 return;
             }
+
+            // 좌클릭 스윙은 청소(F 홀드)와 독립 동작 — 오염이 없어도 쥐/먹튀 손님을 때릴 수 있다
+            UpdateSwing();
 
             Gameplay.Contamination nearest = FindNearestContamination();
             if (nearest == null)
@@ -118,8 +137,105 @@ namespace Scripts
                 lift = Mathf.Clamp01(-signedPitch / 40f) * _lookUpLift;
             }
 
-            held.transform.rotation = bodyYaw * Quaternion.Euler(_leanAngle, 0f, _rollAngle);
+            // 스윙(내려찍기): 헤드를 어깨 뒤로 들어올렸다가 정면 바닥으로 내려찍는다.
+            // 평소 파지가 헤드 위(피치 200°)라 들어올림→타격이 끊김 없이 이어진다.
+            // 피치 하한 55°는 헤드가 바닥(y≈0.16)을 때리되 파고들지 않는 값.
+            if (_swingTimer > 0f)
+            {
+                float progress = 1f - _swingTimer / _swingSeconds;   // 0→1
+                float pitch;
+                if (progress < 0.3f)
+                {
+                    float t = progress / 0.3f;
+                    pitch = Mathf.Lerp(200f, 250f, 1f - (1f - t) * (1f - t)); // 들어올림 (감속)
+                }
+                else if (progress < 0.6f)
+                {
+                    float t = (progress - 0.3f) / 0.3f;
+                    pitch = Mathf.Lerp(250f, 60f, t * t);                     // 내려찍기 (가속)
+                }
+                else
+                {
+                    float t = (progress - 0.6f) / 0.4f;
+                    pitch = Mathf.Lerp(60f, 200f, t * t * (3f - 2f * t));     // 복귀 (스무스)
+                }
+
+                Quaternion swingRotation = bodyYaw * Quaternion.Euler(pitch, 0f, _rollAngle);
+                Vector3 handPosition = transform.position + bodyYaw * _gripOffset;
+                held.transform.rotation = swingRotation;
+                // 손(그립) 위치 고정 — 피벗을 그립 기준으로 역산해 봉이 손 안에서 도는 것처럼 보이게 한다
+                held.transform.position = handPosition - swingRotation * (Vector3.up * _swingGripLocalHeight);
+                return;
+            }
+
+            // 평소 파지: 봉을 뒤집어 헤드가 위로 오게 든다 (+180° — 모델은 헤드가 로컬 -Y).
+            held.transform.rotation = bodyYaw * Quaternion.Euler(_leanAngle + 180f, 0f, _rollAngle);
             held.transform.position = transform.position + bodyYaw * _gripOffset + Vector3.up * lift;
+        }
+
+        /// <summary>좌클릭 스윙 입력·진행 처리. 스윙 중간(헤드가 정면을 지나는 시점)에 1회 타격 판정한다.</summary>
+        private void UpdateSwing()
+        {
+            // UI가 떠 있는 동안에는 새 스윙을 받지 않는다 — 설정(ESC)·주문표·가구 상점은 커서를
+            // 해제하므로 lockState로, 레시피 북은 커서를 잠근 채 열리므로 IsBookOpen으로 판정한다.
+            // (메뉴 클릭이 스윙으로 새던 버그 방지)
+            if (Input.GetMouseButtonDown(0) && _swingTimer <= 0f
+                && Cursor.lockState == CursorLockMode.Locked
+                && !Gameplay.RecipeBookUI.IsBookOpen)
+            {
+                _swingTimer = _swingSeconds;
+                _swingHitDone = false;
+                Gameplay.GameSfx.PlayMopSwing(); // 휙 — 재생기 없는 씬(ServeMode)에서는 무음
+            }
+
+            if (_swingTimer <= 0f)
+            {
+                return;
+            }
+
+            _swingTimer -= Time.deltaTime;
+
+            // 타격 판정은 내려찍기가 바닥에 닿는 순간(진행 60%)에 1회
+            if (!_swingHitDone && _swingTimer <= _swingSeconds * 0.4f)
+            {
+                _swingHitDone = true;
+                DoWhack();
+            }
+        }
+
+        /// <summary>전방 부채꼴 안의 쥐/먹튀 손님을 타격한다. 등록 목록만 훑으므로 프레임당 Find가 없다.</summary>
+        private void DoWhack()
+        {
+            // 역순 순회 — 타격 반응(OnMopWhacked)이 목록에서 자신을 제거해도 안전하다
+            for (int i = Gameplay.Rat.Active.Count - 1; i >= 0; i--)
+            {
+                Gameplay.Rat rat = Gameplay.Rat.Active[i];
+                if (rat != null && IsInWhackArc(rat.transform.position))
+                {
+                    rat.OnMopWhacked();
+                }
+            }
+
+            for (int i = Gameplay.Customer.Active.Count - 1; i >= 0; i--)
+            {
+                Gameplay.Customer customer = Gameplay.Customer.Active[i];
+                if (customer != null && customer.IsDineDashing && IsInWhackArc(customer.transform.position))
+                {
+                    customer.OnMopWhacked();
+                }
+            }
+        }
+
+        /// <summary>타격 부채꼴(수평 거리 + 정면 각도) 판정.</summary>
+        private bool IsInWhackArc(Vector3 targetPosition)
+        {
+            Vector3 delta = targetPosition - transform.position;
+            delta.y = 0f;
+            if (delta.sqrMagnitude > _whackRange * _whackRange)
+            {
+                return false;
+            }
+            return Vector3.Angle(transform.forward, delta) <= _whackArcDegrees * 0.5f;
         }
 
         /// <summary>손에 든 아이템이 대걸레인지 판정한다.</summary>

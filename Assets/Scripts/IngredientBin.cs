@@ -287,6 +287,20 @@ namespace Scripts
         }
 
         /// <summary>
+        /// 쥐 도둑질 전용: 재고 1개를 조용히 차감한다 (실물 아이템 생성 없음).
+        /// 성공 여부를 반환하며, 빈 통이면 아무 일도 하지 않는다.
+        /// </summary>
+        public bool StealOne()
+        {
+            if (Count == 0)
+            {
+                return false;
+            }
+            RemoveTopStockVisual();
+            return true;
+        }
+
+        /// <summary>
         /// 통에서 재료를 하나 꺼내 실물 아이템으로 만들어 행위자 손에 들려준다 — F키/AI 공용 진입점.
         /// 실패 사유: bin_empty / hands_full(손·인벤토리 가득).
         /// </summary>
@@ -297,7 +311,31 @@ namespace Scripts
                 return ActionResult.Fail(ActionResult.REASON_BIN_EMPTY, _displayName + " 재고 없음");
             }
 
-            GameObject item = Instantiate(_itemPrefab, transform.position + Vector3.up * 0.5f, Quaternion.identity);
+            PickupableItem pickupable = CreateItemInstance(transform.position + Vector3.up * 0.5f);
+
+            if (!actor.TryReceiveItem(pickupable))
+            {
+                Destroy(pickupable.gameObject); // 손(인벤토리)이 가득 차면 꺼내지 않는다 (재고 유지)
+                return ActionResult.Fail(ActionResult.REASON_HANDS_FULL);
+            }
+
+            RemoveTopStockVisual();
+            return ActionResult.Ok(pickupable.name + " 꺼냄 (재고 " + Count + "/" + _maxCount + ")", transform);
+        }
+
+        /// <summary>맞은 쥐가 훔친 재료를 바닥에 떨구는 용도 — 실물 아이템을 지정 위치에 생성해 반환한다.</summary>
+        public PickupableItem CreateLootItem(Vector3 position)
+        {
+            return CreateItemInstance(position);
+        }
+
+        /// <summary>
+        /// 이 통의 재료 실물 아이템을 지정 위치에 생성한다 — 꺼내기(TakeFrom)와
+        /// 쥐 장물 드랍(CreateLootItem)이 공유하는 생성 규약.
+        /// </summary>
+        private PickupableItem CreateItemInstance(Vector3 position)
+        {
+            GameObject item = Instantiate(_itemPrefab, position, Quaternion.identity);
             item.name = string.IsNullOrEmpty(_dispensedItemName) ? _acceptedNamePrefix : _dispensedItemName;
 
             // 내려놓기/쌓기 시 조준 대상이 될 수 있도록 콜라이더를 보장한다
@@ -316,15 +354,7 @@ namespace Scripts
             }
             pickupable.IsStackable = true;        // 같은 종류끼리 쌓기 허용 (가공 산출물과 동일 규약)
             pickupable.OriginReturnEnabled = false; // 생성 지점(통 위)으로의 "되돌려놓기"는 통 넣기와 충돌하므로 차단
-
-            if (!actor.TryReceiveItem(pickupable))
-            {
-                Destroy(item); // 손(인벤토리)이 가득 차면 꺼내지 않는다 (재고 유지)
-                return ActionResult.Fail(ActionResult.REASON_HANDS_FULL);
-            }
-
-            RemoveTopStockVisual();
-            return ActionResult.Ok(item.name + " 꺼냄 (재고 " + Count + "/" + _maxCount + ")", transform);
+            return pickupable;
         }
 
         /// <summary>

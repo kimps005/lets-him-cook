@@ -44,7 +44,32 @@ namespace Gameplay
         [SerializeField] private float _wrongOrderPenaltySeconds = 30f; // 잘못된 주문을 받았을 때 차감되는 인내심
         [SerializeField] private float _angryFlashSeconds = 2f;        // 화남 리액션(배지 붉게)이 유지되는 시간
 
+        [Header("먹튀 (경보기 있는 씬 전용)")]
+        [Tooltip("먹튀가 시작되는 일차 — 이전 일차에는 절대 발생하지 않는다")]
+        [SerializeField] private int _dineDashMinDay = 1; // ⚠ 테스트값 — 원복: 4
+
+        [Tooltip("식사 완료 시 먹튀를 시도할 확률(0~1)")]
+        [SerializeField] private float _dineDashChance = 1f; // ⚠ 테스트값 — 원복: 0.1f
+
+        [Tooltip("먹튀 도주 속도 배율 (1 = 일반 손님과 동일)")]
+        [SerializeField] private float _dineDashSpeedMultiplier = 1f;
+
+        [Tooltip("검거에 필요한 대걸레 타격 수")]
+        [SerializeField] private int _dineDashHitsRequired = 2;
+
+        [Tooltip("먹튀범이 출구 지점 도착 후 사라지기까지 더 걷는 시간(초) — 길가 추격의 마지막 기회")]
+        [SerializeField] private float _dineDashLingerSeconds = 1f;
+
+        /// <summary>씬의 활성 손님 목록 — 대걸레 타격 판정(Player_MopCleaning)이 프레임당 Find 없이 조회한다.</summary>
+        public static readonly List<Customer> Active = new List<Customer>();
+
         public CustomerState State { get; private set; }
+
+        /// <summary>결제 없이 도주 중인지 — 대걸레 타격의 유효 대상 판정과 경보 종료 조건에 쓰인다.</summary>
+        public bool IsDineDashing { get; private set; }
+
+        private int _dineDashHitCount;   // 먹튀 도주 중 맞은 대걸레 타격 수
+        private float _postExitLinger;   // 먹튀범이 출구 도착 후 추가로 걸은 시간
         public Order CurrentOrder { get; private set; }
 
         /// <summary>불만 표시 여부 — 오답 서빙 직후의 화남 리액션. 상태 UI가 구독한다.</summary>
@@ -90,6 +115,16 @@ namespace Gameplay
         private bool _passedCounterGap;
         private Vector3[] _returnPath;        // 주문 후 계산대→통로 복귀 경유지 (갭 → 통로 진입점)
         private int _returnIndex;
+
+        private void OnEnable()
+        {
+            Active.Add(this);
+        }
+
+        private void OnDisable()
+        {
+            Active.Remove(this);
+        }
 
         /// <summary>
         /// 스포너가 생성 직후 호출해 좌석/출구/메뉴 후보/정문 경유지를 주입한다.
@@ -502,13 +537,21 @@ namespace Gameplay
                 return;
             }
 
-            Debug.Log($"[Customer] {name}: 식사 완료, 결제하고 퇴장");
             // 결제 팝업 위치는 트레이 위 — FinishMeal이 트레이 참조를 정리하기 전에 잡아둔다
             Vector3 payPopupPosition = _deliveredTray != null
                 ? _deliveredTray.transform.position + Vector3.up * 0.25f
                 : transform.position + Vector3.up * 1.5f;
             FinishMeal();
-            PayForMeal(payPopupPosition);
+
+            if (ShouldDineDash())
+            {
+                StartDineDash();
+            }
+            else
+            {
+                Debug.Log($"[Customer] {name}: 식사 완료, 결제하고 퇴장");
+                PayForMeal(payPopupPosition);
+            }
             BeginLeaving();
         }
 
@@ -540,6 +583,94 @@ namespace Gameplay
             MoneyManager.Add(total);
             DailyStats.AddRevenue(total); // 취침 정산서의 "오늘 매출" 집계
             MoneyPopup.Show(popupPosition, total);
+            GameSfx.PlayPayment(); // 돈 들어오는 효과음 (먹튀 검거 시 결제도 같은 경로)
+        }
+
+        /// <summary>
+        /// 먹튀 발동 판정. 경보기(DineDashAlert)가 없는 씬에서는 전역 Random을 소비하지 않고
+        /// 즉시 false — ServeMode 평가 하네스의 무작위 결정론(동일 시드 재현)을 깨지 않기 위함이다.
+        /// </summary>
+        private bool ShouldDineDash()
+        {
+            if (!DineDashAlert.Exists || TimeManager.Instance == null || TimeManager.Instance.Day < _dineDashMinDay)
+            {
+                return false;
+            }
+            return UnityEngine.Random.value < _dineDashChance;
+        }
+
+        /// <summary>
+        /// 먹튀 시작: 결제를 건너뛰고 어두운 틴트 + 빠른 걸음으로 도주하며 경보를 울린다.
+        /// 문에 도달하면 일반 퇴장과 같은 경로로 소멸한다 (그 밥값은 그대로 손실).
+        /// </summary>
+        private void StartDineDash()
+        {
+            IsDineDashing = true;
+            _moveSpeed *= _dineDashSpeedMultiplier;
+
+            // 수상한 손님 연출 — BecomeAngry와 같은 규약(MaterialPropertyBlock)으로 공유 머티리얼 오염 방지
+            var sneakyTint = new MaterialPropertyBlock();
+            sneakyTint.SetColor("_Color", new Color(0.55f, 0.5f, 0.7f));
+            foreach (Renderer bodyRenderer in GetComponentsInChildren<Renderer>())
+            {
+                bodyRenderer.SetPropertyBlock(sneakyTint);
+            }
+
+            Debug.Log($"[Customer] {name}: 먹튀 도주 시작!");
+            DineDashAlert.Trigger(this);
+        }
+
+        /// <summary>
+        /// 대걸레 타격 반응 — 먹튀범은 필요 타수(_dineDashHitsRequired)를 채워야 검거된다.
+        /// 검거되면 그 자리에서 밥값을 내고(결제음 포함) 빠른 걸음 그대로 도망치듯 퇴장한다.
+        /// 일반 손님은 반응하지 않는다.
+        /// </summary>
+        public void OnMopWhacked()
+        {
+            if (!IsDineDashing)
+            {
+                return;
+            }
+
+            // 매 타격마다 붉게 번쩍 — 피드백. 코루틴이 끝날 때 상태에 맞는 틴트로 알아서 복귀한다
+            StartCoroutine(FlashHitTint());
+
+            _dineDashHitCount++;
+            if (_dineDashHitCount < _dineDashHitsRequired)
+            {
+                Debug.Log($"[Customer] {name}: 먹튀범 타격 {_dineDashHitCount}/{_dineDashHitsRequired}");
+                return;
+            }
+
+            IsDineDashing = false;
+            PayForMeal(transform.position + Vector3.up * 1.7f);
+            Debug.Log($"[Customer] {name}: 먹튀 검거 — 밥값 지불");
+        }
+
+        /// <summary>
+        /// 타격 피드백 — 잠깐 붉게 물들었다가, 아직 도주 중이면 도주 틴트(어두운 보라)로,
+        /// 검거됐으면 원래 색으로 돌아온다.
+        /// </summary>
+        private System.Collections.IEnumerator FlashHitTint()
+        {
+            var hitTint = new MaterialPropertyBlock();
+            hitTint.SetColor("_Color", new Color(1f, 0.35f, 0.3f));
+            foreach (Renderer bodyRenderer in GetComponentsInChildren<Renderer>())
+            {
+                bodyRenderer.SetPropertyBlock(hitTint);
+            }
+
+            yield return new WaitForSeconds(0.25f);
+
+            var restoreTint = new MaterialPropertyBlock(); // 빈 블록 = 오버라이드 해제 (원래 색)
+            if (IsDineDashing)
+            {
+                restoreTint.SetColor("_Color", new Color(0.55f, 0.5f, 0.7f)); // 아직 도주 중 — 수상한 틴트 유지
+            }
+            foreach (Renderer bodyRenderer in GetComponentsInChildren<Renderer>())
+            {
+                bodyRenderer.SetPropertyBlock(restoreTint);
+            }
         }
 
         /// <summary>
@@ -605,6 +736,15 @@ namespace Gameplay
 
             if (!MoveTowards(_exitPoint.position))
             {
+                return;
+            }
+
+            // 먹튀범(미검거)은 소멸 지점에서 바로 사라지지 않고 잠깐 더 걸어간다 —
+            // 매장 밖까지 쫓아가서 잡을 마지막 기회를 준다 (총 체감 약 2초)
+            if (IsDineDashing && _postExitLinger < _dineDashLingerSeconds)
+            {
+                _postExitLinger += Time.deltaTime;
+                transform.position += transform.forward * (_moveSpeed * Time.deltaTime);
                 return;
             }
 

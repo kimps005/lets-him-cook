@@ -70,6 +70,9 @@ namespace Scripts
         // 매출 카운트업 효과음 — 원본 클립에서 상승감이 가장 좋은 10~15초 구간만 잘라 쓴다.
         // 숫자가 올라가는 시간을 이 구간 길이와 같게 묶어, 소리가 끊기거나 남지 않게 한다.
         private const string COUNTUP_SFX_PATH = "Audio/RevenueCountUp";
+
+        // 정산 도장(경고/폐업)이 착지할 때 나는 도장 찍는 소리
+        private const string STAMP_SFX_PATH = "Audio/StampPress";
         private const float COUNTUP_SFX_START = 10f;
         private const float COUNTUP_SFX_END = 13f;
         private const float REVENUE_COUNT_SECONDS = COUNTUP_SFX_END - COUNTUP_SFX_START;
@@ -97,6 +100,7 @@ namespace Scripts
         private AudioSource _shutterAudio;
         private AudioSource _dingAudio;      // 피치가 달라 셔터와 소스를 분리한다 (한 소스에 피치를 갈아끼우면 상태가 취약해진다)
         private AudioSource _countUpAudio;   // 매출 카운트업 동안만 재생하는 상승음
+        private AudioSource _stampAudio;     // 정산 도장 착지음
         private float _stolenAmount;         // 정산서에 표시할 도난 금액 (노숙한 날만 0보다 크다)
         private float _wageAmount;           // 오늘 지급한 직원 일급
         private float _rentAmount;           // 오늘 낸 일세
@@ -137,6 +141,7 @@ namespace Scripts
             _shutterAudio = CreateSfxSource(SHUTTER_SFX_PATH, 1f);
             _dingAudio = CreateSfxSource(DING_SFX_PATH, DING_PITCH);
             _countUpAudio = CreateSfxSource(COUNTUP_SFX_PATH, 1f);
+            _stampAudio = CreateSfxSource(STAMP_SFX_PATH, 1f);
 
             // 자정(24:00)까지 귀가하지 않으면 길가에서 쓰러지는 강제 취침 연출로 이어진다
             if (Gameplay.TimeManager.Instance != null)
@@ -203,10 +208,16 @@ namespace Scripts
                 return;
             }
 
-            // 마감(18:00) 전이거나 미처리 주문이 남아 있으면 집에 들어갈 수 없다 — 취침 가능할 때만 입장.
+            // 취침 가능(마감 후·주문 정리 완료)하면 하루를 마치는 귀가(정산+취침),
+            // 아니면 취침 없이 방만 둘러보는 낮 방문으로 들어간다.
             if (Gameplay.TimeManager.Instance != null && !Gameplay.TimeManager.Instance.CanSleep)
             {
-                Debug.Log("[Home_Entrance] 마감 전에는 집에 들어갈 수 없습니다");
+                if (_roomSpawnPoint == null)
+                {
+                    Debug.Log("[Home_Entrance] 방 지점이 없어 낮 방문이 불가합니다");
+                    return;
+                }
+                StartCoroutine(VisitRoomRoutine());
                 return;
             }
 
@@ -230,6 +241,78 @@ namespace Scripts
 
             yield return ShutterDownRoutine();
             yield return SleepAndSummaryRoutine(false);
+        }
+
+        /// <summary>
+        /// 낮 방문 시퀀스: 취침 없이 방으로 들어간다 (짧은 암전 → 방 안 이동 → 밝아짐).
+        /// 방 안에 있는 동안 시계를 멈춘다 — 아침 방과 같은 규약이며, 문으로 나갈 때
+        /// (LeaveRoomRoutine) 재개된다. 단, 홀의 손님 진행(인내심 등)은 실시간이라 계속 흐른다.
+        /// </summary>
+        private IEnumerator VisitRoomRoutine()
+        {
+            _isTransitioning = true;
+
+            if (_movement != null)
+            {
+                _movement.enabled = false;
+            }
+
+            if (Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.SetClockPaused(true);
+            }
+
+            // 방에 있는 동안 매장도 함께 얼린다 — 시계만 멈추면 손님 인내심·쥐 도주는
+            // 실시간으로 계속 흘러 "방에 들어갔다 나왔더니 다 망해 있는" 불합리가 생긴다
+            SetStoreActorsFrozen(true);
+
+            yield return FadeRoutine(0f, 1f);
+            TeleportPlayer(_roomSpawnPoint);
+            _isInRoom = true;
+            yield return FadeRoutine(1f, 0f);
+
+            if (_movement != null)
+            {
+                _movement.enabled = true;
+            }
+
+            _isTransitioning = false;
+        }
+
+        /// <summary>
+        /// 매장 진행 정지/재개 — 손님·쥐의 FSM(Update)과 스포너를 함께 끈다.
+        /// 방문 시작(VisitRoomRoutine)과 방 퇴장(LeaveRoomRoutine)이 짝으로 호출한다.
+        /// (드문 이벤트라 Find 계열 호출 허용 — 매 프레임 경로 아님)
+        /// </summary>
+        private void SetStoreActorsFrozen(bool frozen)
+        {
+            foreach (Gameplay.Customer customer in Gameplay.Customer.Active)
+            {
+                if (customer != null)
+                {
+                    customer.enabled = !frozen;
+                }
+            }
+
+            foreach (Gameplay.Rat rat in Gameplay.Rat.Active)
+            {
+                if (rat != null)
+                {
+                    rat.enabled = !frozen;
+                }
+            }
+
+            var customerSpawner = FindFirstObjectByType<Gameplay.CustomerSpawner>();
+            if (customerSpawner != null)
+            {
+                customerSpawner.enabled = !frozen;
+            }
+
+            var ratSpawner = FindFirstObjectByType<Gameplay.RatSpawner>();
+            if (ratSpawner != null)
+            {
+                ratSpawner.enabled = !frozen;
+            }
         }
 
         /// <summary>
@@ -332,11 +415,12 @@ namespace Scripts
             _isInRoom = false;
             yield return FadeRoutine(1f, 0f);
 
-            // 집 밖으로 나온 이 시점부터 다시 시간이 흐른다
+            // 집 밖으로 나온 이 시점부터 다시 시간이 흐른다 — 얼려둔 매장도 함께 재개
             if (Gameplay.TimeManager.Instance != null)
             {
                 Gameplay.TimeManager.Instance.SetClockPaused(false);
             }
+            SetStoreActorsFrozen(false);
 
             if (_movement != null)
             {
@@ -494,6 +578,31 @@ namespace Scripts
             // 그 동안 우상단에는 "저장 중..." 이 유지된다 (PlayerPrefs 저장 자체는 동기라 이미 끝난 상태).
             yield return RevealSummaryRoutine();
 
+            // 파산 판정 — 정산(일급·일세 차감) 후 잔액이 음수면: 첫날은 경고 도장,
+            // 이틀 연속이면 폐업 도장 후 메인메뉴. 경고 상태는 슬롯별 PlayerPrefs로 기억하며
+            // 흑자로 회복하면 해제된다.
+            bool isBankruptcyEnding = false;
+            string bankruptcyKey = $"Bankruptcy_Warned_{SaveManager.CurrentSlot}";
+            if (MoneyManager.Balance < 0f)
+            {
+                if (PlayerPrefs.GetInt(bankruptcyKey, 0) == 0)
+                {
+                    PlayerPrefs.SetInt(bankruptcyKey, 1);
+                    yield return StampRoutine("WARNING!", "잔액 마이너스 — 내일도 적자면 폐업합니다");
+                }
+                else
+                {
+                    isBankruptcyEnding = true;
+                    PlayerPrefs.DeleteKey(bankruptcyKey); // 재도전이 경고 상태를 물려받지 않게
+                    yield return StampRoutine("CLOSING\nDOWN", "이틀 연속 적자 — 은행이 가게를 회수했습니다",
+                        new Vector2(430f, 250f), 68);
+                }
+            }
+            else
+            {
+                PlayerPrefs.DeleteKey(bankruptcyKey); // 흑자 — 경고 해제
+            }
+
             if (_savingText != null)
             {
                 if (isFinalNight)
@@ -511,6 +620,13 @@ namespace Scripts
             while (!Input.GetKeyDown(_interactKey) && !Input.GetMouseButtonDown(0))
             {
                 yield return null;
+            }
+
+            // 파산 확정: 정산서가 어둠에 잠기고 GAME OVER가 떠오른 뒤 메인메뉴로 돌아간다.
+            if (isBankruptcyEnding)
+            {
+                yield return GameOverRoutine();
+                yield break;
             }
 
             // 마지막 날은 셔터를 올리지 않고 그대로 메인메뉴로 돌아간다.
@@ -853,8 +969,13 @@ namespace Scripts
                 _countUpAudio.Play();
             }
 
+            // 금액에 비례한 카운트업 시간 — 소액($3)은 0.5초로 금방 끝나고,
+            // 고액($100+)은 상승음 구간 전체(3초)를 다 쓴다. 소리는 끝에서 끊기므로
+            // 카운트업 길이가 곧 소리 길이가 된다.
+            float countSeconds = Mathf.Clamp(0.4f + _revenueTarget * 0.026f, 0.5f, REVENUE_COUNT_SECONDS);
+
             float elapsed = 0f;
-            while (elapsed < REVENUE_COUNT_SECONDS)
+            while (elapsed < countSeconds)
             {
                 // 프레임 스파이크가 있어도 표시 값이 크게 건너뛰지 않도록 프레임당 진행량을 제한한다
                 elapsed += Mathf.Min(Time.deltaTime, 1f / 30f);
@@ -864,7 +985,7 @@ namespace Scripts
                     yield break;
                 }
 
-                float value = Mathf.Lerp(0f, _revenueTarget, elapsed / REVENUE_COUNT_SECONDS);
+                float value = Mathf.Lerp(0f, _revenueTarget, elapsed / countSeconds);
                 _revenueValueText.text = $"${value:0.##}";
                 yield return null;
             }
@@ -919,6 +1040,136 @@ namespace Scripts
             text.color = color;
             text.alignment = alignment;
             return text;
+        }
+
+        /// <summary>
+        /// 정산서 위에 붉은 고무도장이 쾅 찍히는 연출 — 크게 나타났다가 순식간에 축소되며
+        /// 착지하고, 착지 순간 셔터 충격음을 짧게 재생한다. 도장 아래에 사유 한 줄을 남긴다.
+        /// </summary>
+        private IEnumerator StampRoutine(string title, string subtitle, Vector2? stampSizeOverride = null, int titleFontSize = 62)
+        {
+            if (_summaryCanvas == null)
+            {
+                yield break;
+            }
+
+            var canvasRect = _summaryCanvas.GetComponent<RectTransform>();
+            var stampColor = new Color(0.78f, 0.08f, 0.06f);
+            Vector2 stampSize = stampSizeOverride ?? new Vector2(430f, 140f);
+
+            // 도장판: 붉은 테두리 + 종이색 속판 + 붉은 굵은 글자, 살짝 기울여 고무도장 느낌
+            RectTransform stamp = CreateRect("SettlementStamp", canvasRect,
+                new Vector2(0.5f, 0.5f), new Vector2(24f, -30f), stampSize);
+            stamp.localRotation = Quaternion.Euler(0f, 0f, 12f);
+            stamp.gameObject.AddComponent<Image>().color = stampColor;
+            RectTransform inner = CreateRect("Inner", stamp,
+                new Vector2(0.5f, 0.5f), Vector2.zero, stampSize - new Vector2(24f, 24f));
+            inner.gameObject.AddComponent<Image>().color = new Color(0.96f, 0.93f, 0.85f, 1f);
+            CreateText(inner, title, titleFontSize, FontStyle.Bold, stampColor,
+                new Vector2(0f, -8f), stampSize - new Vector2(30f, 40f), TextAnchor.MiddleCenter);
+
+            // 사유 한 줄 — 도장 아래 수평 표기 (도장 높이에 맞춰 내려간다)
+            RectTransform subtitleRect = CreateRect("StampSubtitle", canvasRect,
+                new Vector2(0.5f, 0.5f), new Vector2(0f, -(30f + stampSize.y * 0.5f + 58f)), new Vector2(680f, 32f));
+            Text subtitleText = subtitleRect.gameObject.AddComponent<Text>();
+            subtitleText.font = _font;
+            subtitleText.text = subtitle;
+            subtitleText.fontSize = 22;
+            subtitleText.fontStyle = FontStyle.Bold;
+            subtitleText.color = stampColor;
+            subtitleText.alignment = TextAnchor.MiddleCenter;
+
+            // 내려찍힘: 큰 상태에서 가속하며 축소 착지
+            const float slamSeconds = 0.12f;
+            float elapsed = 0f;
+            while (elapsed < slamSeconds)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / slamSeconds);
+                stamp.localScale = Vector3.one * Mathf.Lerp(2.4f, 1f, t * t);
+                yield return null;
+            }
+            stamp.localScale = Vector3.one;
+
+            // 착지 순간 도장 찍는 소리
+            if (_stampAudio != null)
+            {
+                _stampAudio.Play();
+            }
+
+            // 착지 반동: 살짝 부풀었다 제자리
+            const float reboundSeconds = 0.1f;
+            elapsed = 0f;
+            while (elapsed < reboundSeconds)
+            {
+                elapsed += Time.deltaTime;
+                stamp.localScale = Vector3.one * (1f + 0.08f * Mathf.Sin(Mathf.Clamp01(elapsed / reboundSeconds) * Mathf.PI));
+                yield return null;
+            }
+            stamp.localScale = Vector3.one;
+
+            yield return new WaitForSeconds(0.7f); // 도장 여운 — 다음 진행(저장 문구/F 대기) 전 잠깐 멈춤
+        }
+
+        /// <summary>
+        /// 파산 엔딩: 정산서가 어둠에 잠기고(정산서 캔버스는 암전보다 위라 알파를 함께 내린다)
+        /// GAME OVER가 서서히 떠오른 뒤 메인메뉴로 돌아간다.
+        /// </summary>
+        private IEnumerator GameOverRoutine()
+        {
+            CanvasGroup receiptGroup = _summaryCanvas != null
+                ? _summaryCanvas.gameObject.AddComponent<CanvasGroup>()
+                : null;
+
+            const float darkenSeconds = 1.2f;
+            float elapsed = 0f;
+            while (elapsed < darkenSeconds)
+            {
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / darkenSeconds);
+                if (receiptGroup != null)
+                {
+                    receiptGroup.alpha = 1f - t;
+                }
+                _fadeCanvasGroup.alpha = t;
+                yield return null;
+            }
+
+            if (_summaryCanvas != null)
+            {
+                Destroy(_summaryCanvas.gameObject);
+            }
+
+            // 검은 화면 위 GAME OVER — 서서히 떠오른다
+            var canvasGo = new GameObject("GameOverCanvas");
+            var canvas = canvasGo.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 2000; // 암전(999)·정산서(1000)보다 위
+            CanvasGroup group = canvasGo.AddComponent<CanvasGroup>();
+            group.alpha = 0f;
+
+            var gameOverCanvasRect = canvasGo.GetComponent<RectTransform>();
+            RectTransform textRect = CreateRect("GameOverText", gameOverCanvasRect,
+                new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(900f, 150f));
+            Text gameOverText = textRect.gameObject.AddComponent<Text>();
+            gameOverText.font = _font;
+            gameOverText.text = "GAME OVER";
+            gameOverText.fontSize = 96;
+            gameOverText.fontStyle = FontStyle.Bold;
+            gameOverText.color = new Color(0.85f, 0.12f, 0.1f);
+            gameOverText.alignment = TextAnchor.MiddleCenter;
+
+            const float riseSeconds = 1f;
+            elapsed = 0f;
+            while (elapsed < riseSeconds)
+            {
+                elapsed += Time.deltaTime;
+                group.alpha = Mathf.Clamp01(elapsed / riseSeconds);
+                yield return null;
+            }
+
+            yield return new WaitForSeconds(1.6f);
+            global::UI.ScreenFader.FadeToScene(_mainMenuSceneName);
         }
 
         private static RectTransform CreateRect(string rectName, RectTransform parent, Vector2 anchor, Vector2 anchoredPosition, Vector2 size)

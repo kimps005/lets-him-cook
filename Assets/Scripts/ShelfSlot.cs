@@ -303,6 +303,25 @@ namespace Scripts
         }
 
         /// <summary>택배 입고: 비어 있는 자리(낮은 곳부터)에 원본을 복제해 채운다. 실제 입고된 낱개 수를 반환.</summary>
+        /// <summary>
+        /// 쥐 도둑질 전용: 가장 높은 자리의 재고 실물을 자리에서 떼어 반환한다 (없으면 null).
+        /// 자리표는 유지되므로 입고가 다시 채울 수 있고, 재스캔 규약과도 충돌하지 않는다.
+        /// </summary>
+        public PickupableItem TakeTopForTheft()
+        {
+            // 자리표는 월드 y 오름차순 — 높은 자리부터 꺼내는 기존 규약을 따른다
+            for (int i = _occupants.Count - 1; i >= 0; i--)
+            {
+                if (_occupants[i] != null && IsOnShelf(_occupants[i]))
+                {
+                    PickupableItem taken = _occupants[i];
+                    _occupants[i] = null;
+                    return taken;
+                }
+            }
+            return null;
+        }
+
         public int AddStock(int count)
         {
             if (_template == null)

@@ -110,8 +110,8 @@ namespace Gameplay
         /// <summary>현재 방 확장 단계. 상점 UI가 표시/구매 가능 여부에 쓴다.</summary>
         public int ExpandLevel { get { return _expandLevel; } }
 
-        /// <summary>현재 벽 안쪽 면까지의 거리(로컬 기준) — 확장 단계에 따라 늘어난다.</summary>
-        private float RoomHalf
+        /// <summary>현재 벽 안쪽 면까지의 거리(로컬 기준) — 확장 단계에 따라 늘어난다. 펫(Pet)의 배회 경계로도 쓰인다.</summary>
+        public float RoomHalf
         {
             get { return BASE_WALL_CENTER + _expandLevel * EXPAND_STEP - WALL_THICKNESS * 0.5f; }
         }
@@ -731,6 +731,7 @@ namespace Gameplay
                 // 놓기(PlaceFurniture)와 동일하게 방의 자식으로 둬 하이라키를 일관되게 유지한다
                 GameObject item = Instantiate(prefab, placed.position, Quaternion.Euler(placed.euler), transform);
                 item.name = prefab.name; // "(Clone)" 제거 — 다음 저장에서 다시 인식되게 한다
+                item.SetActive(true);    // 코드 카탈로그(RoomExtraCatalog) 템플릿은 비활성이라 복제본을 깨워야 한다
 
                 PickupableItem pickupable = item.GetComponent<PickupableItem>();
                 if (pickupable == null)
@@ -757,7 +758,8 @@ namespace Gameplay
                     return prefab;
                 }
             }
-            return null;
+            // 씬 배열에 없으면 코드 카탈로그(소파·펫 등 프리미티브 조립 품목)에서 찾는다
+            return RoomExtraCatalog.FindTemplate(prefabName);
         }
 
         /// <summary>월드 좌표가 이 방 내부인지 판정한다 (방은 맵과 멀리 떨어져 있어 여유 있게 잡아도 안전하다).</summary>

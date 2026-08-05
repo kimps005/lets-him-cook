@@ -1656,3 +1656,39 @@
 ### 🕒 [2026-08-05 13:45] - 신규 품목 가격 조정
 - **변경 목적**: 밸런스 지시 — 강아지/고양이 $100, 펫 침대 $30, 식탁 $25, 의자 $15
 - **수정/추가된 파일**: [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 가격표만. 소파 $25·책장 $20·사료 그릇 $5는 유지)
+
+## 📌 신규 단계: 방 QoL 대개편 — 창문/커튼 시공, 펫 배고픔·가출, 상점 펫 탭·스크롤, 각종 버그 수정
+
+**사용자 지시 프롬프트 원문 (요약 병합, 3연속 지시):**
+> 집 넓혔을 때 반대편 벽에 안개가 낀 거처럼 되네.. 글고 원래 강아지나 가구들 F로 내려놓는건데 안돼 지금 가구 사이즈도 너무 작아. 그리고 동물들은 다리가 바닥을 뚫고 있어. 가구에 창문도 살 수 있게 해서 배치하면 거기가 뚫려서 밖이 보이게, 빛도 들어오게. 커튼도 여러색으로 (창문 30, 커튼 25). 강아지/고양이 하루 밥 안 주면 배고파하는 이펙트, 3일 안 주면 가출.
+> 주문 태블릿에 스크롤바, 펫 항목 분리. 먹튀범 맞을 때 (첨부한) 소리 랜덤 재생. 밥 안 주면 dog/kitten 사운드(고양이 앞 2초, 강아지 5초) 1회. "펫이 배고파합니다" UI. 3일 굶으면 쪽지 남기고 사라짐. 쓰레기통 가구 추가(Q로 폐기, 펫은 불가).
+> 쪽지 멘트: "반려동물이 너무 오래 방치되어 동물 구조대에서 데려갔습니다."
+
+**기술적 해결책 및 ADR 요약:**
+1. **안개 낀 벽 (원인 진단)**: 씬 포그(시작 45m)는 무관. 벽 머티리얼(Standard, Smoothness 0.5) + 스카이박스 반사가 원인 — 넓힌 방에서 먼 벽을 비스듬히 보면 프레넬 반사로 하늘색이 뿌옇게 낌. RoomDecor가 만드는 인스턴스 머티리얼(벽·바닥·천장)을 전부 무광(Glossiness/Metallic 0)으로 통일해 해결.
+2. **F 배치 불가 (원인 2중)**: ① 펫 계열(Pet_*)이 Furniture_ 접두사 규약 밖이라 고스트 배치·세이브에서 제외돼 있었음 → 배치/저장 판정을 `IsGhostPlaceable`(Furniture_+Pet_, 시공 자재 제외) 헬퍼로 통합. ② 조준 사거리가 인스펙터 6m 고정이라 넓힌 방 바닥에 못 닿음 → `AimDistance` 프로퍼티로 `RoomHalf*2+2` 하한 보장.
+3. **가구 크기**: 플레이어 모델(~3.4m, 월드 1.8배 스케일) 대비 실측 1:1 조립이라 작아 보임 → RoomExtraCatalog `NewTemplate`에서 템플릿 루트를 일괄 1.8배(WORLD_SCALE).
+4. **다리 파묻힘**: Q 내려놓기의 밑면 정렬이 첫 렌더러(몸통) 바운드만 사용 → 전체 렌더러 합산 바운드(Encapsulate)로 교체.
+5. **창문 시공 (벽당 1개, $30)**: 창문 키트를 들고 벽 조준+F → 해당 벽의 렌더러/콜라이더를 끄고 구멍을 남긴 4분할 큐브 조각 + 프레임 + 반투명 유리 + 채광 포인트 라이트를 컨테이너로 재조립(실제 지오메트리 구멍이라 스카이박스가 보이고 햇빛 유입). 조각은 벽의 인스턴스 머티리얼을 공유해 벽지 시공 색이 자동 연동. 남쪽 벽은 문 회피 오프셋(±2.4m) 강제. 방 확장 시 컨테이너 재조립. 세이브 스키마에 `windows` 리스트(WindowData) 추가.
+6. **커튼 ($25×4색)**: 색상별 품목(Furniture_CurtainRed/Blue/Yellow/Purple). 설치된 창문(Hole 노드) 조준+F → 봉+양옆 천 패널 장착, 색은 키트 천 렌더러 색을 그대로 사용(색상 추가 시 코드 수정 불필요). 커튼 상태는 WindowData에 저장.
+7. **펫 배고픔/가출**: Pet이 TimeManager.DayStarted 구독. 하루 굶으면 HungryDays 증가 → 머리 위 주황 느낌표 이펙트(프리미티브 조립+에미션) + ScreenToast("강아지가 배고파합니다") + 3D 울음소리 1회(강아지 앞 5초/고양이 앞 2초 트리밍). 3일 연속이면 보호소 쪽지(Furniture_PetNote, TextMesh 문구) 남기고 파괴. 급식은 펫 사료($3) 소모품으로 그릇 채우기(Kibble 토글) 또는 펫 직접 급여, 펫은 밥이 담긴 그릇을 우선 탐색해 먹음. 배고픔 상태는 방 세이브(PlacedFurniture 확장 필드)에 영속.
+8. **상점 개편**: ShopCategory.Pet 신설(enum 뒤에 추가해 직렬화 호환), 탭-값 매핑 테이블로 하이라이트 버그 예방. 상품 그리드를 ScrollRect+RectMask2D+세로 스크롤바로 전환, 콘텐츠 높이를 줄 수 기반 계산.
+9. **사운드**: 다운로드 mp3 4종을 Resources/Audio에 PascalCase로 복사(DineDashHurtA/B, PetHungryDog/Cat). GameSfx가 Resources에서 로드(씬 재배선 불필요), Customer.OnMopWhacked 타격마다 2종 랜덤 재생(전용 AudioSource, 연타 시 재시작).
+10. **쓰레기통 ($10)**: 기존 TrashBin 마커 컴포넌트 재사용. Player_ItemPickup Q 폐기 분기에 Pet 컴포넌트 가드 추가("펫은 버릴 수 없습니다" 토스트). 사료 든 F가 그릇 줍기로 새지 않도록 급식 대상 조준 시 줍기 양보.
+11. **신규 파일 ScreenToast**: 화면 상단 토스트 공용 헬퍼(코드 조립 캔버스, 자동 페이드, 스택).
+
+### 🕒 [2026-08-05 15:39] - 방 QoL 대개편 (창문/커튼/펫 배고픔/상점 개편/버그 4종)
+- **변경 목적**: 넓힌 방의 뿌연 벽, F 배치 불가, 가구 크기, 펫 다리 파묻힘 수정 + 창문/커튼/쓰레기통/펫 사료 신규 콘텐츠 + 펫 배고픔·가출 시스템 + 상점 스크롤/펫 탭 + 먹튀·펫 효과음
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 무광화, Pet_ 배치/저장, AimDistance, 창문/커튼 시공, 급식, 세이브 스키마)
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 1.8배 스케일, 창문/커튼4색/쓰레기통/펫사료/쪽지 템플릿, 카테고리)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — Pet 탭, 그리드 스크롤)
+  - [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (수정 — 배고픔/가출/급식/울음/이펙트, 들림 중 행동 정지)
+  - [ScreenToast.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/ScreenToast.cs) (신규 — 화면 토스트 헬퍼)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 드롭 합산 바운드, 펫 폐기 금지, 급식 F 양보)
+  - [GameSfx.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GameSfx.cs) (수정 — 먹튀 타격음 2종 랜덤)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 타격 시 효과음 호출 1줄)
+  - [DineDashHurtA.mp3](file:///C:/mainproject/Assets/_Project/Resources/Audio/DineDashHurtA.mp3) 외 오디오 4종 (신규 — DineDashHurtB/PetHungryDog/PetHungryCat)
+- **세부 변경점**:
+  - 플레이 모드 검증 완료: 카탈로그 15품목 조립, 창문 시공(하늘 관통+채광), 커튼 장착, 배고픔 1일차 이펙트+울음+토스트, 3일차 가출+쪽지 문구, 급식 E2E(그릇에 밥→펫이 걸어가 먹음), 방 확장 후 창문 유지, 세이브 JSON에 창문/쪽지 포함, 타격음 로드/재생
+  - 미검증(수동 확인 권장): 실제 키 입력 기반 F 배치/급식 조작감, 스크롤바 마우스 드래그, 사운드 볼륨 밸런스

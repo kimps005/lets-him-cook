@@ -166,6 +166,15 @@ namespace Scripts
                 !Gameplay.RoomDecor.IsPlacingFurniture &&
                 !Gameplay.RoomDecor.InteractConsumedThisFrame)
             {
+                // 펫 사료를 들고 그릇/펫을 조준한 F는 급식(RoomDecor) 몫이다 —
+                // 여기서 줍기로 새면 밥을 주려던 F가 그릇을 도로 집어 버린다
+                if (_heldSlotIndex >= 0 &&
+                    _inventory[_heldSlotIndex].name.StartsWith(Gameplay.RoomDecor.PET_FOOD_NAME) &&
+                    !_inventory[_heldSlotIndex].name.StartsWith(Gameplay.RoomDecor.FOOD_BOWL_PREFIX) &&
+                    IsAimingAtFeedTarget())
+                {
+                    return;
+                }
                 // 우선순위: ① 원래 자리에 되돌려놓기 → ② 줍기
                 // (같은 종류 위에 쌓기는 재료가 겹쳐 보이는 문제로 제거 — 재료는 보관함에만 모은다)
                 // 단, 가공대/재료통 등 설비(InteractableId)를 조준한 F는 해당 설비 스크립트에 양보한다
@@ -329,6 +338,31 @@ namespace Scripts
             }
 
             Equip(slotIndex);
+        }
+
+        /// <summary>
+        /// 화면 중앙 레이가 급식 대상(사료 그릇 또는 펫)을 조준 중인지 판정한다.
+        /// 사료를 든 F를 급식 처리(RoomDecor)에 양보할지 정하는 기준이다.
+        /// </summary>
+        private bool IsAimingAtFeedTarget()
+        {
+            if (_camera == null)
+            {
+                return false;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return false;
+            }
+
+            if (hit.collider.GetComponentInParent<Gameplay.Pet>() != null)
+            {
+                return true;
+            }
+            PickupableItem aimedItem = hit.collider.GetComponentInParent<PickupableItem>();
+            return aimedItem != null && aimedItem.name.StartsWith(Gameplay.RoomDecor.FOOD_BOWL_PREFIX);
         }
 
         /// <summary>
@@ -497,6 +531,13 @@ namespace Scripts
                     trashHit.collider.GetComponentInParent<TrashBin>() != null &&
                     HorizontalSqrDistance(trashHit.point) <= _pickupRange * _pickupRange)
                 {
+                    // 생명은 쓰레기가 아니다 — 펫(강아지/고양이)은 폐기할 수 없다
+                    if (_inventory[_heldSlotIndex].GetComponent<Gameplay.Pet>() != null)
+                    {
+                        Gameplay.ScreenToast.Show("펫은 버릴 수 없습니다");
+                        return;
+                    }
+
                     PickupableItem trashedItem = _inventory[_heldSlotIndex];
                     _inventory[_heldSlotIndex] = null;
                     _heldSlotIndex = -1;
@@ -547,10 +588,17 @@ namespace Scripts
             item.transform.position = dropPosition;
 
             // 렌더러 바운즈 기준으로 아이템의 밑면이 표면에 밀착되도록 y를 보정한다.
-            Renderer itemRenderer = item.GetComponentInChildren<Renderer>();
-            if (itemRenderer != null)
+            // 첫 렌더러(몸통)만 보면 그보다 아래 달린 파츠(펫의 다리 등)가 바닥에 파묻히므로
+            // 전체 렌더러를 합산한 바운드의 최저점을 쓴다.
+            Renderer[] itemRenderers = item.GetComponentsInChildren<Renderer>();
+            if (itemRenderers.Length > 0)
             {
-                float bottomOffset = itemRenderer.bounds.min.y - item.transform.position.y;
+                Bounds combined = itemRenderers[0].bounds;
+                for (int i = 1; i < itemRenderers.Length; i++)
+                {
+                    combined.Encapsulate(itemRenderers[i].bounds);
+                }
+                float bottomOffset = combined.min.y - item.transform.position.y;
                 item.transform.position = new Vector3(
                     dropPosition.x, surfaceY - bottomOffset + 0.001f, dropPosition.z);
             }

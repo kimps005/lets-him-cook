@@ -634,6 +634,7 @@ namespace Gameplay
 
             // 매 타격마다 붉게 번쩍 — 피드백. 코루틴이 끝날 때 상태에 맞는 틴트로 알아서 복귀한다
             StartCoroutine(FlashHitTint());
+            GameSfx.PlayDineDashHurt(); // 맞을 때마다 비명 (2종 랜덤)
 
             _dineDashHitCount++;
             if (_dineDashHitCount < _dineDashHitsRequired)

@@ -23,6 +23,20 @@ namespace Gameplay
             public string prefabName;
             public Vector3 position;
             public Vector3 euler;
+
+            // 펫 전용 상태 — 펫이 아닌 가구는 0/false로 저장된다 (구 세이브도 기본값으로 안전)
+            public int petHungryDays;
+            public bool petFedToday;
+        }
+
+        /// <summary>벽에 시공된 창문 하나의 상태 (세이브 포함).</summary>
+        [System.Serializable]
+        public class WindowData
+        {
+            public int wallIndex;      // _walls 리스트 기준 인덱스 (N/S/E/W 순)
+            public float offset;       // 벽 길이 방향의 로컬 오프셋 (0 = 벽 중앙)
+            public bool hasCurtain;
+            public Color curtainColor = Color.white;
         }
 
         /// <summary>방 전체 저장 정보 (JsonUtility 직렬화 대상).</summary>
@@ -31,6 +45,7 @@ namespace Gameplay
         {
             public List<Color> wallColors = new List<Color>();
             public List<PlacedFurniture> furniture = new List<PlacedFurniture>();
+            public List<WindowData> windows = new List<WindowData>();
             public int expandLevel;                  // 방 확장 단계 (0 = 기본 크기)
 
             // 시공한 바닥재 색. 알파 0 = "저장된 적 없음"(구 세이브)이라는 뜻으로 쓴다 —
@@ -47,12 +62,43 @@ namespace Gameplay
         /// <summary>바닥재 롤의 이름 — 벽지와 같은 롤 모델을 쓰고 이름으로만 용도를 가른다.</summary>
         public const string FLOOR_ROLL_NAME = "Furniture_Floor";
 
+        /// <summary>펫 계열 이름 접두사 — 가구와 동일하게 배치·저장 대상으로 취급한다.</summary>
+        public const string PET_PREFIX = "Pet_";
+
+        /// <summary>창문 키트 이름 — 벽을 조준하고 F를 누르면 벽에 구멍을 내어 시공한다.</summary>
+        public const string WINDOW_ITEM_NAME = "Furniture_Window";
+
+        /// <summary>커튼 키트 이름 접두사 (색상별 접미사) — 설치된 창문을 조준하고 F로 장착한다.</summary>
+        public const string CURTAIN_PREFIX = "Furniture_Curtain";
+
+        /// <summary>펫 사료 이름 — 사료 그릇 또는 펫을 조준하고 F를 누르면 밥을 준다.</summary>
+        public const string PET_FOOD_NAME = "Pet_Food";
+
+        /// <summary>사료 그릇 이름 접두사 — 급식 판정에 쓴다.</summary>
+        public const string FOOD_BOWL_PREFIX = "Pet_FoodBowl";
+
+        // ── 창문 치수 (월드 단위, 벽 높이 8.1m 기준) ──────────────────────────
+        private const float WINDOW_WIDTH = 2.6f;
+        private const float WINDOW_HEIGHT = 2.4f;
+        private const float WINDOW_SILL = 2.0f;    // 바닥에서 창 아래 프레임까지 높이
+        private const float WINDOW_FRAME = 0.16f;  // 프레임 바 두께
+        private const float WINDOW_EDGE_MARGIN = 1.0f; // 벽 끝(모서리)에서 창문까지 최소 여백
+
         [Header("복원에 사용할 가구 프리팹 (이름으로 매칭)")]
         [SerializeField] private GameObject[] _furniturePrefabs;
 
         [Header("상호작용")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
         [SerializeField] private float _aimDistance = 6f;
+
+        /// <summary>
+        /// 실제 조준 사거리 — 방을 넓히면 바닥·벽이 인스펙터 값(6m)보다 멀어져 F 배치가 죽는다.
+        /// 항상 방을 가로지를 수 있는 길이를 보장한다.
+        /// </summary>
+        private float AimDistance
+        {
+            get { return Mathf.Max(_aimDistance, RoomHalf * 2f + 2f); }
+        }
 
         // 벽 오브젝트 이름 — 씬의 자식 이름과 1:1로 대응한다
         private static readonly string[] WALL_NAMES = { "Wall_N", "Wall_S", "Wall_E", "Wall_W" };
@@ -107,6 +153,11 @@ namespace Gameplay
         private Transform _door;
         private int _expandLevel;     // 0 = 기본 크기, 최대 MAX_EXPAND_LEVEL
 
+        // 시공된 창문 목록과, 창문이 있는 벽의 분할 지오메트리 컨테이너 (_walls 인덱스 대응)
+        private readonly List<WindowData> _windows = new List<WindowData>();
+        private GameObject[] _windowContainers;
+        private Material _glassMaterial;
+
         /// <summary>현재 방 확장 단계. 상점 UI가 표시/구매 가능 여부에 쓴다.</summary>
         public int ExpandLevel { get { return _expandLevel; } }
 
@@ -147,16 +198,17 @@ namespace Gameplay
                     Debug.LogWarning($"[RoomDecor] 벽 '{wallName}'을 찾지 못했습니다.", this);
                     continue;
                 }
-                renderer.material = new Material(renderer.sharedMaterial);
+                renderer.material = MakeMatteInstance(renderer.sharedMaterial);
                 _walls.Add(renderer);
             }
+            _windowContainers = new GameObject[_walls.Count];
 
             // 바닥도 벽과 같은 이유로 인스턴스 머티리얼로 갈아끼운다 (원본 .mat 오염 방지)
             Transform floor = transform.Find("Floor");
             _floor = floor != null ? floor.GetComponent<Renderer>() : null;
             if (_floor != null)
             {
-                _floor.material = new Material(_floor.sharedMaterial);
+                _floor.material = MakeMatteInstance(_floor.sharedMaterial);
             }
             else
             {
@@ -164,10 +216,42 @@ namespace Gameplay
             }
 
             _ceiling = transform.Find("Ceiling");
+            Renderer ceilingRenderer = _ceiling != null ? _ceiling.GetComponent<Renderer>() : null;
+            if (ceilingRenderer != null)
+            {
+                ceilingRenderer.material = MakeMatteInstance(ceilingRenderer.sharedMaterial);
+            }
             _door = transform.Find("Door");
 
             RestoreFromSave();
             ApplyRoomSize(); // 복원한 확장 단계를 실제 지오메트리에 반영
+        }
+
+        /// <summary>
+        /// 공유 머티리얼의 무광 인스턴스를 만든다 (원본 .mat 오염 방지).
+        /// Smoothness 0.5의 기본값은 비스듬히 본 먼 벽에 하늘 반사(프레넬)가 뿌옇게 끼는
+        /// "안개 낀 벽" 현상을 만들므로, 방 표면은 전부 무광으로 통일한다.
+        /// </summary>
+        private static Material MakeMatteInstance(Material source)
+        {
+            var instance = new Material(source);
+            instance.SetFloat("_Glossiness", 0f);
+            instance.SetFloat("_Metallic", 0f);
+            return instance;
+        }
+
+        /// <summary>
+        /// 고스트 배치 대상 여부 — 가구·펫은 놓고, 시공 자재(벽지/바닥재/창문/커튼)와
+        /// 소모품(펫 사료)은 "바르기/먹이기" 규약이라 제외한다.
+        /// </summary>
+        private static bool IsGhostPlaceable(string itemName)
+        {
+            return (itemName.StartsWith(FURNITURE_PREFIX) || itemName.StartsWith(PET_PREFIX))
+                   && !itemName.StartsWith(WALLPAPER_NAME)
+                   && !itemName.StartsWith(FLOOR_ROLL_NAME)
+                   && !itemName.StartsWith(WINDOW_ITEM_NAME)
+                   && !itemName.StartsWith(CURTAIN_PREFIX)
+                   && !itemName.StartsWith(PET_FOOD_NAME);
         }
 
         private void Update()
@@ -178,10 +262,7 @@ namespace Gameplay
             }
 
             PickupableItem held = _playerActor.IsHoldingItem ? _playerActor.HeldItem : null;
-            // 벽지·바닥재 롤은 "놓는 가구"가 아니라 "바르는 자재"라 고스트 배치 대상이 아니다
-            bool isFurniture = held != null && held.name.StartsWith(FURNITURE_PREFIX)
-                               && !held.name.StartsWith(WALLPAPER_NAME)
-                               && !held.name.StartsWith(FLOOR_ROLL_NAME);
+            bool isFurniture = held != null && IsGhostPlaceable(held.name);
             bool inRoom = _home == null || _home.IsInRoom;
 
             // 방 안에서 가구를 들고 있는 동안에는 손 대신 조준 지점에 고스트를 세운다
@@ -229,11 +310,32 @@ namespace Gameplay
             // 벽지는 벽을 조준했을 때만 "시공"으로 처리한다
             if (held.name.StartsWith(WALLPAPER_NAME))
             {
-                if (TryGetAimedWall(out Renderer wall))
+                if (TryGetAimedWall(out Renderer wall, out _, out _))
                 {
                     _interactConsumedFrame = Time.frameCount;
                     ApplyWallpaper(wall, held);
                 }
+                return;
+            }
+
+            // 창문 키트: 벽을 조준하고 F → 그 벽에 구멍을 내고 창문을 시공한다 (벽당 1개)
+            if (held.name.StartsWith(WINDOW_ITEM_NAME))
+            {
+                HandleWindowInstall(held);
+                return;
+            }
+
+            // 커튼 키트: 설치된 창문을 조준하고 F → 그 창문에 커튼을 단다 (색 교체 가능)
+            if (held.name.StartsWith(CURTAIN_PREFIX))
+            {
+                HandleCurtainInstall(held);
+                return;
+            }
+
+            // 펫 사료: 사료 그릇(채우기) 또는 펫(직접 먹이기)을 조준하고 F → 밥 주기
+            if (held.name.StartsWith(PET_FOOD_NAME))
+            {
+                HandleFeeding(held);
                 return;
             }
 
@@ -281,6 +383,11 @@ namespace Gameplay
                 if (ghostPickup != null)
                 {
                     Destroy(ghostPickup);
+                }
+                // 고스트 위에서 행동 스크립트(Pet 등)가 살아 움직이면 안 된다 — 미리보기는 정지 화면이다
+                foreach (MonoBehaviour behaviour in _ghost.GetComponentsInChildren<MonoBehaviour>(true))
+                {
+                    behaviour.enabled = false;
                 }
 
                 foreach (Renderer renderer in _ghost.GetComponentsInChildren<Renderer>())
@@ -465,7 +572,7 @@ namespace Gameplay
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            return Physics.Raycast(aimRay, out hit, _aimDistance, ~0, QueryTriggerInteraction.Ignore)
+            return Physics.Raycast(aimRay, out hit, AimDistance, ~0, QueryTriggerInteraction.Ignore)
                 && IsInsideRoom(hit.point);
         }
 
@@ -499,26 +606,39 @@ namespace Gameplay
             item.OriginReturnEnabled = false; // 놓은 자리가 곧 제자리 — 되돌려놓기 대상이 아니다
         }
 
-        /// <summary>화면 중앙 레이가 이 방의 벽 중 하나에 닿았으면 그 벽 렌더러를 돌려준다.</summary>
-        private bool TryGetAimedWall(out Renderer wall)
+        /// <summary>
+        /// 화면 중앙 레이가 이 방의 벽 중 하나에 닿았으면 그 벽 렌더러와 인덱스를 돌려준다.
+        /// 창문 시공으로 분할된 벽은 원래 렌더러가 꺼져 있으므로, 분할 조각(Segments) 히트도
+        /// 그 벽으로 간주한다 — 벽지 바르기가 분할 벽에서도 그대로 동작하게 하는 매핑이다.
+        /// </summary>
+        private bool TryGetAimedWall(out Renderer wall, out int wallIndex, out RaycastHit wallHit)
         {
             wall = null;
+            wallIndex = -1;
+            wallHit = default;
             if (_camera == null)
             {
                 return false;
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            if (!Physics.Raycast(aimRay, out RaycastHit hit, _aimDistance, ~0, QueryTriggerInteraction.Ignore))
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, AimDistance, ~0, QueryTriggerInteraction.Ignore))
             {
                 return false;
             }
 
-            foreach (Renderer candidate in _walls)
+            for (int i = 0; i < _walls.Count; i++)
             {
-                if (hit.collider.transform == candidate.transform)
+                bool isWallItself = hit.collider.transform == _walls[i].transform;
+                bool isSegment = _windowContainers[i] != null &&
+                                 hit.collider.transform.IsChildOf(_windowContainers[i].transform) &&
+                                 hit.collider.transform.parent != null &&
+                                 hit.collider.transform.parent.name == "Segments";
+                if (isWallItself || isSegment)
                 {
-                    wall = candidate;
+                    wall = _walls[i];
+                    wallIndex = i;
+                    wallHit = hit;
                     return true;
                 }
             }
@@ -572,6 +692,383 @@ namespace Gameplay
                 doorPosition.z = -(wallCenter - WALL_THICKNESS * 0.5f) + DOOR_INSET;
                 _door.localPosition = doorPosition;
             }
+
+            // 벽 크기·위치가 바뀌었으니 창문이 난 벽의 분할 지오메트리도 다시 짓는다
+            RebuildAllWindowWalls();
+        }
+
+        // ─────────────────────── 창문/커튼 시공 ───────────────────────
+
+        /// <summary>창문 키트 시공 처리 — 벽을 조준한 F에서 호출된다.</summary>
+        private void HandleWindowInstall(PickupableItem held)
+        {
+            if (!TryGetAimedWall(out _, out int wallIndex, out RaycastHit hit))
+            {
+                return; // 벽을 조준하지 않았다 — F를 소비하지 않는다
+            }
+
+            _interactConsumedFrame = Time.frameCount;
+
+            if (FindWindow(wallIndex) != null)
+            {
+                ScreenToast.Show("이 벽에는 이미 창문이 있습니다");
+                return;
+            }
+
+            // 조준 지점을 벽 길이 방향 오프셋으로 환산한다 (실제 한계 보정은 RebuildWindowWall이 맡는다)
+            Vector3 local = transform.InverseTransformPoint(hit.point);
+            bool runsAlongX = _walls[wallIndex].transform.localScale.x > _walls[wallIndex].transform.localScale.z;
+            var window = new WindowData
+            {
+                wallIndex = wallIndex,
+                offset = runsAlongX ? local.x : local.z,
+            };
+            _windows.Add(window);
+            RebuildWindowWall(wallIndex);
+
+            ConsumeHeldItem();
+            ScreenToast.Show("창문을 설치했습니다 — 바깥이 보이고 빛이 들어옵니다");
+        }
+
+        /// <summary>커튼 키트 장착 처리 — 설치된 창문(프레임/유리)을 조준한 F에서 호출된다.</summary>
+        private void HandleCurtainInstall(PickupableItem held)
+        {
+            WindowData window = TryGetAimedWindow();
+            if (window == null)
+            {
+                ScreenToast.Show("설치된 창문을 조준하고 F를 누르세요");
+                return;
+            }
+
+            _interactConsumedFrame = Time.frameCount;
+
+            // 커튼 색은 키트의 천(첫 렌더러) 색을 그대로 쓴다 — 색상별 품목이 같은 코드로 동작한다
+            Renderer fabric = held.GetComponentInChildren<Renderer>();
+            window.hasCurtain = true;
+            window.curtainColor = fabric != null ? fabric.sharedMaterial.color : Color.white;
+            RebuildWindowWall(window.wallIndex);
+
+            ConsumeHeldItem();
+            ScreenToast.Show("커튼을 달았습니다");
+        }
+
+        /// <summary>화면 중앙 레이가 설치된 창문의 프레임/유리에 닿았으면 그 창문 데이터를 돌려준다.</summary>
+        private WindowData TryGetAimedWindow()
+        {
+            if (_camera == null)
+            {
+                return null;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, AimDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return null;
+            }
+
+            for (int i = 0; i < _windowContainers.Length; i++)
+            {
+                if (_windowContainers[i] == null)
+                {
+                    continue;
+                }
+                Transform hole = _windowContainers[i].transform.Find("Hole");
+                if (hole != null && hit.collider.transform.IsChildOf(hole))
+                {
+                    return FindWindow(i);
+                }
+            }
+            return null;
+        }
+
+        /// <summary>지정한 벽의 창문 데이터를 찾는다. 없으면 null (벽당 최대 1개).</summary>
+        private WindowData FindWindow(int wallIndex)
+        {
+            foreach (WindowData window in _windows)
+            {
+                if (window.wallIndex == wallIndex)
+                {
+                    return window;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>손에 든 시공 자재/소모품을 꺼내 파괴한다 (벽지 소모와 같은 규약).</summary>
+        private void ConsumeHeldItem()
+        {
+            PickupableItem consumed = _playerActor.TakeHeldItem();
+            if (consumed != null)
+            {
+                Destroy(consumed.gameObject);
+            }
+        }
+
+        /// <summary>창문이 난 모든 벽의 분할 지오메트리를 다시 짓는다 (확장/복원 직후).</summary>
+        private void RebuildAllWindowWalls()
+        {
+            if (_windowContainers == null)
+            {
+                return; // Start 이전 (복원 경로에서는 호출되지 않지만 방어)
+            }
+            for (int i = 0; i < _walls.Count; i++)
+            {
+                RebuildWindowWall(i);
+            }
+        }
+
+        /// <summary>
+        /// 벽 하나를 창문 상태에 맞춰 재구성한다.
+        /// 창문이 있으면: 원래 벽 렌더러/콜라이더를 끄고, 구멍을 남긴 4개 조각 + 프레임 + 유리 +
+        /// 채광 라이트(+커튼)를 컨테이너로 조립한다. 조각은 벽의 인스턴스 머티리얼을 공유하므로
+        /// 벽지를 바르면 조각도 함께 물든다. 창문이 없으면 원래 벽으로 되돌린다.
+        /// </summary>
+        private void RebuildWindowWall(int wallIndex)
+        {
+            if (_windowContainers[wallIndex] != null)
+            {
+                Destroy(_windowContainers[wallIndex]);
+                _windowContainers[wallIndex] = null;
+            }
+
+            Renderer wall = _walls[wallIndex];
+            Collider wallCollider = wall.GetComponent<Collider>();
+            WindowData window = FindWindow(wallIndex);
+
+            bool hasWindow = window != null;
+            wall.enabled = !hasWindow;
+            if (wallCollider != null)
+            {
+                wallCollider.enabled = !hasWindow;
+            }
+            if (!hasWindow)
+            {
+                return;
+            }
+
+            Transform wallTransform = wall.transform;
+            bool runsAlongX = wallTransform.localScale.x > wallTransform.localScale.z;
+            float length = runsAlongX ? wallTransform.localScale.x : wallTransform.localScale.z;
+            float across = runsAlongX ? wallTransform.localPosition.z : wallTransform.localPosition.x;
+
+            // 오프셋 한계 보정: 모서리 여백 확보 + 남쪽 벽은 문과 겹치지 않게 중앙을 피한다
+            float maxOffset = length * 0.5f - WINDOW_WIDTH * 0.5f - WINDOW_EDGE_MARGIN;
+            window.offset = Mathf.Clamp(window.offset, -maxOffset, maxOffset);
+            if (wall.name == "Wall_S")
+            {
+                const float doorClearance = 2.4f; // 문 반폭(0.9) + 창 반폭(1.3) + 여유
+                float side = window.offset >= 0f ? 1f : -1f;
+                window.offset = side * Mathf.Clamp(Mathf.Max(Mathf.Abs(window.offset), doorClearance), doorClearance, maxOffset);
+            }
+
+            var container = new GameObject("WindowWall_" + wall.name);
+            container.transform.SetParent(transform, false);
+            _windowContainers[wallIndex] = container;
+
+            // ── 벽 조각 4개 (구멍 좌/우/아래/위) ──
+            var segments = new GameObject("Segments");
+            segments.transform.SetParent(container.transform, false);
+
+            float holeLeft = window.offset - WINDOW_WIDTH * 0.5f;
+            float holeRight = window.offset + WINDOW_WIDTH * 0.5f;
+            float wallBottom = wallTransform.localPosition.y - WALL_HEIGHT * 0.5f;
+            float wallTop = wallTransform.localPosition.y + WALL_HEIGHT * 0.5f;
+            float sillY = wallBottom + WINDOW_SILL;
+            float headY = sillY + WINDOW_HEIGHT;
+
+            AddWallSegment(segments, wall, runsAlongX, across,
+                (-length * 0.5f + holeLeft) * 0.5f, holeLeft + length * 0.5f,
+                wallTransform.localPosition.y, WALL_HEIGHT);
+            AddWallSegment(segments, wall, runsAlongX, across,
+                (holeRight + length * 0.5f) * 0.5f, length * 0.5f - holeRight,
+                wallTransform.localPosition.y, WALL_HEIGHT);
+            AddWallSegment(segments, wall, runsAlongX, across,
+                window.offset, WINDOW_WIDTH, (wallBottom + sillY) * 0.5f, WINDOW_SILL);
+            AddWallSegment(segments, wall, runsAlongX, across,
+                window.offset, WINDOW_WIDTH, (headY + wallTop) * 0.5f, wallTop - headY);
+
+            // ── 구멍 어셈블리: 프레임 4개 + 유리 (커튼 조준 판정의 기준 노드) ──
+            var hole = new GameObject("Hole");
+            hole.transform.SetParent(container.transform, false);
+
+            var frameColor = new Color(0.9f, 0.91f, 0.93f);
+            float frameDepth = WALL_THICKNESS + 0.18f;
+            AddBox(hole, PlaceOnWall(runsAlongX, window.offset, headY, across),
+                WallScale(runsAlongX, WINDOW_WIDTH + WINDOW_FRAME * 2f, WINDOW_FRAME, frameDepth), frameColor);
+            AddBox(hole, PlaceOnWall(runsAlongX, window.offset, sillY, across),
+                WallScale(runsAlongX, WINDOW_WIDTH + WINDOW_FRAME * 2f, WINDOW_FRAME, frameDepth), frameColor);
+            AddBox(hole, PlaceOnWall(runsAlongX, holeLeft, (sillY + headY) * 0.5f, across),
+                WallScale(runsAlongX, WINDOW_FRAME, WINDOW_HEIGHT, frameDepth), frameColor);
+            AddBox(hole, PlaceOnWall(runsAlongX, holeRight, (sillY + headY) * 0.5f, across),
+                WallScale(runsAlongX, WINDOW_FRAME, WINDOW_HEIGHT, frameDepth), frameColor);
+
+            GameObject glass = AddBox(hole, PlaceOnWall(runsAlongX, window.offset, (sillY + headY) * 0.5f, across),
+                WallScale(runsAlongX, WINDOW_WIDTH, WINDOW_HEIGHT, 0.06f), Color.white);
+            glass.name = "Glass";
+            glass.GetComponent<Renderer>().sharedMaterial = GetGlassMaterial();
+
+            // 채광 라이트 — 실제 햇빛은 구멍을 통해 들어오지만, 그늘진 시간대에도 창가가 밝도록 보조한다
+            var lightGo = new GameObject("WindowLight");
+            lightGo.transform.SetParent(container.transform, false);
+            float inward = -Mathf.Sign(across) * (WALL_THICKNESS * 0.5f + 0.5f);
+            lightGo.transform.localPosition = runsAlongX
+                ? new Vector3(window.offset, sillY + WINDOW_HEIGHT * 0.6f, across + inward)
+                : new Vector3(across + inward, sillY + WINDOW_HEIGHT * 0.6f, window.offset);
+            Light windowLight = lightGo.AddComponent<Light>();
+            windowLight.type = LightType.Point;
+            windowLight.range = 7f;
+            windowLight.intensity = 1.1f;
+            windowLight.color = new Color(1f, 0.97f, 0.9f);
+            windowLight.shadows = LightShadows.None;
+
+            // ── 커튼 (봉 + 양옆 천) ──
+            if (window.hasCurtain)
+            {
+                var curtain = new GameObject("Curtain");
+                curtain.transform.SetParent(container.transform, false);
+                float curtainAcross = across + -Mathf.Sign(across) * (WALL_THICKNESS * 0.5f + 0.16f);
+
+                GameObject rod = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                rod.name = "Rod";
+                rod.transform.SetParent(curtain.transform, false);
+                rod.transform.localPosition = PlaceOnWall(runsAlongX, window.offset, headY + 0.35f, curtainAcross);
+                rod.transform.localScale = new Vector3(0.05f, (WINDOW_WIDTH + 1f) * 0.5f, 0.05f);
+                rod.transform.localRotation = runsAlongX ? Quaternion.Euler(0f, 0f, 90f) : Quaternion.Euler(90f, 0f, 0f);
+                ApplyMatteColor(rod, new Color(0.5f, 0.4f, 0.3f));
+
+                float panelHeight = WINDOW_HEIGHT + 0.9f;
+                float panelTop = headY + 0.3f;
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    GameObject panel = AddBox(curtain,
+                        PlaceOnWall(runsAlongX, window.offset + side * (WINDOW_WIDTH * 0.5f + 0.05f), panelTop - panelHeight * 0.5f, curtainAcross),
+                        WallScale(runsAlongX, WINDOW_WIDTH * 0.35f, panelHeight, 0.1f), window.curtainColor);
+                    panel.name = "CurtainPanel";
+                }
+            }
+        }
+
+        /// <summary>벽 조각 큐브 하나를 만든다. 길이가 0 이하면(창문이 벽 끝에 닿음) 건너뛴다.</summary>
+        private void AddWallSegment(GameObject parent, Renderer wall, bool runsAlongX, float across,
+            float alongCenter, float alongLength, float yCenter, float height)
+        {
+            if (alongLength <= 0.01f || height <= 0.01f)
+            {
+                return;
+            }
+
+            GameObject segment = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            segment.name = "Seg";
+            segment.transform.SetParent(parent.transform, false);
+            segment.transform.localPosition = PlaceOnWall(runsAlongX, alongCenter, yCenter, across);
+            segment.transform.localScale = WallScale(runsAlongX, alongLength, height, WALL_THICKNESS);
+            // 벽의 인스턴스 머티리얼을 공유한다 — 벽지를 바르면 조각도 같은 색으로 물든다
+            segment.GetComponent<Renderer>().sharedMaterial = wall.material;
+        }
+
+        /// <summary>벽 방향(along/y/across)을 방 로컬 좌표로 바꾼다.</summary>
+        private static Vector3 PlaceOnWall(bool runsAlongX, float along, float y, float across)
+        {
+            return runsAlongX ? new Vector3(along, y, across) : new Vector3(across, y, along);
+        }
+
+        /// <summary>벽 방향 기준의 크기(길이·높이·두께)를 방 로컬 스케일로 바꾼다.</summary>
+        private static Vector3 WallScale(bool runsAlongX, float along, float height, float thickness)
+        {
+            return runsAlongX ? new Vector3(along, height, thickness) : new Vector3(thickness, height, along);
+        }
+
+        /// <summary>단색 큐브 하나를 만든다 (프레임/커튼용 — 무광 인스턴스 머티리얼).</summary>
+        private static GameObject AddBox(GameObject parent, Vector3 localPosition, Vector3 localScale, Color color)
+        {
+            GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            box.transform.SetParent(parent.transform, false);
+            box.transform.localPosition = localPosition;
+            box.transform.localScale = localScale;
+            ApplyMatteColor(box, color);
+            return box;
+        }
+
+        private static void ApplyMatteColor(GameObject target, Color color)
+        {
+            var material = new Material(Shader.Find("Standard")) { color = color };
+            material.SetFloat("_Glossiness", 0f);
+            material.SetFloat("_Metallic", 0f);
+            target.GetComponent<Renderer>().sharedMaterial = material;
+        }
+
+        /// <summary>반투명 유리 머티리얼 (1회 생성 후 재사용).</summary>
+        private Material GetGlassMaterial()
+        {
+            if (_glassMaterial != null)
+            {
+                return _glassMaterial;
+            }
+
+            _glassMaterial = new Material(Shader.Find("Standard"));
+            _glassMaterial.color = new Color(0.75f, 0.88f, 1f, 0.16f);
+            _glassMaterial.SetFloat("_Mode", 2f);
+            _glassMaterial.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            _glassMaterial.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            _glassMaterial.SetInt("_ZWrite", 0);
+            _glassMaterial.DisableKeyword("_ALPHATEST_ON");
+            _glassMaterial.EnableKeyword("_ALPHABLEND_ON");
+            _glassMaterial.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            _glassMaterial.renderQueue = 3000;
+            return _glassMaterial;
+        }
+
+        // ─────────────────────── 펫 급식 ───────────────────────
+
+        /// <summary>
+        /// 펫 사료 F 처리 — 사료 그릇을 조준하면 그릇을 채우고, 펫을 직접 조준하면 바로 먹인다.
+        /// 사료는 1끼 소모품이라 성공 시 손에서 사라진다.
+        /// </summary>
+        private void HandleFeeding(PickupableItem held)
+        {
+            if (_camera == null)
+            {
+                return;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, AimDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return;
+            }
+
+            // ① 펫 직접 먹이기
+            Pet pet = hit.collider.GetComponentInParent<Pet>();
+            if (pet != null)
+            {
+                _interactConsumedFrame = Time.frameCount;
+                pet.FeedDirectly();
+                ConsumeHeldItem();
+                ScreenToast.Show("밥을 주었습니다");
+                return;
+            }
+
+            // ② 사료 그릇 채우기 — 그릇의 Kibble 자식을 켜서 "밥이 담긴 상태"로 만든다
+            PickupableItem aimedItem = hit.collider.GetComponentInParent<PickupableItem>();
+            if (aimedItem != null && aimedItem.name.StartsWith(FOOD_BOWL_PREFIX))
+            {
+                Transform kibble = aimedItem.transform.Find("Kibble");
+                if (kibble == null)
+                {
+                    return;
+                }
+
+                _interactConsumedFrame = Time.frameCount;
+                if (kibble.gameObject.activeSelf)
+                {
+                    ScreenToast.Show("그릇에 이미 밥이 있습니다");
+                    return;
+                }
+
+                kibble.gameObject.SetActive(true);
+                ConsumeHeldItem();
+                ScreenToast.Show("그릇에 밥을 담았습니다");
+            }
         }
 
         /// <summary>
@@ -623,7 +1120,7 @@ namespace Gameplay
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            return Physics.Raycast(aimRay, out RaycastHit hit, _aimDistance, ~0, QueryTriggerInteraction.Ignore)
+            return Physics.Raycast(aimRay, out RaycastHit hit, AimDistance, ~0, QueryTriggerInteraction.Ignore)
                    && hit.collider.transform == _floor.transform;
         }
 
@@ -655,13 +1152,15 @@ namespace Gameplay
             }
             data.expandLevel = _expandLevel;
             data.floorColor = _floor != null ? _floor.material.color : Color.white;
+            data.windows = new List<WindowData>(_windows);
 
-            // 방 안(자식 계층 무관)에 놓인 가구를 위치로 훑어 수집한다.
+            // 방 안(자식 계층 무관)에 놓인 가구·펫을 위치로 훑어 수집한다.
             // 손에 든 것은 플레이어를 따라다니므로 제외한다 — 저장 후 방 밖에 복원되는 것을 막는다
             PickupableItem held = _playerActor != null && _playerActor.IsHoldingItem ? _playerActor.HeldItem : null;
             foreach (PickupableItem item in FindObjectsByType<PickupableItem>(FindObjectsSortMode.None))
             {
-                if (item == held || !item.name.StartsWith(FURNITURE_PREFIX))
+                bool saveTarget = item.name.StartsWith(FURNITURE_PREFIX) || item.name.StartsWith(PET_PREFIX);
+                if (item == held || !saveTarget)
                 {
                     continue;
                 }
@@ -670,11 +1169,15 @@ namespace Gameplay
                     continue;
                 }
 
+                // 펫이면 배고픔 상태도 함께 남긴다 (가출 판정이 날짜를 넘어 이어지도록)
+                Pet pet = item.GetComponent<Pet>();
                 data.furniture.Add(new PlacedFurniture
                 {
                     prefabName = item.name,
                     position = item.transform.position,
                     euler = item.transform.eulerAngles,
+                    petHungryDays = pet != null ? pet.HungryDays : 0,
+                    petFedToday = pet != null && pet.FedToday,
                 });
             }
 
@@ -712,6 +1215,19 @@ namespace Gameplay
                 _floor.material.color = data.floorColor;
             }
 
+            // 창문 복원 — 실제 지오메트리는 Start 말미의 ApplyRoomSize → RebuildAllWindowWalls가 짓는다
+            _windows.Clear();
+            if (data.windows != null)
+            {
+                foreach (WindowData window in data.windows)
+                {
+                    if (window != null && window.wallIndex >= 0 && window.wallIndex < _walls.Count && FindWindow(window.wallIndex) == null)
+                    {
+                        _windows.Add(window);
+                    }
+                }
+            }
+
             // 벽 색: 저장 당시보다 벽 수가 줄었을 수 있으므로 짧은 쪽에 맞춘다
             int wallCount = Mathf.Min(_walls.Count, data.wallColors.Count);
             for (int i = 0; i < wallCount; i++)
@@ -739,9 +1255,16 @@ namespace Gameplay
                     pickupable = item.AddComponent<PickupableItem>();
                 }
                 pickupable.OriginReturnEnabled = false;
+
+                // 펫이면 저장해 둔 배고픔 상태를 되살린다
+                Pet pet = item.GetComponent<Pet>();
+                if (pet != null)
+                {
+                    pet.RestoreHungerState(placed.petHungryDays, placed.petFedToday);
+                }
             }
 
-            Debug.Log($"[RoomDecor] 방 복원 — 벽 {wallCount}면, 가구 {data.furniture.Count}개");
+            Debug.Log($"[RoomDecor] 방 복원 — 벽 {wallCount}면, 가구 {data.furniture.Count}개, 창문 {_windows.Count}개");
         }
 
         /// <summary>이름이 일치하는 가구 프리팹을 찾는다. 없으면 null.</summary>

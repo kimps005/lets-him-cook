@@ -34,8 +34,12 @@ namespace Gameplay
         private AudioSource _trimmedSource; // 앞부분만 재생하고 끊는 소리 전용 (쥐 등장음)
         private AudioSource _swingSource;   // 스윙음 전용 — 연타해도 쥐 등장음을 끊지 않는다
         private AudioSource _ratHitSource;  // 쥐 타격 찍찍 전용 — 새로 맞으면 이전 재생을 끊고 처음부터
+        private AudioSource _hurtSource;    // 먹튀범 타격 비명 전용 — 새로 맞으면 이전 재생을 끊는다
         private Coroutine _trimStopRoutine;
         private Coroutine _swingStopRoutine;
+
+        // 먹튀범 타격 비명 — 씬 재배선 없이 쓰도록 Resources에서 로드한다 (맞을 때마다 랜덤 선택)
+        private AudioClip[] _dineDashHurtClips;
 
         private void Awake()
         {
@@ -52,6 +56,15 @@ namespace Gameplay
             _ratHitSource = gameObject.AddComponent<AudioSource>();
             _ratHitSource.playOnAwake = false;
             _ratHitSource.spatialBlend = 0f;
+            _hurtSource = gameObject.AddComponent<AudioSource>();
+            _hurtSource.playOnAwake = false;
+            _hurtSource.spatialBlend = 0f;
+
+            _dineDashHurtClips = new[]
+            {
+                Resources.Load<AudioClip>("Audio/DineDashHurtA"),
+                Resources.Load<AudioClip>("Audio/DineDashHurtB"),
+            };
         }
 
         private void OnDestroy()
@@ -111,6 +124,29 @@ namespace Gameplay
             _instance._ratHitSource.clip = _instance._ratDeathClip;
             _instance._ratHitSource.time = 0f;
             _instance._ratHitSource.Play();
+        }
+
+        /// <summary>
+        /// 먹튀범 타격 비명 — 맞을 때마다 두 클립 중 하나를 랜덤으로 재생한다.
+        /// 연타로 새로 맞으면 이전 비명을 끊고 처음부터 다시 낸다 (쥐 타격과 같은 규약).
+        /// </summary>
+        public static void PlayDineDashHurt()
+        {
+            if (_instance == null || _instance._dineDashHurtClips == null)
+            {
+                return;
+            }
+
+            AudioClip clip = _instance._dineDashHurtClips[Random.Range(0, _instance._dineDashHurtClips.Length)];
+            if (clip == null)
+            {
+                return;
+            }
+
+            _instance._hurtSource.Stop();
+            _instance._hurtSource.clip = clip;
+            _instance._hurtSource.time = 0f;
+            _instance._hurtSource.Play();
         }
 
         /// <summary>쥐 등장음 — 클립 앞부분만 재생한다.</summary>

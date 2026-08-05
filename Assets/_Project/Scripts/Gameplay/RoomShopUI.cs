@@ -23,6 +23,8 @@ namespace Gameplay
             Wallpaper,
             Floor,
             Expand,
+            // 뒤에 추가해야 씬에 직렬화된 기존 항목(int)의 의미가 바뀌지 않는다
+            Pet,
         }
 
         /// <summary>판매 품목 하나 — 인스펙터에서 이름·가격·분류·프리팹·썸네일을 함께 정한다.</summary>
@@ -84,6 +86,15 @@ namespace Gameplay
         private float _raiseProgress;
         private ShopCategory _category = ShopCategory.Furniture;
         private readonly List<Button> _categoryButtons = new List<Button>();
+
+        // 탭 버튼 순서와 카테고리의 대응표 — enum 값 순서와 표시 순서가 달라도 안전하게 매칭한다
+        private static readonly string[] CATEGORY_LABELS = { "가구", "펫", "벽지", "바닥", "방 확장" };
+        private static readonly ShopCategory[] CATEGORY_VALUES =
+        {
+            ShopCategory.Furniture, ShopCategory.Pet, ShopCategory.Wallpaper, ShopCategory.Floor, ShopCategory.Expand
+        };
+
+        private ScrollRect _gridScroll; // 상품 그리드 세로 스크롤
 
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor;
@@ -186,6 +197,7 @@ namespace Gameplay
             }
             _tablet = null;
             _gridRoot = null;
+            _gridScroll = null;
             _balanceText = null;
             _noticeText = null;
             _categoryButtons.Clear();
@@ -262,10 +274,57 @@ namespace Gameplay
             BuildTopBar(page, pageWidth, pageHeight);
             BuildCategoryPanel(page, pageWidth, pageHeight);
 
-            // 상품 그리드가 들어갈 영역 (카테고리 전환 시 이 아래만 다시 그린다)
-            _gridRoot = CreateRect("Grid", page, new Vector2(0f, 1f),
-                new Vector2(SIDE_WIDTH, -TOP_BAR_HEIGHT), new Vector2(pageWidth - SIDE_WIDTH, pageHeight - TOP_BAR_HEIGHT));
+            // 상품 그리드 영역 — 품목이 화면을 넘칠 수 있어 세로 스크롤(ScrollRect)로 감싼다.
+            // 구조: GridArea(ScrollRect) > Viewport(RectMask2D) > Grid(콘텐츠) + 우측 Scrollbar
+            float areaWidth = pageWidth - SIDE_WIDTH;
+            float areaHeight = pageHeight - TOP_BAR_HEIGHT;
+            RectTransform gridArea = CreateRect("GridArea", page, new Vector2(0f, 1f),
+                new Vector2(SIDE_WIDTH, -TOP_BAR_HEIGHT), new Vector2(areaWidth, areaHeight));
+            gridArea.pivot = new Vector2(0f, 1f);
+
+            const float scrollbarWidth = 14f;
+            RectTransform viewport = CreateRect("Viewport", gridArea, new Vector2(0f, 1f),
+                Vector2.zero, new Vector2(areaWidth - scrollbarWidth, areaHeight));
+            viewport.pivot = new Vector2(0f, 1f);
+            viewport.gameObject.AddComponent<Image>().color = COLOR_PAGE; // 마스크에 필요한 그래픽
+            viewport.gameObject.AddComponent<RectMask2D>();
+
+            _gridRoot = CreateRect("Grid", viewport, new Vector2(0f, 1f),
+                Vector2.zero, new Vector2(areaWidth - scrollbarWidth, areaHeight));
             _gridRoot.pivot = new Vector2(0f, 1f);
+
+            // 우측 스크롤바 (배경 트랙 + 핸들)
+            RectTransform scrollbarRect = CreateRect("Scrollbar", gridArea, new Vector2(1f, 1f),
+                new Vector2(-scrollbarWidth * 0.5f, -areaHeight * 0.5f), new Vector2(scrollbarWidth - 4f, areaHeight - 8f));
+            scrollbarRect.gameObject.AddComponent<Image>().color = new Color(0.9f, 0.9f, 0.92f);
+            Scrollbar scrollbar = scrollbarRect.gameObject.AddComponent<Scrollbar>();
+            scrollbar.direction = Scrollbar.Direction.BottomToTop;
+
+            var handleGo = new GameObject("Handle");
+            var handleRect = handleGo.AddComponent<RectTransform>();
+            handleRect.SetParent(scrollbarRect, false);
+            handleRect.anchorMin = Vector2.zero;
+            handleRect.anchorMax = Vector2.one;
+            handleRect.sizeDelta = Vector2.zero;
+            Image handleImage = handleGo.AddComponent<Image>();
+            handleImage.color = new Color(0.62f, 0.66f, 0.7f);
+            scrollbar.handleRect = handleRect;
+            scrollbar.targetGraphic = handleImage;
+
+            _gridScroll = gridArea.gameObject.AddComponent<ScrollRect>();
+            _gridScroll.content = _gridRoot;
+            _gridScroll.viewport = viewport;
+            _gridScroll.horizontal = false;
+            _gridScroll.vertical = true;
+            _gridScroll.movementType = ScrollRect.MovementType.Clamped;
+            _gridScroll.scrollSensitivity = 40f;
+            _gridScroll.verticalScrollbar = scrollbar;
+            _gridScroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+
+            // 안내 문구는 스크롤과 무관하게 그리드 영역 하단에 고정한다
+            _noticeText = CreateText(gridArea, string.Empty, 22, FontStyle.Bold, COLOR_PRICE,
+                new Vector2(0f, 34f), new Vector2(areaWidth - 40f, 30f),
+                TextAnchor.MiddleCenter, new Vector2(0.5f, 0f));
 
             RebuildGrid();
         }
@@ -319,23 +378,18 @@ namespace Gameplay
                 TextAnchor.MiddleLeft);
 
             _categoryButtons.Clear();
-            string[] labels = { "가구", "벽지", "바닥", "방 확장" };
-            ShopCategory[] values =
-            {
-                ShopCategory.Furniture, ShopCategory.Wallpaper, ShopCategory.Floor, ShopCategory.Expand
-            };
-            for (int i = 0; i < labels.Length; i++)
+            for (int i = 0; i < CATEGORY_LABELS.Length; i++)
             {
                 float y = (pageHeight - TOP_BAR_HEIGHT) * 0.5f - 78f - i * 56f;
-                RectTransform item = CreateRect("Cat_" + labels[i], side, new Vector2(0.5f, 0.5f),
+                RectTransform item = CreateRect("Cat_" + CATEGORY_LABELS[i], side, new Vector2(0.5f, 0.5f),
                     new Vector2(0f, y), new Vector2(SIDE_WIDTH - 20f, 48f));
                 item.gameObject.AddComponent<Image>().color = Color.clear;
                 Button button = item.gameObject.AddComponent<Button>();
-                ShopCategory captured = values[i];
+                ShopCategory captured = CATEGORY_VALUES[i];
                 button.onClick.AddListener(() => SelectCategory(captured));
                 _categoryButtons.Add(button);
 
-                CreateText(item, labels[i], 26, FontStyle.Normal, COLOR_TEXT,
+                CreateText(item, CATEGORY_LABELS[i], 26, FontStyle.Normal, COLOR_TEXT,
                     new Vector2(14f, 0f), new Vector2(SIDE_WIDTH - 40f, 40f), TextAnchor.MiddleLeft);
             }
             RefreshCategoryHighlight();
@@ -353,7 +407,7 @@ namespace Gameplay
         {
             for (int i = 0; i < _categoryButtons.Count; i++)
             {
-                bool selected = (ShopCategory)i == _category;
+                bool selected = CATEGORY_VALUES[i] == _category;
                 var image = _categoryButtons[i].GetComponent<Image>();
                 image.color = selected ? new Color(1f, 1f, 1f, 0.95f) : Color.clear;
             }
@@ -368,10 +422,16 @@ namespace Gameplay
         {
             var generated = new List<CatalogEntry>();
 
-            // 가구 탭: 프리미티브 조립 품목(소파·의자·책장·식탁·펫·펫 용품)을 코드 카탈로그에서 추가
-            if (category == ShopCategory.Furniture)
+            // 가구/펫 탭: 프리미티브 조립 품목을 코드 카탈로그에서 가져와 해당 카테고리만 추가
+            if (category == ShopCategory.Furniture || category == ShopCategory.Pet)
             {
-                generated.AddRange(RoomExtraCatalog.BuildEntries());
+                foreach (CatalogEntry entry in RoomExtraCatalog.BuildEntries())
+                {
+                    if (entry.category == category)
+                    {
+                        generated.Add(entry);
+                    }
+                }
                 return generated;
             }
 
@@ -449,9 +509,11 @@ namespace Gameplay
                 BuildCard(shown[i], position);
             }
 
-            _noticeText = CreateText(_gridRoot, string.Empty, 22, FontStyle.Bold, COLOR_PRICE,
-                new Vector2(_gridRoot.sizeDelta.x * 0.5f, -_gridRoot.sizeDelta.y + 34f),
-                new Vector2(_gridRoot.sizeDelta.x - 40f, 30f), TextAnchor.MiddleCenter);
+            // 콘텐츠 높이를 실제 줄 수에 맞춰 늘려야 ScrollRect가 넘친 만큼 스크롤을 허용한다
+            int rowCount = Mathf.CeilToInt(shown.Count / (float)GRID_COLUMNS);
+            float contentHeight = 22f + rowCount * (CARD_HEIGHT + CARD_GAP) + 30f;
+            _gridRoot.sizeDelta = new Vector2(_gridRoot.sizeDelta.x, Mathf.Max(contentHeight, 1f));
+            _gridRoot.anchoredPosition = Vector2.zero; // 카테고리를 바꾸면 항상 맨 위에서 시작
         }
 
         /// <summary>상품 카드 하나: 썸네일 · 이름 · 가격 · [구매] 버튼.</summary>

@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using Data;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -14,11 +15,23 @@ namespace Gameplay
     public class OrderTicketUI : MonoBehaviour
     {
         // 주문서 한 장의 레이아웃 상수 (기준 해상도 1920x1080 픽셀)
-        private const float TICKET_WIDTH = 150f;
-        private const float TICKET_HEIGHT = 96f;
+        // 높이는 영수증 스프라이트 원본 비율(400x476)에 맞춘 값이다
+        private const float TICKET_WIDTH = 195f;
+        private const float TICKET_HEIGHT = 232f;
         private const float TICKET_GAP = 10f;
         private const float SCREEN_MARGIN = 16f;
-        private const float HEADER_HEIGHT = 26f;
+        // 스프라이트에 구워진 주황 헤더 밴드 위치 (티켓 상단 기준, 이미지에서 측정한 값)
+        private const float HEADER_TOP = 7f;
+        private const float HEADER_HEIGHT = 45f;
+        // 점선 아래 품목 목록이 시작되는 y(상단 기준)와 행 높이
+        private const float ITEMS_TOP = 84f;
+        private const float ITEM_ROW_HEIGHT = 36f;
+        // 하단 인내심 게이지 (3칸 분할)
+        private const int GAUGE_SEGMENTS = 3;
+        private const float GAUGE_WIDTH = 140f;
+        private const float GAUGE_HEIGHT = 14f;
+        private const float GAUGE_GAP = 4f;
+        private const float GAUGE_BOTTOM = 28f;
 
         [Header("주문서 색상")]
         [SerializeField] private Color _paperColor = new Color(0.99f, 0.97f, 0.92f, 0.96f);
@@ -44,7 +57,7 @@ namespace Gameplay
             public RectTransform Root;
             public Image Header;
             public Text StateLabel;
-            public Image PatienceFill; // 하단 인내심 게이지 (남은 비율만큼 왼쪽부터 채워진다)
+            public Image[] PatienceFills; // 하단 인내심 게이지 3칸 (남은 비율만큼 왼쪽 칸부터 채워진다)
             public Vector2 TargetPosition; // 정렬 목표 자리 — 등장 연출 중에도 재정렬에 안전한 기준점
             public float SlideOffset;      // 등장 연출의 남은 오른쪽 오프셋 (0이면 제자리)
         }
@@ -53,10 +66,34 @@ namespace Gameplay
         private Font _font;
         private readonly List<TicketView> _tickets = new List<TicketView>();
 
+        // 영수증 비주얼 스프라이트 (Resources/UI/OrderTicket)
+        private Sprite _frameSprite;   // 영수증 프레임 (헤더/점선/톱니 하단 포함)
+        private Sprite _headerSprite;  // 헤더 밴드만 흰색으로 추출한 틴트용 마스크
+        private Sprite _iconBurger;
+        private Sprite _iconFries;
+        private Sprite _iconCola;
+
         private void Awake()
         {
             _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            LoadSprites();
             BuildCanvas();
+        }
+
+        /// <summary>영수증 프레임/헤더/품목 아이콘 스프라이트를 Resources에서 로드한다.</summary>
+        private void LoadSprites()
+        {
+            _frameSprite = Resources.Load<Sprite>("UI/OrderTicket/TicketFrame");
+            _headerSprite = Resources.Load<Sprite>("UI/OrderTicket/TicketHeader");
+            _iconBurger = Resources.Load<Sprite>("UI/OrderTicket/IconBurger");
+            _iconFries = Resources.Load<Sprite>("UI/OrderTicket/IconFries");
+            _iconCola = Resources.Load<Sprite>("UI/OrderTicket/IconCola");
+
+            // 스프라이트가 누락돼도 HUD 자체는 동작하도록 경고만 남긴다 (단색 폴백)
+            if (_frameSprite == null || _headerSprite == null)
+            {
+                Debug.LogWarning("[OrderTicketUI] Resources/UI/OrderTicket 스프라이트를 찾지 못해 단색 주문서로 표시합니다.", this);
+            }
         }
 
         private void Start()
@@ -88,16 +125,24 @@ namespace Gameplay
             // 대기/조리 중인 주문서의 인내심 게이지를 손님 상태와 동기화한다 (초록→빨강)
             foreach (TicketView ticket in _tickets)
             {
-                if (ticket.PatienceFill == null || ticket.Order.Customer == null ||
+                if (ticket.PatienceFills == null || ticket.Order.Customer == null ||
                     (ticket.Order.State != OrderState.Pending && ticket.Order.State != OrderState.Cooking))
                 {
                     continue;
                 }
 
                 float patience = ticket.Order.Customer.PatienceNormalized;
-                ticket.PatienceFill.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(patience), 1f);
-                ticket.PatienceFill.color = Color.Lerp(
+                Color gaugeColor = Color.Lerp(
                     new Color(0.85f, 0.25f, 0.2f), new Color(0.35f, 0.75f, 0.35f), patience);
+                // 전체 비율을 3칸에 순서대로 배분한다 (칸 i는 [i/3, (i+1)/3) 구간을 담당)
+                for (int i = 0; i < ticket.PatienceFills.Length; i++)
+                {
+                    float segmentFill = Mathf.Clamp01(patience * GAUGE_SEGMENTS - i);
+                    Image fill = ticket.PatienceFills[i];
+                    fill.rectTransform.anchorMax = new Vector2(segmentFill, 1f);
+                    fill.color = gaugeColor;
+                    fill.enabled = segmentFill > 0.001f;
+                }
             }
         }
 
@@ -238,10 +283,10 @@ namespace Gameplay
             _canvasRect = canvas.GetComponent<RectTransform>();
         }
 
-        /// <summary>종이 주문서 한 장(머리띠 + 번호 + 메뉴명)을 생성한다.</summary>
+        /// <summary>영수증 주문서 한 장(헤더 번호/상태 + 품목 아이콘 목록 + 게이지)을 생성한다.</summary>
         private TicketView CreateTicketView(Order order)
         {
-            // 루트: 오른쪽 위 앵커 기준의 종이 배경
+            // 루트: 오른쪽 위 앵커 기준의 영수증 프레임 이미지
             GameObject root = new GameObject($"Ticket_{order.Number:D2}");
             RectTransform rootRect = root.AddComponent<RectTransform>();
             rootRect.SetParent(_canvasRect, false);
@@ -251,56 +296,84 @@ namespace Gameplay
             rootRect.sizeDelta = new Vector2(TICKET_WIDTH, TICKET_HEIGHT);
 
             Image paper = root.AddComponent<Image>();
-            paper.color = _paperColor;
+            if (_frameSprite != null)
+            {
+                paper.sprite = _frameSprite;
+                paper.color = Color.white;
+            }
+            else
+            {
+                // 스프라이트 누락 시 이전과 같은 단색 종이로 폴백
+                paper.color = _paperColor;
+            }
 
-            // 종이가 배경에 묻히지 않도록 살짝 그림자를 깐다
+            // 영수증이 배경에 묻히지 않도록 살짝 그림자를 깐다
             Shadow shadow = root.AddComponent<Shadow>();
             shadow.effectColor = new Color(0f, 0f, 0f, 0.35f);
             shadow.effectDistance = new Vector2(2f, -2f);
 
-            // 머리띠: 상태 색 배경 + 왼쪽 번호표 + 오른쪽 상태 문구
-            GameObject headerGo = CreateChildRect("Header", rootRect,
-                new Vector2(0.5f, 1f), new Vector2(0f, -HEADER_HEIGHT * 0.5f), new Vector2(TICKET_WIDTH, HEADER_HEIGHT));
+            // 헤더 틴트: 프레임과 같은 캔버스로 추출한 흰색 밴드 마스크를 전체에 겹쳐
+            // Image.color 곱셈으로 대기(주황)/조리중(파랑)/취소(빨강) 색을 입힌다
+            GameObject headerGo = new GameObject("Header");
+            RectTransform headerRect = headerGo.AddComponent<RectTransform>();
+            headerRect.SetParent(rootRect, false);
+            headerRect.anchorMin = Vector2.zero;
+            headerRect.anchorMax = Vector2.one;
+            headerRect.offsetMin = Vector2.zero;
+            headerRect.offsetMax = Vector2.zero;
             Image header = headerGo.AddComponent<Image>();
+            header.sprite = _headerSprite;
             header.color = _pendingHeaderColor;
-
-            Text numberLabel = CreateText("Number", headerGo.GetComponent<RectTransform>(),
-                $"{order.Number:D2}", 17, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft);
-            numberLabel.rectTransform.offsetMin = new Vector2(8f, 0f);
-
-            Text stateLabel = CreateText("State", headerGo.GetComponent<RectTransform>(),
-                "대기", 12, FontStyle.Normal, new Color(1f, 1f, 1f, 0.9f), TextAnchor.MiddleRight);
-            stateLabel.rectTransform.offsetMax = new Vector2(-8f, 0f);
-
-            // 본문: 주문한 품목 이름 — 세트메뉴는 품목별로 줄바꿈해 나열하고 폰트를 줄인다
-            bool isSetOrder = order.Items.Count > 1;
-            string[] itemNames = new string[order.Items.Count];
-            for (int i = 0; i < order.Items.Count; i++)
+            if (_headerSprite == null)
             {
-                itemNames[i] = order.Items[i] != null ? order.Items[i].displayName : "?";
+                // 마스크 누락 시 티켓 전체가 물드는 것을 막고 이전 방식의 단색 밴드로 축소한다
+                headerRect.anchorMin = new Vector2(0f, 1f);
+                headerRect.anchorMax = new Vector2(1f, 1f);
+                headerRect.pivot = new Vector2(0.5f, 1f);
+                headerRect.sizeDelta = new Vector2(0f, HEADER_HEIGHT);
+                headerRect.anchoredPosition = new Vector2(0f, -HEADER_TOP);
             }
 
-            GameObject bodyGo = CreateChildRect("Menu", rootRect,
-                new Vector2(0.5f, 0f), new Vector2(0f, (TICKET_HEIGHT - HEADER_HEIGHT) * 0.5f),
-                new Vector2(TICKET_WIDTH - 12f, TICKET_HEIGHT - HEADER_HEIGHT));
-            Text menuLabel = CreateText("Text", bodyGo.GetComponent<RectTransform>(),
-                string.Join("\n", itemNames), isSetOrder ? 13 : 18, FontStyle.Bold, _bodyTextColor, TextAnchor.MiddleCenter);
-            menuLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+            // 헤더 밴드 영역: 왼쪽 큰 번호표 + 오른쪽 상태 문구
+            GameObject bandGo = CreateChildRect("HeaderBand", rootRect,
+                new Vector2(0.5f, 1f), new Vector2(0f, -(HEADER_TOP + HEADER_HEIGHT * 0.5f)),
+                new Vector2(TICKET_WIDTH, HEADER_HEIGHT));
 
-            // 하단 인내심 게이지: 어두운 배경 띠 + 남은 비율만큼 채워지는 바
-            GameObject gaugeGo = CreateChildRect("PatienceGauge", rootRect,
-                new Vector2(0.5f, 0f), new Vector2(0f, 5f), new Vector2(TICKET_WIDTH - 10f, 6f));
-            gaugeGo.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.25f);
+            Text numberLabel = CreateText("Number", bandGo.GetComponent<RectTransform>(),
+                $"{order.Number:D2}", 29, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft);
+            numberLabel.rectTransform.offsetMin = new Vector2(18f, 0f);
 
-            GameObject fillGo = new GameObject("Fill");
-            RectTransform fillRect = fillGo.AddComponent<RectTransform>();
-            fillRect.SetParent(gaugeGo.transform, false);
-            fillRect.anchorMin = Vector2.zero;
-            fillRect.anchorMax = Vector2.one; // Update에서 x가 남은 비율로 줄어든다
-            fillRect.offsetMin = Vector2.zero;
-            fillRect.offsetMax = Vector2.zero;
-            Image fill = fillGo.AddComponent<Image>();
-            fill.color = new Color(0.35f, 0.75f, 0.35f);
+            Text stateLabel = CreateText("State", bandGo.GetComponent<RectTransform>(),
+                "대기", 18, FontStyle.Bold, new Color(1f, 1f, 1f, 0.95f), TextAnchor.MiddleRight);
+            stateLabel.rectTransform.offsetMax = new Vector2(-18f, 0f);
+
+            // 본문: 점선 아래에 품목별 [아이콘 + 한글 이름] 행을 위에서부터 나열한다
+            for (int i = 0; i < order.Items.Count; i++)
+            {
+                CreateItemRow(rootRect, order.Items[i], i);
+            }
+
+            // 하단 인내심 게이지: 3칸 분할 — 어두운 배경 칸마다 남은 비율만큼 채워지는 바
+            Image[] fills = new Image[GAUGE_SEGMENTS];
+            float cellWidth = (GAUGE_WIDTH - GAUGE_GAP * (GAUGE_SEGMENTS - 1)) / GAUGE_SEGMENTS;
+            for (int i = 0; i < GAUGE_SEGMENTS; i++)
+            {
+                float cellCenterX = -GAUGE_WIDTH * 0.5f + cellWidth * 0.5f + i * (cellWidth + GAUGE_GAP);
+                GameObject cellGo = CreateChildRect($"PatienceCell_{i}", rootRect,
+                    new Vector2(0.5f, 0f), new Vector2(cellCenterX, GAUGE_BOTTOM),
+                    new Vector2(cellWidth, GAUGE_HEIGHT));
+                cellGo.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.25f);
+
+                GameObject fillGo = new GameObject("Fill");
+                RectTransform fillRect = fillGo.AddComponent<RectTransform>();
+                fillRect.SetParent(cellGo.transform, false);
+                fillRect.anchorMin = Vector2.zero;
+                fillRect.anchorMax = Vector2.one; // Update에서 x가 칸별 남은 비율로 줄어든다
+                fillRect.offsetMin = Vector2.zero;
+                fillRect.offsetMax = Vector2.zero;
+                fills[i] = fillGo.AddComponent<Image>();
+                fills[i].color = new Color(0.35f, 0.75f, 0.35f);
+            }
 
             TicketView view = new TicketView
             {
@@ -308,9 +381,53 @@ namespace Gameplay
                 Root = rootRect,
                 Header = header,
                 StateLabel = stateLabel,
-                PatienceFill = fill
+                PatienceFills = fills
             };
             return view;
+        }
+
+        /// <summary>품목 한 줄(왼쪽 아이콘 + 한글 이름)을 점선 아래 index번째 자리에 만든다.</summary>
+        private void CreateItemRow(RectTransform parent, MenuItemData item, int index)
+        {
+            GameObject rowGo = CreateChildRect($"Item_{index}", parent,
+                new Vector2(0.5f, 1f),
+                new Vector2(0f, -(ITEMS_TOP + ITEM_ROW_HEIGHT * (index + 0.5f))),
+                new Vector2(TICKET_WIDTH - 30f, ITEM_ROW_HEIGHT));
+
+            Sprite icon = GetMenuIcon(item);
+            if (icon != null)
+            {
+                GameObject iconGo = CreateChildRect("Icon", rowGo.GetComponent<RectTransform>(),
+                    new Vector2(0f, 0.5f), new Vector2(20f, 0f), new Vector2(33f, 33f));
+                Image iconImage = iconGo.AddComponent<Image>();
+                iconImage.sprite = icon;
+                iconImage.preserveAspect = true;
+            }
+
+            Text nameLabel = CreateText("Name", rowGo.GetComponent<RectTransform>(),
+                item != null ? item.displayName : "?", 19, FontStyle.Bold, _bodyTextColor, TextAnchor.MiddleLeft);
+            nameLabel.rectTransform.offsetMin = new Vector2(46f, 0f);
+        }
+
+        /// <summary>
+        /// menuId로 품목 아이콘을 고른다. 전용 아이콘이 없는 메뉴(치킨 등)는
+        /// 임시로 햄버거 아이콘을 대체 사용한다.
+        /// </summary>
+        private Sprite GetMenuIcon(MenuItemData item)
+        {
+            if (item == null)
+            {
+                return _iconBurger;
+            }
+            if (item.menuId == "cola")
+            {
+                return _iconCola;
+            }
+            if (item.menuId == "fries")
+            {
+                return _iconFries;
+            }
+            return _iconBurger;
         }
 
         /// <summary>부모 아래에 앵커/피벗을 지정한 빈 RectTransform 자식을 만든다.</summary>

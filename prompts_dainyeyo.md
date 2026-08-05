@@ -411,3 +411,99 @@
   - 식사 시작 에지에서 손님→트레이 짝 기록(RegisterEatingTray — FinishMeal이 참조를 지우기 전에 확보), 식사 종료(Eating 이탈/손님 소멸) 감지 시 트레이 잔여 적재물 전부 제거(CleanTraysOfFinishedEaters).
   - 정상 식사·오배식 퇴장·마감 강제 퇴장 어떤 경로든 "떠난 자리에는 빈 트레이만"이 단일 규칙으로 보장됨.
   - FinishWrongMeal의 개별 잔여 정리 코드는 공통 규칙과 중복이라 제거(DRY).
+
+---
+
+## 📌 4단계: 온디바이스 TTS(Supertonic) 도입 타당성 검토
+
+### 지시 프롬프트 원문
+1. "https://github.com/supertone-inc/supertonic 이거 빌드해서 테스트해보고싶은데 어떻게 해야 해? 해줘"
+2. "한국어 여성만 있는 거 다 예시로 볼 수 있게 해줘"
+3. "f2 좋은데 그걸로 우리 게임에 맞는 느낌으로 예시 문장들 좀 더 뽑아줘"
+4. "라이선스 문제는 없어?"
+5. "우리 게임에서 ai 모델에게 적용시켜서 텍스트로 나오는 걸 음성으로 받을건데 그거 해도 돼?"
+6. "스팀 출시해서 돈 받고 팔건데"
+7. "실시간으로 ai가 이야기하는 재미의 게임이라면 우리가 준비해야할 거가 뭘"
+8. "비용은 얼마나 들어?"
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**검증 결과**: Supertonic-3(ONNX 기반 다국어 TTS)을 `C:\supertonic`에 독립 설치·빌드하여 한국어 합성 동작을 확인. 4개 모델 파이프라인(text_encoder → duration_predictor → vector_estimator → vocoder, 총 395MB)이며 `vector_estimator`가 확산 모델 계열이라 `total_step` 파라미터가 품질/속도를 선형 트레이드오프한다. CPU 실측 지연은 짧은 게임 대사 1줄 기준 **0.71~0.78초**.
+
+**ADR-1 — TTS는 클라이언트가 아닌 서버(기존 GPU Pod)에 배치한다.**
+`ai_prd.md`의 자가 호스팅 스택(X-VLA + Qwen3-VL-8B + Whisper, vLLM/WebSocket)에 Supertonic을 동거시킨다. 근거: ① C# 예제가 `net9.0` 타깃이라 Unity(Mono/IL2CPP)에 직접 이식 불가 — 서버 배치로 Unity ONNX 통합 자체를 회피 ② `VlaInferenceClient`의 WebSocket 패턴을 그대로 복제해 오디오 바이트만 수신하면 되므로 클라이언트 신규 개발 최소 ③ A40 48GB 기준 380MB 추가는 무시 가능(기존 스택 ~20GB) ④ 빌드 용량 증가 0.
+
+**ADR-2 — `.onnx` 모델을 게임 빌드에 동봉하지 않는다 (원칙).**
+모델 라이선스가 BigScience **OpenRAIL-M**으로, 기존 스택 전 구성요소(Apache 2.0 / MIT)와 성격이 다르다. 4조는 Model을 Distribution할 때 ① EULA에 Attachment A 용도제한을 **집행 가능한 조항으로** 삽입 ② 라이선스 사본 제공 ③ 수정 파일 고지 ④ 고지 유지를 요구한다. 클라이언트 미동봉으로 이 부담을 회피하고, 동시에 Steam 심사에서 "가드레일이 서버측에 있어 개발사가 100% 통제한다"는 유리한 소명 논리를 확보한다. 단 정의 (g)가 hosted service도 Distribution에 포함하므로, 유료 출시 시 4a는 보수적으로 이행할 것.
+
+**ADR-3 — 폴백 대사는 사전 렌더링 wav로 준비한다.**
+가드레일 필터 위반 시 재생할 안전 대사 + 지연 은폐용 필러 사운드를 미리 합성해 에셋화. 6조에 따라 생성된 오디오의 권리는 당사에 있으며 로열티 의무가 없다.
+
+**핵심 리스크 식별 (미해결)**: 비용 구조가 買い切り 판매와 미스매치. Pod 가동 시간이 곧 비용이며 출시 후에는 스위치가 플레이어 손에 있다. **A40 1대당 동시 수용 플레이어 수**가 운영비를 4~5배 좌우하는 단일 변수인데 미측정 상태 — X-VLA 상주 10Hz 루프가 병목. 파인튜닝 본격 착수 전 측정 권고.
+
+### 🕒 [2026-08-04 10:18] - 온디바이스 TTS(Supertonic) 도입 타당성 검토 (조사 전용 — 본 저장소 무수정)
+- **변경 목적**: 게임 내 AI NPC의 실시간 발화 기능 도입 가능 여부를 기술·라이선스·비용 세 축으로 사전 검증. 유료 Steam 출시를 전제로 함.
+- **수정/추가된 파일**: **없음** — `C:\mainproject` 내 소스코드·에셋 변경 0건. 검증 산출물은 전부 저장소 외부(`C:\supertonic`)에 격리 생성. 후속 PRD 갱신([ai_prd.md](file:///C:/mainproject/ai_prd.md) §11·§12·§14·§15)은 사용자 승인 대기 중.
+- **세부 변경점**:
+  - **환경 구축**: `C:\supertonic`에 저장소 클론 + HuggingFace `Supertone/supertonic-3` 모델(395MB) LFS 취득 + `uv sync`(의존성 39종). 한국어/영어 합성 정상 동작 확인.
+  - **보이스 선정**: 한국어 여성 F1~F5를 동일 문장·동일 파라미터로 합성해 비교, **F2 채택**. 참고: `voice_styles/*.json`은 실수 임베딩 벡터 단일 필드로 성별 메타데이터가 없어 F/M 접두사의 의미는 문서상 미확인(관례 추정).
+  - **대사 샘플 15종 생성**: 게임 메뉴 데이터(`ScriptableObjects/Menu/*.asset`의 `displayName` 8종)를 그대로 인용해 주문/대기/수령/오배식/퇴장/시스템안내 상황별 대사 생성. 숫자는 TTS 읽기 규칙 불안정 구간을 회피하려 한글로 표기("30초"→"삼십 초").
+  - **라이선스 분석**: 예제 코드 MIT / 모델 OpenRAIL-M. 6조로 출력물 권리는 당사 귀속·로열티 없음, Attachment A에 비상업 조항 없어 **유료 판매 가능**. 단 9조가 NON-INFRINGEMENT 보증을 명시 배제하고 10조가 배상책임을 전면 배제 — 음성은 퍼블리시티권과 맞닿아 Apache 2.0 모델과 리스크 성격이 다름.
+  - **Steam 심사 요건 확인**: 실시간 생성은 Valve의 **Live-Generated** 등급에 해당, 가드레일 소명 자료 제출 필요. 공시는 상점 페이지에 공개 표시되며 오버레이 신고 기능에 따른 운영 부담 수반.
+  - **지연 예산 식별**: STT → Qwen → TTS 직렬 누적으로 2~4초 예상. 문장 단위 스트리밍 파이프라이닝(첫 문장 완성 즉시 TTS 착수)이 필수 대응. §14 NFR에 "발화 종료 → 첫 오디오 재생" p99 기준 신설 필요.
+  - **비용 분석**: TTS **한계비용 0**(기존 Pod 동거, 파인튜닝 불요). 실제 비용은 Pod 가동 시간이며 RunPod A40 $0.44/hr 가정은 현행 시세로 재확인됨. $15 판매가·Steam 수수료 30% 기준 손익분기는 전용 Pod(1인 1팟) 시 **약 24 플레이 시간**, 5인 공유 시 약 119시간.
+
+---
+
+## 📌 5단계: 주문서 HUD 영수증 스타일 개편
+
+**사용자 지시 프롬프트 원문**:
+> c 아래에 mainproject 안에 incoming 폴더에 있는 png파일 확인해. 내 게임에 오른쪽 위에 메뉴 주문 들어오면 뜨는 ui를 저렇게 변경하고 싶어
+
+**기술적 해결책 및 ADR 요약**:
+- **ADR-1 — 크로마키 소스의 오프라인 전처리.** incoming의 PNG 4장(영수증 프레임·햄버거·감자튀김·콜라)은 초록 배경이 불투명 픽셀로 구워진 상태라 런타임 셰이더 키잉 대신 Python(PIL) 일회성 전처리로 알파 변환(greenness = G − max(R,B) 소프트 임계 + despill). 결과물만 저장소에 커밋해 런타임 비용 0.
+- **ADR-2 — 헤더 상태색은 흰색 마스크 × Image.color 곱셈 틴트로 재현.** 프레임에 구워진 주황 헤더 위에, 헤더 밴드만 흰색으로 추출한 동일 캔버스 마스크 스프라이트를 겹치고 UGUI의 버텍스 컬러 곱셈으로 대기(주황)/조리중(파랑)/취소(빨강)를 입힌다. 기존 상태 전이 로직(`ticket.Header.color` 대입)을 한 줄도 바꾸지 않고 비주얼만 교체하는 개방-폐쇄 원칙(OCP)적 접근.
+- **ADR-3 — 에셋 로딩은 기존 `Resources/UI/Ingredients` 패턴 답습.** OrderTicketUI가 프리팹 없이 코드로 캔버스를 조립하는 구조라 SerializeField 주입이 불가능하므로, 프로젝트에 이미 존재하는 `Resources.Load<Sprite>` 관례를 따라 `Resources/UI/OrderTicket/`에 배치. .meta는 기존 Ingredients의 TextureImporter 설정(Sprite 모드)을 템플릿으로 새 GUID를 발급해 수기 생성(팀 규칙 6-1: meta 동반 커밋).
+- **아이콘 매핑**: `menuId` 기준 `cola`→콜라, `fries`→감자튀김, 그 외(burger 계열·chicken)→햄버거 아이콘. 치킨 전용 아이콘은 추후 소스 수급 시 `GetMenuIcon()` 분기 한 줄 추가로 확장.
+
+### 🕒 [2026-08-05 14:12] - 주문서 HUD 영수증 스타일 개편
+- **변경 목적**: 우상단 주문서 HUD가 단색 사각형+텍스트로 밋밋했던 것을, 제공받은 영수증 컨셉 이미지(주황 헤더·점선·품목 아이콘·톱니 하단)와 동일한 룩으로 교체.
+- **수정/추가된 파일**:
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정)
+  - [TicketFrame.png](file:///C:/mainproject/Assets/_Project/Resources/UI/OrderTicket/TicketFrame.png) 외 TicketHeader/IconBurger/IconFries/IconCola.png 및 각 .meta, 폴더 .meta (신규)
+- **세부 변경점**:
+  - 이미지 전처리: 크로마키 제거·여백 트림 후 프레임 400×476px, 아이콘 128px로 축소 저장. 헤더 밴드(측정값: 높이 방향 3.0%~22.2%)를 흰색 마스크로 별도 추출.
+  - 주문서 크기를 150×96 → 150×178(스프라이트 원본 비율 0.84)로 변경하고 배경 Image를 프레임 스프라이트로 교체. 스프라이트 누락 시 기존 단색 룩으로 폴백하는 방어 분기 유지.
+  - 본문을 "이름 줄바꿈 나열" 방식에서 품목별 [아이콘(22px) + 한글 이름] 행 목록(행높이 28, 점선 아래 y=64 시작)으로 재구성 (`CreateItemRow`/`GetMenuIcon` 신설).
+  - 헤더 번호 17pt→22pt, 상태 문구 12pt→14pt Bold로 확대. 인내심 게이지는 하단 중앙(80×8, y=22)으로 이동 — 초록→빨강 동기화 로직은 무변경.
+  - 등장 슬라이드/취소 페이드/재정렬 로직 무변경. 레이아웃 상수를 실제 스프라이트에 합성한 미리보기 이미지로 사전 검증 완료.
+
+### 🕒 [2026-08-05 14:26] - 주문서 HUD 디테일 조정 (1.3배 확대·3칸 게이지·SB어그로체)
+- **변경 목적**: 사용자 피드백 반영 — 인내심 게이지가 얇고 짧아 시인성이 낮고, 주문서 전체가 작으며, 폰트가 ESC 설정창(SB어그로체)과 달라 톤이 어긋남.
+- **수정/추가된 파일**:
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정)
+  - [SBAggroB.ttf](file:///C:/mainproject/Assets/_Project/Resources/UI/Fonts/SBAggroB.ttf) + .meta, Fonts 폴더 .meta (신규 — 원본 `Assets/SBAggroB.ttf`의 복사본. 코드 조립형 HUD는 인스펙터 주입이 불가해 `Resources.Load<Font>` 경로가 필요하며, 원본 이동 시 Popup_Setting/MainMenu 참조 위험이 있어 복사로 격리)
+- **세부 변경점**:
+  - 레이아웃 상수 일괄 1.3배: 주문서 150×178 → 195×232, 헤더/점선/행높이/아이콘/폰트 크기 및 인셋 동비율 확대.
+  - 인내심 게이지 단일 바(80×8) → 3칸 분할 바(전체 140×14, 칸 간격 4)로 교체. `TicketView.PatienceFill`을 `Image[] PatienceFills`로 바꾸고, Update에서 전체 비율 p를 칸 i에 `clamp01(p·3−i)`로 배분(왼쪽 칸부터 차오르고 빈 칸은 숨김). 초록→빨강 색 보간은 유지.
+  - 폰트를 LegacyRuntime(Arial) → SB어그로체B로 교체. 자체 볼드 웨이트이므로 FontStyle은 Bold → Normal로 조정, 미로드 시 기본 폰트 폴백.
+
+### 🕒 [2026-08-05 14:31] - 주문서 HUD 폰트 원복 (SB어그로체 → 기본 폰트)
+- **변경 목적**: 사용자 피드백 — 어그로체 적용 결과가 기대와 달라 이전 기본 폰트(LegacyRuntime) 룩으로 되돌림. 1.3배 확대와 3칸 게이지는 유지.
+- **수정/추가된 파일**:
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정)
+  - `Assets/_Project/Resources/UI/Fonts/` (삭제 — 직전 작업에서 복사한 SBAggroB.ttf 사본과 .meta 일괄 제거, 원본 `Assets/SBAggroB.ttf`는 무관)
+- **세부 변경점**:
+  - Awake의 폰트 로드를 `Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf")` 단일 경로로 원복.
+  - 어그로체 전제로 Normal로 낮췄던 FontStyle을 다시 Bold로 복원 (번호/상태/품목 텍스트, 크기는 확대값 유지).
+
+### 🕒 [2026-08-05 14:35] - 품목 아이콘 광학 크기 균등화 + 대걸레 타격 범위 확대
+- **변경 목적**: ① 햄버거/감자튀김/콜라 아이콘이 원본 비율 그대로 박스에 맞춰져 시각적 크기가 제각각(햄버거가 콜라 대비 면적 약 2배)이라는 피드백. ② 대걸레 스윙이 화면상 닿아 보이는데 타격 판정이 안 되는 문제 — 판정 거리가 모션의 시각적 리치보다 짧음.
+- **수정/추가된 파일**:
+  - [IconBurger.png](file:///C:/mainproject/Assets/_Project/Resources/UI/OrderTicket/IconBurger.png) 외 IconFries/IconCola.png (재생성 — .meta/GUID 불변)
+  - [OrderTicketUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OrderTicketUI.cs) (수정)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정)
+- **세부 변경점**:
+  - 아이콘 균등화: 글리프별 불투명 픽셀 면적을 측정해, fit-box 방식과 완전 면적 균등(equal-area)의 **기하평균 블렌드**로 캔버스 내 스케일을 보정(햄버거 0.814 / 감자튀김 0.889 / 콜라 1.0 높이 비율). 완전 균등은 밀도 높은 햄버거가 과도하게 축소되는 부작용이 있어 50% 블렌드 채택.
+  - UI 아이콘 박스 29→33px, 아이콘 중심 x 18→20, 품목 텍스트 시작 44→46으로 미세 조정.
+  - 대걸레 타격: `_whackRange` 기본값 1.8 → 2.4m (부채꼴 각도 120°는 유지). Player/AI 프리팹에 `_whackRange`가 직렬화돼 있지 않아(필드 추가 후 프리팹 미저장) 코드 기본값이 그대로 적용됨을 확인 — 추후 에디터에서 프리팹을 재저장하면 그 시점 값으로 고정되므로 주의.

@@ -38,7 +38,7 @@ namespace Scripts
 
         [Header("스윙(타격) 설정 — 쥐·먹튀 손님 퇴치")]
         [Tooltip("스윙 타격이 닿는 수평 거리(m)")]
-        [SerializeField] private float _whackRange = 1.8f;
+        [SerializeField] private float _whackRange = 2.4f;
 
         [Tooltip("몸 정면 기준 타격 판정 부채꼴 각도(도)")]
         [SerializeField] private float _whackArcDegrees = 120f;

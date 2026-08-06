@@ -63,9 +63,24 @@ namespace Scripts.UI
             ("Furniture_Chair", "의자"),
             ("Furniture_Bookshelf", "책장"),
             ("Furniture_DiningTable", "식탁"),
+            // 커튼은 색상별 접미사가 붙는다 — 구체적인 색 항목이 먼저, 맨 뒤의 일반 항목은
+            // 나중에 색이 추가돼도 영어 이름이 새지 않게 하는 안전망이다
+            ("Furniture_CurtainRed", "커튼 (빨강)"),
+            ("Furniture_CurtainBlue", "커튼 (파랑)"),
+            ("Furniture_CurtainYellow", "커튼 (노랑)"),
+            ("Furniture_CurtainPurple", "커튼 (보라)"),
+            ("Furniture_Curtain", "커튼"),
+            ("Furniture_Window", "창문"),
+            ("Furniture_TrashBin", "쓰레기통"),
+            ("Furniture_PetNote", "쪽지"),
+            // 품종 항목은 반드시 기본 항목(Pet_Dog/Pet_Cat)보다 앞에 온다 — 뒤에 두면
+            // 접두사가 먼저 걸려 웰시코기가 "강아지"로 표시된다
+            ("Pet_DogCorgi", "웰시코기"),
             ("Pet_Dog", "강아지"),
+            ("Pet_CatBlack", "까만 고양이"),
             ("Pet_Cat", "고양이"),
             ("Pet_FoodBowl", "사료 그릇"),
+            ("Pet_Food", "펫 사료"),
             ("Pet_Bed", "펫 침대"),
         };
 

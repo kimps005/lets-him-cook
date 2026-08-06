@@ -47,6 +47,8 @@ namespace Gameplay
         private int _hungryDays;             // 연속으로 굶은 일수 (0 = 정상)
         private bool _fedToday;              // 오늘 밥을 먹었는지
         private Transform _targetBowl;       // 식사하러 가는 대상 그릇 (도착 시 사료를 소모한다)
+        private Transform _targetBed;        // 자러 가기로 점찍은 침대 — 점유 표시 (한 침대에 한 마리)
+        private float _sleepFloorY;          // 침대에 오르기 전 바닥 높이 (기상 시 복원)
         private GameObject _hungerFx;        // 머리 위 배고픔 표시 (주황 느낌표)
         private Vector3 _hungerFxBase;
         private AudioSource _voiceSource;
@@ -59,6 +61,15 @@ namespace Gameplay
 
         /// <summary>오늘 밥을 먹었는지 — 방 세이브(RoomDecor)가 저장한다.</summary>
         public bool FedToday => _fedToday;
+
+        /// <summary>
+        /// 이 펫이 점유 중인 침대 (자러 가는 중 포함). 다른 펫의 침대 선택에서 제외되는 기준 —
+        /// 한 침대에는 한 마리만 잘 수 있다.
+        /// </summary>
+        public Transform ClaimedBed =>
+            _state == PetState.Sleeping || (_state == PetState.Wandering && _stateAfterArrival == PetState.Sleeping)
+                ? _targetBed
+                : null;
 
         /// <summary>템플릿 조립(RoomExtraCatalog) 전용 — 종을 지정한다.</summary>
         public void Configure(PetKind kind)
@@ -74,19 +85,35 @@ namespace Gameplay
             UpdateHungerFx();
         }
 
-        /// <summary>플레이어가 사료를 들고 펫을 직접 조준해 먹였다 (RoomDecor 급식 처리에서 호출).</summary>
-        public void FeedDirectly()
-        {
-            MarkFed();
-            // 그 자리에서 잠깐 오물오물 — 식사 연출 재사용
-            _state = PetState.Eating;
-            _stateTimer = 2.5f;
-        }
+        // 눈 감기 표현 — 이름 규약("Eye"/"EyeShine")으로 모은 눈 파트와 원래 스케일
+        private readonly System.Collections.Generic.List<Transform> _eyes =
+            new System.Collections.Generic.List<Transform>();
+        private readonly System.Collections.Generic.List<Vector3> _eyeOpenScales =
+            new System.Collections.Generic.List<Vector3>();
+        private readonly System.Collections.Generic.List<GameObject> _eyeShines =
+            new System.Collections.Generic.List<GameObject>();
+
+        private bool _nightSleeping; // 밤 10시 취침 — 아침까지 잠에서 깨지 않는다
+        private const float NIGHT_SLEEP_HOUR = 22f;
 
         private void Awake()
         {
             _tail = transform.Find("Tail");
             _head = transform.Find("Head");
+
+            foreach (Transform part in GetComponentsInChildren<Transform>(true))
+            {
+                if (part.name == "Eye")
+                {
+                    _eyes.Add(part);
+                    _eyeOpenScales.Add(part.localScale);
+                }
+                else if (part.name == "EyeShine")
+                {
+                    _eyeShines.Add(part.gameObject);
+                }
+            }
+
             if (_head != null)
             {
                 _headBasePosition = _head.localPosition;
@@ -283,14 +310,23 @@ namespace Gameplay
                 }
             }
 
-            // 외부 이동(플레이어가 들고 다님) 감지 — 잠깐 얌전히 있다가 재개
+            // 외부 이동(플레이어가 들고 다님) 감지 — 잠깐 얌전히 있다가 재개.
+            // 자던 중 옮겨졌을 수도 있으므로 침대 점유를 풀어준다 (y 복원은 내려놓기가 처리)
             if ((transform.position - _expectedPosition).sqrMagnitude > 0.05f)
             {
                 _externalHoldTimer = EXTERNAL_HOLD_SECONDS;
+                _targetBed = null;
                 SetUpright();
+                SetEyesClosed(false);
+                _nightSleeping = false; // 옮겨졌으면 밤잠도 다시 잡는다 (아래 밤 판정이 재진입)
                 _state = PetState.Idle;
                 _stateTimer = 1f;
             }
+
+            // 낙하 처리는 외부 이동 감지 "뒤"에 둔다 — 앞에 두면 떨어진 거리가 외부 이동으로
+            // 오인돼 펫이 낙하 내내 얌전 모드에 갇힌다
+            ApplyGravity();
+
             if (_externalHoldTimer > 0f)
             {
                 _externalHoldTimer -= Time.deltaTime;
@@ -303,6 +339,23 @@ namespace Gameplay
             {
                 _expectedPosition = transform.position;
                 return;
+            }
+
+            // 밤 10시가 되면 침대(없으면 바닥)에서 아침까지 잔다.
+            // 방 안의 시계는 방 밖 상황에 따라 멈춰 있을 수 있지만, 멈춘 시각 기준으로 판정하면 된다.
+            bool night = IsNightTime();
+            if (night && !_nightSleeping)
+            {
+                BeginNightSleep();
+            }
+            else if (!night && _nightSleeping)
+            {
+                _nightSleeping = false; // 아침 — 일어난다
+                if (_state == PetState.Sleeping)
+                {
+                    WakeUp();
+                    EnterIdle();
+                }
             }
 
             if (_state != PetState.Sleeping)
@@ -338,16 +391,79 @@ namespace Gameplay
                     break;
 
                 case PetState.Sleeping:
+                    if (_nightSleeping)
+                    {
+                        break; // 밤잠 — 아침(위 밤 판정 해제)까지 잔다
+                    }
                     _stateTimer -= Time.deltaTime;
                     if (_stateTimer <= 0f)
                     {
-                        SetUpright();
+                        WakeUp();
                         EnterIdle();
                     }
                     break;
             }
 
             _expectedPosition = transform.position;
+        }
+
+        /// <summary>밤 10시(22시) 이후인지 판정한다.</summary>
+        private static bool IsNightTime()
+        {
+            return TimeManager.Instance != null && TimeManager.Instance.CurrentHour >= NIGHT_SLEEP_HOUR;
+        }
+
+        /// <summary>
+        /// 밤 취침 시작 — 빈 침대(1마리 1개)가 있으면 걸어가서 자고, 없으면 그 자리 바닥에서 잔다.
+        /// 이미 자고 있었다면(낮잠) 그대로 밤잠으로 이어진다.
+        /// </summary>
+        private void BeginNightSleep()
+        {
+            _nightSleeping = true;
+
+            if (_state == PetState.Sleeping)
+            {
+                return; // 낮잠 → 밤잠 전환 (자세/눈은 이미 취침 상태)
+            }
+
+            ResetHead();
+            Transform bed = FindFreeBed();
+            if (bed != null)
+            {
+                _targetBed = bed; // 점유 — 다른 펫은 이 침대를 고르지 못한다
+                _destination = bed.position;
+                _stateAfterArrival = PetState.Sleeping;
+                _state = PetState.Wandering;
+                return;
+            }
+
+            // 침대가 없으면 그 자리 바닥에서 옆으로 누워 잔다
+            _targetBed = null;
+            _sleepFloorY = transform.position.y;
+            _state = PetState.Sleeping;
+            transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y, 75f);
+            SetEyesClosed(true);
+        }
+
+        /// <summary>눈을 감기거나(납작하게 눌러 슬릿) 다시 뜬다. 강아지의 반짝임 점도 함께 끈다.</summary>
+        private void SetEyesClosed(bool closed)
+        {
+            for (int i = 0; i < _eyes.Count; i++)
+            {
+                if (_eyes[i] == null)
+                {
+                    continue;
+                }
+                Vector3 open = _eyeOpenScales[i];
+                _eyes[i].localScale = closed ? new Vector3(open.x, open.y * 0.15f, open.z) : open;
+            }
+            foreach (GameObject shine in _eyeShines)
+            {
+                if (shine != null)
+                {
+                    shine.SetActive(!closed);
+                }
+            }
         }
 
         /// <summary>다음 행동 추첨 — 사료 그릇에 밥이 있으면 먹으러 가고, 침대가 있으면 가끔 자러 간다.</summary>
@@ -368,9 +484,10 @@ namespace Gameplay
 
             if (roll < 0.32f)
             {
-                Transform bed = FindRoomProp("Pet_Bed");
+                Transform bed = FindFreeBed();
                 if (bed != null)
                 {
+                    _targetBed = bed; // 지금부터 점유 — 다른 펫은 이 침대를 고르지 못한다
                     _destination = bed.position;
                     _stateAfterArrival = PetState.Sleeping;
                     _state = PetState.Wandering;
@@ -407,10 +524,27 @@ namespace Gameplay
                     _stateTimer = Random.Range(3f, 5f);
                     break;
                 case PetState.Sleeping:
+                    if (_targetBed == null)
+                    {
+                        EnterIdle(); // 걸어오는 사이 침대가 치워졌다
+                        break;
+                    }
                     _state = PetState.Sleeping;
                     _stateTimer = Random.Range(6f, 11f);
-                    // 옆으로 누워 자는 자세
-                    transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y, 75f);
+
+                    // 침대 정중앙에, 방 중앙을 바라보고 눕는다. 쿠션 높이만큼 살짝 올라간다.
+                    // 중앙 기준은 침대 피벗이 아니라 렌더러 바운드 중심이다 (피벗이 중앙이 아닐 수 있다).
+                    _sleepFloorY = transform.position.y;
+                    Vector3 bedCenter = GetRendererBoundsCenter(_targetBed);
+                    Vector3 inward = _room.transform.position - bedCenter;
+                    inward.y = 0f;
+                    float lieYaw = inward.sqrMagnitude > 0.001f
+                        ? Quaternion.LookRotation(inward).eulerAngles.y
+                        : transform.eulerAngles.y;
+                    transform.position = new Vector3(bedCenter.x, _sleepFloorY + 0.15f, bedCenter.z);
+                    transform.rotation = Quaternion.Euler(0f, lieYaw, 75f);
+                    CenterBodyOnBed(bedCenter);
+                    SetEyesClosed(true);
                     break;
                 default:
                     EnterIdle();
@@ -425,6 +559,62 @@ namespace Gameplay
         }
 
         /// <summary>수평 직선 조향 이동. 도착하면 true. (방은 열린 공간이라 충돌 회피 없음)</summary>
+        // ── 중력 ──────────────────────────────────────────────────────────────
+        // 펫은 Rigidbody 없이 코드로만 위치를 옮기고 MoveTowards도 수평(delta.y = 0)으로만 움직인다.
+        // 그래서 놓인 높이를 영원히 유지했고, 다른 펫·가구 위에 얹으면 공중에 뜬 채로 남았다
+        // (탑처럼 쌓으면 공중에 생기던 문제). 발밑을 훑어 스스로 내려오게 한다.
+        private const float FALL_ACCELERATION = 9.8f;
+        private const float MAX_FALL_SPEED = 12f;
+        private const float GROUND_EPSILON = 0.02f;
+
+        // 매 프레임 배열을 새로 만들지 않도록 레이 결과 버퍼를 공유한다 (Update 경로 할당 금지)
+        private static readonly RaycastHit[] _groundHits = new RaycastHit[8];
+        private float _fallSpeed;
+
+        /// <summary>
+        /// 발밑의 바닥(또는 가구·다른 펫의 윗면)까지 떨어뜨린다.
+        /// 아래에 아무것도 없으면 움직이지 않는다 — 방 밖 허공에서 무한히 낙하하지 않게 하기 위함이다.
+        /// </summary>
+        private void ApplyGravity()
+        {
+            // 발밑보다 살짝 위에서 쏜다 — 바닥에 붙어 있을 때도 그 바닥을 잡아야 한다
+            Vector3 origin = transform.position + Vector3.up * 0.2f;
+            int hitCount = Physics.RaycastNonAlloc(origin, Vector3.down, _groundHits, 50f, ~0, QueryTriggerInteraction.Ignore);
+
+            float groundY = float.NegativeInfinity;
+            for (int i = 0; i < hitCount; i++)
+            {
+                // 자기 몸은 건너뛴다 — 제 콜라이더를 짚고 서는 것을 막는다
+                if (_groundHits[i].collider.transform.IsChildOf(transform))
+                {
+                    continue;
+                }
+                // 발 높이보다 위에 있는 면(머리 위 선반 등)은 디딜 대상이 아니다
+                float y = _groundHits[i].point.y;
+                if (y > groundY && y <= transform.position.y + GROUND_EPSILON)
+                {
+                    groundY = y;
+                }
+            }
+
+            if (float.IsNegativeInfinity(groundY))
+            {
+                _fallSpeed = 0f;
+                return; // 디딜 것이 없다 — 끝없이 떨어지게 두지 않는다
+            }
+
+            float gap = transform.position.y - groundY;
+            if (gap <= GROUND_EPSILON)
+            {
+                _fallSpeed = 0f;
+                return;
+            }
+
+            _fallSpeed = Mathf.Min(_fallSpeed + FALL_ACCELERATION * Time.deltaTime, MAX_FALL_SPEED);
+            float nextY = Mathf.Max(transform.position.y - _fallSpeed * Time.deltaTime, groundY);
+            transform.position = new Vector3(transform.position.x, nextY, transform.position.z);
+        }
+
         private bool MoveTowards(Vector3 destination)
         {
             Vector3 delta = destination - transform.position;
@@ -438,6 +628,113 @@ namespace Gameplay
                 Quaternion.LookRotation(delta), TURN_SPEED_DEGREES * Time.deltaTime);
             transform.position += delta.normalized * (MoveSpeed * Time.deltaTime);
             return false;
+        }
+
+        /// <summary>대상(침대 등)의 렌더러 합산 바운드 중심을 구한다. 렌더러가 없으면 피벗 위치.</summary>
+        private static Vector3 GetRendererBoundsCenter(Transform target)
+        {
+            Renderer[] parts = target.GetComponentsInChildren<Renderer>();
+            if (parts.Length == 0)
+            {
+                return target.position;
+            }
+            Bounds bounds = parts[0].bounds;
+            for (int i = 1; i < parts.Length; i++)
+            {
+                bounds.Encapsulate(parts[i].bounds);
+            }
+            return bounds.center;
+        }
+
+        /// <summary>
+        /// 옆으로 눕는 롤 회전은 발밑 피벗 기준이라 몸이 피벗 옆으로 쏠린다(가장자리 눕기의 원인) —
+        /// 회전을 마친 뒤 몸의 바운드 중심을 침대 중심 위로 수평 재정렬하고,
+        /// 침대가 벽에 붙어 있으면 몸이 벽을 넘지 않게 방 안쪽으로 되민다.
+        /// </summary>
+        private void CenterBodyOnBed(Vector3 bedCenter)
+        {
+            Renderer[] parts = GetComponentsInChildren<Renderer>();
+            if (parts.Length == 0)
+            {
+                return;
+            }
+            Bounds body = parts[0].bounds;
+            for (int i = 1; i < parts.Length; i++)
+            {
+                body.Encapsulate(parts[i].bounds);
+            }
+
+            Vector3 offset = body.center - bedCenter;
+            offset.y = 0f;
+            transform.position -= offset;
+
+            if (_room == null)
+            {
+                return;
+            }
+
+            // 벽을 넘어간 만큼 방 안쪽으로 클램프한다 (방은 회전·스케일이 없다)
+            body.center -= offset;
+            Vector3 local = _room.transform.InverseTransformPoint(body.center);
+            float half = _room.RoomHalf - 0.02f;
+            Vector3 shift = Vector3.zero;
+            if (local.x + body.extents.x > half)
+            {
+                shift.x = half - (local.x + body.extents.x);
+            }
+            else if (local.x - body.extents.x < -half)
+            {
+                shift.x = -half - (local.x - body.extents.x);
+            }
+            if (local.z + body.extents.z > half)
+            {
+                shift.z = half - (local.z + body.extents.z);
+            }
+            else if (local.z - body.extents.z < -half)
+            {
+                shift.z = -half - (local.z - body.extents.z);
+            }
+            transform.position += _room.transform.TransformVector(shift);
+        }
+
+        /// <summary>잠에서 깬다 — 침대에 오르며 높였던 y를 바닥으로 되돌리고 침대 점유를 푼다.</summary>
+        private void WakeUp()
+        {
+            SetEyesClosed(false);
+            if (_state == PetState.Sleeping)
+            {
+                transform.position = new Vector3(transform.position.x, _sleepFloorY, transform.position.z);
+            }
+            _targetBed = null;
+            SetUpright();
+        }
+
+        /// <summary>비어 있는(다른 펫이 점유하지 않은) 펫 침대를 방 안에서 찾는다. 없으면 null.</summary>
+        private Transform FindFreeBed()
+        {
+            Pet[] pets = FindObjectsByType<Pet>(FindObjectsSortMode.None);
+            foreach (Scripts.PickupableItem item in FindObjectsByType<Scripts.PickupableItem>(FindObjectsSortMode.None))
+            {
+                if (item == null || !item.name.StartsWith("Pet_Bed") || !IsInsideRoom(item.transform.position))
+                {
+                    continue;
+                }
+
+                bool taken = false;
+                foreach (Pet other in pets)
+                {
+                    if (other != this && other.ClaimedBed == item.transform)
+                    {
+                        taken = true;
+                        break;
+                    }
+                }
+                if (!taken)
+                {
+                    return item.transform;
+                }
+            }
+            return null;
         }
 
         /// <summary>방 안에서 밥이 담긴 사료 그릇을 찾는다. 없으면 null.</summary>

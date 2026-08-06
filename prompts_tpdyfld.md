@@ -1692,3 +1692,421 @@
 - **세부 변경점**:
   - 플레이 모드 검증 완료: 카탈로그 15품목 조립, 창문 시공(하늘 관통+채광), 커튼 장착, 배고픔 1일차 이펙트+울음+토스트, 3일차 가출+쪽지 문구, 급식 E2E(그릇에 밥→펫이 걸어가 먹음), 방 확장 후 창문 유지, 세이브 JSON에 창문/쪽지 포함, 타격음 로드/재생
   - 미검증(수동 확인 권장): 실제 키 입력 기반 F 배치/급식 조작감, 스크롤바 마우스 드래그, 사운드 볼륨 밸런스
+
+## 📌 신규 단계: 방 QoL 피드백 반영 — 커튼 색 버그, 침대 개선, 먹튀범 넘어짐, 창밖 동네 디오라마
+
+**사용자 지시 프롬프트 원문 (요약):**
+> 커튼 색 적용이 안되고 갈색 고정, 봉 좀 더 두껍게. 펫 침대 가운데서 자게 + 벽에 안 뚫리게 + 한 마리만. 펫한테 직접 F 말고 사료 그릇에 F로 밥 담기게. 먹튀범은 패면 한번 넘어지고 1초 뒤 일어나서 후다닥 나가게. 창문 밖을 보면 월드가 다 보여 — 진짜 집처럼 주변에 건물들 보이게, 바닥도 배치해줘.
+
+**기술적 해결책 및 ADR 요약:**
+1. **커튼 갈색 고정 버그**: 커튼 키트 조립 시 봉(갈색)이 첫 파츠라, 커튼 시공이 "첫 렌더러 색"을 읽으며 봉 색이 적용됨. 천 파츠에 "Fabric" 이름을 부여하고 시공 코드가 이름으로 조회하도록 수정. 봉 반지름 0.05→0.12.
+2. **펫 침대**: 취침 도착 시 침대 정중앙으로 스냅 + 방 중앙을 바라보고 눕게(벽 관통 방지) + 쿠션 높이(+0.15) 반영, 기상 시 y 복원(WakeUp). ClaimedBed 프로퍼티 기반 점유제로 한 침대에 한 마리만(자러 가는 중 포함).
+3. **급식 단순화**: 펫 직접 급여(FeedDirectly) 제거 — 사료 그릇 채우기 단일 경로. Player_ItemPickup의 F 양보 판정도 그릇만 대상.
+4. **먹튀범 넘어짐**: 검거 타격 시 KnockdownRoutine — 뒤로 쓰러짐(0.22초, 가속) → 1초 기절 → 기상(0.3초, easeOut) → 이동속도 1.6배로 도주. 누운 동안 _isKnockedDown 가드로 FSM(Update) 정지.
+5. **창밖 동네 디오라마**: 방(200,-50,200)이 마을과 격리돼 창밖이 허공이던 문제. 씬에 RoomSurroundings 루트를 신설해 기존 원경 잔디(Ground_Grass_Far) 복제 320×320 바닥 + 마을 건물 인스턴스 8채(Shop_A/B, Building_E/M/Q/N/S/X)를 사방에 방을 바라보게 복제 배치. 실제 마을 에셋 재사용이라 아트 톤 일치. (플레이 모드에서 배치했다가 휘발되는 실수를 에디트 모드 재배치로 정정 후 씬 저장)
+
+### 🕒 [2026-08-05 16:55] - 방 QoL 피드백 반영 (커튼/침대/급식/넘어짐/창밖 풍경)
+- **변경 목적**: 커튼 색 미적용 버그 수정, 펫 침대 취침 품질 개선, 급식 동선 단순화, 먹튀범 검거 타격감, 창밖 풍경 조성
+- **수정/추가된 파일**:
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 커튼 키트 Fabric 명명·순서, 봉 두께)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — Fabric 색 조회, 설치 봉 0.12, 직접 급여 제거)
+  - [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (수정 — 침대 중앙 취침/점유제/기상 복원, FeedDirectly 제거)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 급식 양보 판정 그릇 한정)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 검거 넘어짐 연출 + FSM 가드)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RoomSurroundings: 잔디 바닥 + 이웃 건물 8채)
+- **세부 변경점**:
+  - 플레이 검증: 파란 커튼 색 정상 적용, 북쪽 창밖으로 이웃 상점 건물·잔디 확인, 서쪽 건물 시야 보정 후 씬 저장
+  - 유의: 기존 세이브에 이미 설치된 커튼은 저장된 갈색을 유지함(신규 설치부터 정상 색). 먹튀범 넘어짐 회전 축(발 기준)은 실플레이 확인 권장
+
+### 🕒 [2026-08-05 17:05] - 대걸레 타격 밸런스 조정
+- **변경 목적**: 먹튀범 검거 필요 타수 2→3대(쥐는 기존 2대 유지), 스윙 사거리 1.4배(2.4m→3.4m)
+- **수정/추가된 파일**:
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — _dineDashHitsRequired 2→3)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — _whackRange 2.4→3.4)
+- **세부 변경점**:
+  - 두 값 모두 프리팹/씬에 직렬화돼 있지 않음을 확인(grep) — 코드 기본값 수정만으로 적용됨
+  - 쥐 타수는 Rat.cs의 HITS_TO_KILL = 2 그대로 (요청과 일치)
+
+### 🕒 [2026-08-05 17:07] - 창밖 디오라마 스케일 축소
+- **변경 목적**: 가짜 집 주변 건물이 방 대비 너무 크고 바닥(320×320)이 과하게 넓다는 피드백 — 참고 사진처럼 소형 주택을 방 가까이 촘촘하게, 바닥은 무리를 딱 덮을 크기로
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RoomSurroundings 재구성)
+- **세부 변경점**:
+  - 기존 대형 건물 8채 → 소형 주택 7채(Building_M/F/W/E/N/N(1)/building_X, 7~11m급)로 교체, 방 중심 반경 15~17m 배치
+  - 잔디 바닥 320×320 → 58×58 (건물 무리만 덮는 크기)
+  - 방 최대 확장(벽 ±10m) 시에도 건물과 겹치지 않는 간격 유지, 탑뷰 스크린샷으로 확인 후 씬 저장
+
+## 📌 신규 단계: 창문 자동 시공 재설계 + 조명/그림자/디오라마 품질 수정
+
+**사용자 지시 프롬프트 원문 (요약):**
+> 창문 빛에 도트무늬가 생겨. 집 넓히면 이웃집이 우리집을 침범해. 사료 그릇 F 배치가 안 돼. 창문은 직접 배치 말고 사면 알아서 뚫리게 — 벽1 중앙→벽2 중앙→벽3 중앙→그 다음엔 벽1에 양옆 2개(벽당 최대 2개). 창문 세로로 키워줘. 벽이 멀리서 아직 안개처럼 밝아. (+정산 도장 WARNING 글자가 네모칸이랑 안 맞아)
+
+**기술적 해결책 및 ADR 요약:**
+1. **사료 그릇 F 배치 불가 (버그)**: "Pet_FoodBowl"이 사료 제외 접두사 "Pet_Food"에 걸려 고스트 배치에서 빠짐 → 그릇이 아닐 때만 사료 제외로 조건 수정.
+2. **창문 자동 시공**: 수동 조준 시공(HandleWindowInstall) 제거. RoomShopUI.Buy가 창문 품목이면 결제 후 RoomDecor.TryBuyWindow 호출 — 빈 벽(북→동→서, 문 있는 남쪽 제외) 중앙에 하나씩, 다 차면 벽마다 중앙 창을 좌(-2.3)로 밀고 우(+2.3)에 추가(커튼 상태 유지). 벽당 최대 2개, 초과 구매는 환불+안내. RebuildWindowWall을 다중 구멍 세그먼트(왼→오 커서 방식)로 일반화, 구멍 노드 Hole_n 인덱스로 커튼 조준 매핑. 창 크기 세로 2.4→3.4m(sill 1.8).
+3. **도트무늬 빛(그림자 디더링)**: 그림자 거리 150→80 + 그림자 해상도 VeryHigh(전역 QualitySettings + 태양광 Light override) — 셰도맵 텍셀 밀도를 올려 소프트 섀도 디더 해소.
+4. **이웃집 침범**: 회전 반영 실측 바운드 기준으로 각 건물을 확장 안전선(중심 13.5m) 밖으로 밀어냄(최대 5.5m 이동), 잔디도 무리+3m로 재계산(56m). 최대 확장(5단계)에서 침범 0 검증.
+5. **안개처럼 밝은 벽 (근본 원인 규명)**: 라이트 전부 꺼도 재현 → 스카이박스 주변광이 원인. 흰색(0.95) 벽이 하늘 밝기를 그대로 반사해 클리핑되던 것. 벽/천장 기본색을 0.8배 톤다운(WALL_TONE) + RoomLight 1.5/22→0.7/18 + 창문 채광 라이트 1.1/7→0.45/5.5(다창 가산 누적 대비).
+6. **정산 도장 정렬**: 도장 제목 텍스트가 부모 상단 앵커 기준이라 박스 위로 삐져나감 → 속판 높이 절반만큼 내려 정중앙 배치.
+
+### 🕒 [2026-08-05 17:30] - 창문 자동 시공 + 조명/그림자/디오라마/도장 수정
+- **변경 목적**: 위 6개 항목
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — TryBuyWindow, 다중 창문 재조립, 그릇 배치 버그, WALL_TONE, 채광 라이트 완화)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 창문 구매 자동 시공 분기)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 도장 제목 중앙 정렬)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 디오라마 밀어내기/잔디 재조정, RoomLight 0.7/18, 태양광 그림자 해상도)
+  - ProjectSettings (수정 — shadowDistance 80, shadowResolution VeryHigh)
+- **세부 변경점**:
+  - 플레이 검증: 자동 배정 순서(N→E→W 중앙→쌍 전환→7번째 거부), 벽당 2창 지오메트리(Segments 7개/Hole_0·1), 최대 확장 침범 0, 도트무늬 해소, 벽 톤 정상(0.76), 창밖 이웃집 뷰
+  - 유의: 구 세이브의 벽지 색은 저장값 그대로 복원되므로 예전 밝은 기본색이면 다시 밝게 보일 수 있음(벽지 재시공 시 해결)
+
+### 🕒 [2026-08-05 17:42] - 구세이브 벽색 톤 유지 + 상점/재료 썸네일 실사화
+- **변경 목적**: 벽이 다시 밝아 보이는 문제(구 세이브의 밝은 기본색 복원이 톤다운을 덮어씀), 상점 코드 조립 품목·재료 주문 신규 재료의 색상 사각형 썸네일을 실물 이미지로
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 복원 시 기본색(원본/톤다운 모두) 스킵, 벽지 색만 복원)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 썸네일 없는 품목을 ItemIconGenerator로 즉석 촬영, 프리팹당 캐시)
+  - [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정 — PNG 없는 재료를 선반 실물 촬영으로 폴백)
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — GetDisplaySample 공개 접근자 추가)
+- **세부 변경점**:
+  - 플레이 검증: 소파/강아지/창문/쓰레기통 썸네일 생성, 재료 새우/치킨/디저트(브라우니 실물) 썸네일 OK, 구 세이브 로드 후 벽 색 톤다운(0.76) 유지
+  - 참고: 디저트 선반은 브라우니·쿠키가 "디저트" 한 칸이라 주문 UI에도 디저트 1행으로 표시됨 (썸네일은 브라우니 실물)
+
+## 📌 신규 단계: 서빙 오답 판정 버그 수정 + 쥐 스폰 정상화
+
+**사용자 지시 프롬프트 원문:**
+> 지금 버그가 있는 것 같은데 주문이 맞는데 자꾸 주문이 틀렸다고 하거든? 너가 한 번 테스트 해봐줄래? 그리고 이제 쥐는 잘 됐으니까 다시 하루에 5번 정도만 나오게 수정해줘
+
+**기술적 해결책 및 ADR 요약:**
+1. **서빙 오답 판정 (원인 조사)**: 플레이 모드에서 실제 손님 주문(햄버거 No.1)에 정확히 일치하는 트레이를 구성해 판정 함수(TryMatchOrderSlots + 번호 대조)를 직접 실행 → 정답 처리 확인. 메뉴 10종의 기대 접두사(Burger_표시명 / Packed_Fries / Filled_Cola / Fried_Chicken)와 조립대·기계 산출 이름 규약도 전수 대조 → 일치. 남은 경로를 추적한 결과 **에임 판정의 기하학적 결함** 발견: 손님별 테이블 판정점이 `손님 위치 + 정면 × _tableDistance(0.82)` = 테이블 중앙이라, 마주 앉은 두 손님의 판정점이 사실상 동일 지점(반경 0.8 구체도 겹침). 테이블 부근을 조준하고 서빙하면 동률 타이브레이크가 반대편 손님을 고를 수 있어, 정답 트레이가 그 손님 기준 번호/구성 불일치 → 오답 처리 + 엉뚱한 손님 화남.
+2. **수정**: 테이블 판정점을 "손님 쪽 절반 지점"(정면 × _tableDistance × 0.5)으로 이동 — 손님별 판정 구역이 분리되고, 겹치는 중앙부는 중심각 타이브레이크가 가까운 쪽(의도한 손님)을 고른다. 플레이어/AI 서빙이 같은 함수를 쓰므로 양쪽 모두 수정된다.
+3. **쥐 스폰**: 씬(Maps.unity)의 RatSpawner에 테스트값(_minDay 1, 간격 10/10초, _maxPerDay 999)이 직렬화되어 있었음 → 정상값(_minDay 2, 간격 35~60초, _maxPerDay 5)으로 씬 직접 수정.
+
+### 🕒 [2026-08-06 KST] - 서빙 에임 판정 수정 + 쥐 스폰 정상화
+- **변경 목적**: 정답 서빙이 마주 앉은 손님에게 꽂혀 오답 처리되는 버그 수정, 쥐 하루 5마리 제한
+- **수정/추가된 파일**:
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정 — 테이블 에임 판정점을 손님 쪽 절반 지점으로)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RatSpawner 정상값)
+- **세부 변경점**:
+  - 유의: Maps.unity를 에디터 밖에서 수정함 — Unity가 씬을 연 채였다면 씬 재로드 필요(그냥 저장하면 쥐 설정이 테스트값으로 되돌아감)
+  - 미검증: UnityMCP 연결 끊김으로 수정 후 인게임 재현 테스트는 보류 — 마주 앉은 손님 2명 테이블에서 서빙 테스트 권장
+
+## 📌 신규 단계: 인벤토리 아이콘 색 통일 · 재료 신청 버튼 위치 · 레시피 북 방향키 이동 차단
+
+**사용자 지시 프롬프트 원문:**
+> 내가 저번에 인벤토리에 들어갈 때 물건 색 통일해달라고 했던 것 같은데 지금 패티 색 다른거 보여? 수정해줘. 글고 MCP 연결 안된거 뭔 말인지모르겠는데 안되면 너가 한 번 해봐. 글고 지금 주문 창 오른쪽 아래 버튼이 태블릿에서 삐져나간거 보여? 버튼 위치들 좀 더 왼쪽으로 땡겨줘. 글고 탭 키 누른 상태에서 방향키로 페이지 넘기다보면 플레이어가 좌우로 움직이고 있는데 탭 누른 상태에선 막아줘.
+
+**기술적 해결책 및 ADR 요약:**
+1. **아이콘 색 불일치 (원인 규명)**: ItemIconGenerator가 촬영 시 씬 라이트를 끄고 ambientIntensity=1로 고정했지만, 주변광의 "색"은 씬 시간대(낮/저녁 스카이박스)를 그대로 따라간다. 아이콘 캐시가 아이템 인스턴스별이라 집은 시각마다 다른 색조로 구워져 같은 생패티도 슬롯마다 색이 달랐다. 촬영 동안 AmbientMode.Flat + 고정 회색(0.55)으로 교체하고 촬영 직후 원상복구 — 언제 찍어도 동일 색 보장.
+2. **MCP**: 실제로는 정상 연결 상태(read_console 등 호출 성공). 플러그인 창의 "Not Configured"는 Claude CLI 경로 자동 탐지 실패 표시일 뿐, 세션은 HTTP(127.0.0.1:8080)로 연결됨 — 코드 수정 불필요.
+3. **재료 신청 버튼**: 닫기 버튼 중심이 pageWidth/2−50(폭 120)이라 오른쪽 끝이 화면 밖 +10px까지 초과. 신청 확정 −220→−244, 닫기 −50→−86으로 이동해 화면 안쪽 26px 여백 확보.
+4. **방향키 이동 차단**: Player_Movement가 Input.GetAxis("Horizontal/Vertical")를 쓰는데 Unity 기본 축에는 방향키가 포함돼, 레시피 북(Tab) 페이지 넘김용 방향키가 이동 입력으로도 새어 들어감. RecipeBookUI.IsBookOpen 동안은 WASD 키만 이동으로 받도록 분기 — 책 보며 WASD로 걷는 기존 설계는 유지.
+
+### 🕒 [2026-08-06 13:05] - 아이콘 주변광 고정 · 신청 버튼 좌측 이동 · 책 열림 중 방향키 이동 차단
+- **변경 목적**: 인벤토리 생패티 아이콘 색 제각각, 재료 신청 창 닫기 버튼 태블릿 이탈, 레시피 북 페이지 넘김 시 플레이어 좌우 이동 버그
+- **수정/추가된 파일**:
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정 — 촬영 중 주변광 Flat 고정색 교체/복원)
+  - [SupplyOrderUI.cs](file:///C:/mainproject/Assets/Scripts/SupplyOrderUI.cs) (수정 — 신청 확정/닫기 버튼 좌측 이동)
+  - [Player_Movement.cs](file:///C:/mainproject/Assets/Scripts/Player_Movement.cs) (수정 — 레시피 북 열림 중 WASD만 이동 입력)
+- **세부 변경점**:
+  - Unity 리프레시+컴파일 완료, 콘솔 컴파일 에러 0 확인 (UnityMCP)
+  - 유의: 이미 실행 중인 플레이 세션의 아이콘 캐시는 세션 재시작(플레이 재진입) 시부터 통일된 색으로 재생성됨
+  - 미검증: 버튼 위치·아이콘 색·방향키 차단의 육안/조작감 확인은 실플레이 권장
+
+## 📌 신규 단계: 키 리바인딩 실제 반영 + 중복 방지 · 펫 급식 버그 · 집 계단 끼임 수정
+
+**사용자 지시 프롬프트 원문 (요약 병합, 3연속 지시):**
+> 설정창에서 wasd키랑 상호작용키 바꿀수잇는거 알지? 지금까지한거 플레이어가 설정한 키에 맞게 한거 맞아? … 상호작용 같은거 F로 해달라고 한 건 다 저 상호작용 키가 F일때 얘기였어
+> 그냥 지금 설정창에 키를 바꿔도 실제로 키가 바뀌게 안 되어있네... 그것도 같이 수정해줘. 그리고 키는 중복으로 등록 안 되게 막아줘. 글고 펫 사료 줄 때 사료그릇을 바닥에 F로 배치하고, 펫 사료를 따로 사서 사료그릇에 F를 눌러야 사료가 들어가게 해달라고 했는데 지금 안 되어있어
+> 플레이어가 집 들어갈 때 집 문에 가끔씩 끼어서 이도저도 못할때가 있던데 그거도 안 끼게 수정해줘
+
+**기술적 해결책 및 ADR 요약:**
+1. **리바인딩 미반영 (원인)**: 설정창(SettingsManager)은 PlayerPrefs("Key_액션")에 저장+버튼 표시만 하고, 게임플레이 코드는 어디서도 이 값을 읽지 않았다 — 이동은 Input Manager 고정 축, 상호작용은 각 스크립트의 직렬화 KeyCode.F 하드코딩.
+2. **ADR-1 (KeyBindings 정적 헬퍼)**: PlayerPrefs를 1회 파싱·캐싱하는 `Scripts.KeyBindings` 신설(Forward/Left/Backward/Right/Grab/Drop). 설정 변경/초기화 시 SettingsManager가 Reload() 호출. `ResolveInteract(직렬화키)`는 직렬화값이 기본 F일 때만 Grab 바인딩으로 치환해 인스펙터 특수 키를 존중한다. **ServeMode 씬에서는 리바인딩을 무시하고 기본 키 반환**(씬 로드당 1회 ServeModeBootstrap 존재 검사) — 텔레옵 기록/재생의 F 규약 보호, Teleop 스크립트는 무수정.
+3. **ADR-2 (이동 입력 재편)**: Player_Movement가 GetAxis 대신 바인딩 키 직접 폴링(ReadMoveInput). 방향키는 보조 입력으로 유지하되 레시피 북이 펼쳐진 동안은 제외(직전 단계 수정 통합). GetAxis의 가감속 스무딩은 사라짐(즉각 반응) — 체감 확인 필요.
+4. **중복 방지**: ApplyRebind에서 ① 고정 조작 키(Shift/Space/Tab/G) ② 다른 액션에 배정된 키면 거부하고 이전 키 표시 복원. ESC는 리바인딩 취소 키라 도달 불가.
+5. **펫 급식 버그 (원인)**: RoomDecor의 급식 분기 `held.name.StartsWith("Pet_Food")`에 그릇 제외가 빠져 있었다 — 그릇 이름 "Pet_FoodBowl"도 같은 접두사로 시작해, 그릇을 든 F가 배치 대신 급식 분기로 새서 바닥 배치가 불가능했다. `!StartsWith(FOOD_BOWL_PREFIX)` 추가로 그릇 배치와 사료 채우기 흐름 분리.
+6. **집 계단 끼임 (원인)**: 집 현관은 1.35m 포치 위, 계단 첫 단 높이 0.32m가 CharacterController stepOffset(0.3)을 초과하는 경계값 — 단 모서리 걸림/점프 착지 시 계단 양옆 벽 틈 끼임 발생. 계단 실측(모서리 공선 기울기 0.675/m) 후 **보이지 않는 BoxCollider 경사면(33.8° < slopeLimit 45°)**을 모서리보다 2cm 위로 덮어 매끈하게 오르내리게 함. 렌더러 없음(시각 무변화), Exterior 하위 배치, 에디트 모드에서 씬 저장.
+
+### 🕒 [2026-08-06 13:27] - 키 리바인딩 연결·중복 방지·펫 급식·계단 램프
+- **변경 목적**: 설정창 키 변경 실반영, 중복 키 방지, 사료그릇 배치/채우기 흐름 복구, 집 계단 끼임 해소
+- **수정/추가된 파일**:
+  - [KeyBindings.cs](file:///C:/mainproject/Assets/Scripts/KeyBindings.cs) (신규 — 리바인딩 캐시 + ServeMode 가드)
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — 중복/고정 키 거부, Reload 호출)
+  - [Player_Movement.cs](file:///C:/mainproject/Assets/Scripts/Player_Movement.cs) (수정 — 바인딩 키 이동 입력 + 방향키 보조)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 잡기/버리기 키)
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs), [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs), [ServingMat.cs](file:///C:/mainproject/Assets/Scripts/ServingMat.cs), [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs), [BurgerAssembler.cs](file:///C:/mainproject/Assets/Scripts/BurgerAssembler.cs), [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs), [IngredientProcessor.cs](file:///C:/mainproject/Assets/Scripts/IngredientProcessor.cs), [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs), [DeliveryBox.cs](file:///C:/mainproject/Assets/Scripts/DeliveryBox.cs), [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — F 폴링을 ResolveInteract 경유로)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 급식 분기 그릇 제외 + F 키 리바인딩)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — HomeStairRamp_InvisibleCollider 신규, 에디터 저장)
+- **세부 변경점**:
+  - 검증(에디터): 컴파일 에러 0. Key_Grab=E 재현 → Grab/ResolveInteract(F)=E, 비F 직렬화 키 불변, 원복 정상. 램프 표면 레이캐스트 전 구간(z −14.4~−16.4) 매끈한 경사 확인, 씬 저장 성공
+  - 유의: Voice 키는 게임 내 소비처가 아직 없어(음성 기능 미구현) 이번 연결에서 제외
+  - 미검증: 실키 입력 조작감(이동 스무딩 제거 체감), 리바인드 후 실플레이 상호작용, 계단 오르내리기 체감 — 실플레이 확인 권장
+
+## 📌 신규 단계: 방 꾸미기 대개편 — 고스트 쏠림 수정 · B키 가구 흐름 · 펫/그릇 외형 · 침대 취침 재수정 · 펫 정면 썸네일
+
+**사용자 지시 프롬프트 원문 (요약):**
+> 가구 배치가 원하는곳에 안되고 중간에 한쪽으로 확 쏠릴때가 있는데 왜그러지? 그릇 좀 더 빈 것처럼. 펫 가운데서 자게 해달라고 했는데 또 가장자리에서 눕고 벽 뚫네. 강아지랑 고양이 태블릿에서 앞모습으로. 고양이 귀 세모+줄무늬, 강아지는 귀 내려간 말티즈로. 가구 설치/이동은 B로 — 배치된 가구 B로 인벤토리, B 한 번 더 = 설치 위치 표시, 또 B = 설치. 가구 쓰레기통에 Q로 폐기.
+
+**기술적 해결책 및 ADR 요약:**
+1. **고스트 쏠림 (원인)**: 배치 레이(TryGetAimedSurface)가 벽·가구 옆면(수직면)을 맞히면 그 지점을 그대로 배치점으로 써서, 에임이 바닥→벽으로 넘어가는 순간 고스트가 벽 쪽으로 확 딸려갔다. 수직면(normal.y<0.5) 히트는 맞은 지점 앞을 바닥으로 내려 투영(다운캐스트)해 배치점으로 삼는다. 가구 윗면 쌓기(normal.y≈1)는 기존대로.
+2. **B키 가구 상태기계 (RoomDecor.HandleFurnitureKey)**: 빈손 B = 조준한 배치 가구/펫 인벤토리 회수(TryGiveItem) → 가구 든 B 1타 = 배치 모드(고스트 표시) → 2타 = 설치 확정. 고스트는 배치 모드에서만 표시(기존 자동 표시 제거). F의 가구 확정 배치 분기 삭제, F 줍기 후보에서 가구·펫 제외(IsGhostPlaceable public 승격). **B가 카메라 시점 전환(CameraRig)과 겹치므로** 가구 상호작용이 소비한 프레임은 정적 플래그로 표시하고, CameraRig를 실행 순서 300(RoomDecor 200보다 뒤)으로 옮겨 양보 — 가구 조준/소지가 아니면 기존 시점 전환 그대로.
+3. **Q 쓰레기통 폐기**: 기존 DropHeldItem 폐기 분기가 이미 가구를 허용(펫·트레이만 금지) — 코드 변경 없이 B 흐름과 공존 확인.
+4. **침대 가장자리 눕기 (근본 원인)**: 펫 피벗이 발밑이라 옆으로 눕는 롤(z 75°) 회전이 몸을 피벗 옆으로 밀어냈다. 침대 중앙도 피벗이 아닌 렌더러 바운드 중심으로 바꾸고, 회전 후 몸 바운드 중심을 침대 중심에 수평 재정렬(CenterBodyOnBed) + 방 반폭 기준 벽 클램프.
+5. **외형(RoomExtraCatalog)**: 그릇에 윗면보다 살짝 솟은 어두운 원판(쓰레기통 입구 눈속임)으로 빈 안 표현, 사료 더미는 그 위로. 강아지 = 말티즈(흰 털 0.93, 머리 옆 처진 납작 귀), 상점 tint 동기화. 고양이 = 45° 마름모 절반 묻은 세모 귀 + 등 줄무늬 3줄.
+6. **펫 정면 썸네일**: ItemIconGenerator에 촬영 방향 오버로드 추가(기본 쿼터뷰 유지). 스튜디오 조명을 고정 방향 대신 카메라 쪽 헤드라이트로 바꿔(입체감용 소폭 틀기) 어떤 방향에서도 보이는 면이 그늘지지 않게 함. 정중앙 정면은 꼬리가 머리 위 막대처럼 겹쳐 3/4 앞모습(0.35, 0.5, 1)으로 촬영.
+
+### 🕒 [2026-08-06 13:49] - 방 꾸미기 대개편 구현 및 검증
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 수직면 바닥 투영, B키 상태기계, IsGhostPlaceable public)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — F 줍기 후보에서 가구·펫 제외)
+  - [CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) (수정 — 실행 순서 300, 가구 B 양보)
+  - [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (수정 — 침대 바운드 중심 취침 + 몸 재정렬 + 벽 클램프)
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 그릇/말티즈/고양이 외형)
+  - [ItemIconGenerator.cs](file:///C:/mainproject/Assets/Scripts/UI/ItemIconGenerator.cs) (수정 — 촬영 방향 오버로드 + 헤드라이트 조명)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 펫 3/4 앞모습 촬영)
+- **세부 변경점**:
+  - 검증: 컴파일 에러 0. 에디터에서 템플릿 임시 조립→아이콘 촬영으로 말티즈/세모 귀 고양이/빈 그릇 외형 이미지 확인. 플레이 모드 진입~종료 콘솔 에러 0, IsGhostPlaceable 분류(소파 O/사료 X/그릇 O) 확인
+  - 유의: 기존 세이브의 배치된 펫/가구는 저장된 이름으로 템플릿을 복제하므로 로드 시 새 외형이 적용된다. 흰 말티즈는 흰 카드 배경에서 다소 연하게 보일 수 있음
+  - 미검증: B 흐름 실조작(회수→고스트→설치), 침대 취침 육안, 카메라 전환과의 간섭 — 실플레이 확인 권장
+
+## 📌 신규 단계: 가구 키 E 전환(가설치 단순화) · 아기 강아지 재디자인 · 뚫린 사료 그릇 · +$ 표시 위치
+
+**사용자 지시 프롬프트 원문 (요약):**
+> 돈 들어오는거 좀만 더 왼쪽으로. 강아지 너무 어른 같아 — 고양이보다 쪼끔 작은 아기 강아지로 디자인 변경. 그릇 "빈 것처럼"은 색 추가가 아니라 안쪽을 실제로 비워달라는 뜻. B는 3인칭 키니까 E로. 구매하면 바로 가설치(고스트)로 — 손에 드는 건 없애자(시야 가림). E로 설치, 설치된 거 E로 위치 변경. F는 소파/의자 앉기용으로 남기고 싶음.
+
+**기술적 해결책 및 ADR 요약:**
+1. **가구 키 E 확정**: 직전 단계의 B 3단 상태기계를 폐기하고 원래의 자동 가설치로 회귀 — 방 안에서 가구를 들면(구매 직후 포함) 즉시 고스트 표시(손 실물 감춤), E로 설치 확정, 빈손 E로 배치 가구/펫 회수(위치 변경). F 줍기 제외는 유지(향후 앉기 상호작용 몫). CameraRig의 B 양보 가드/실행 순서 300은 용도가 사라져 원복. 트레이 번호 수정 E와는 "빈손 한정 회수"로 충돌 회피.
+2. **아기 강아지**: 몸통 축소(0.3 길이)·머리 확대(0.2, 몸 높이보다 큰 비율)·짧은 주둥이/다리·큰 눈·짤막한 꼬리로 재조립. 합산 바운드 (0.49, 0.77, 1.08) — 고양이 (0.38, 0.94, 1.22)보다 조금 작음을 수치 검증.
+3. **뚫린 그릇**: 어두운 원판 눈속임 제거 → 바닥판 + 둘레 벽 10세그먼트 링으로 실제 개구부 조립. 사료(Kibble)는 그릇 안 바닥에 놓여 위에서 보인다.
+4. **+$ 표시**: MoneyHudUI Delta 오른쪽 정렬 기준을 카드 우단 −14 → −34px로 안쪽 이동.
+
+### 🕒 [2026-08-06 14:15] - E키 가설치·아기 강아지·뚫린 그릇·+$ 위치 구현
+- **수정/추가된 파일**:
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — E키, 자동 가설치 회귀, B 상태기계/소비 플래그 제거)
+  - [CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) (수정 — B 양보 가드·실행 순서 원복)
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 아기 강아지, 링 구조 그릇)
+  - [MoneyHudUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MoneyHudUI.cs) (수정 — Delta x −34)
+- **세부 변경점**:
+  - 검증: 컴파일 에러 0. 에디터 촬영으로 아기 강아지 비율·그릇 개구부 확인, 강아지<고양이 크기 수치 확인
+  - 유의: 에디트 모드 검증 촬영이 남긴 "Destroy may not be called from edit mode" 콘솔 에러 4건은 검증 아티팩트(게임 실행과 무관) — 콘솔 클리어 완료
+  - 미검증: E 회수→가설치→설치 실조작감, +$ 위치 육안 — 실플레이 확인 권장
+
+## 📌 신규 단계: 소파/의자 앉기 · 침대 눕기 + 침대 취침(페이드→아침 8시)
+
+**사용자 지시 프롬프트 원문:**
+> 소파나 의자, 침대에 눕거나 앉을 수 있게도 해줘.
+> 플레이어가 침대에 누우면 페이드아웃 되고, 아침 8시가되면서 페이드인 되게 해줘.
+
+**기술적 해결책 및 ADR 요약:**
+1. **Player_Sitting 신규 (런타임 부착)**: 빈손 F로 소파/의자(Furniture_Sofa/Chair) 조준 → 앉기, 침대(Furniture_Bed) → 눕기, 다시 F → 원래 자리로 일어남. RoomDecor.Start가 플레이어에 부착(프리팹 무수정 규약). 실행 순서 −50에서 F를 먼저 소비 표시(ConsumedThisFrame)하고 줍기(Player_ItemPickup)/시공·급식(RoomDecor)/현관(Home_Entrance)이 이를 확인해 이중 동작을 막는다. E 가구 회수는 IsSeated 동안 차단(깔고 앉은 가구 뽑힘 방지).
+2. **앉기 자세 (절차적)**: 엉덩이 뼈 높이를 좌면(가구 중심 다운캐스트로 실측)에 맞춰 루트를 내리고, 허벅지 −90°(앞)·정강이 +90°(무릎 굽힘)를 바인드 포즈 기준으로 회전. 정강이는 이동 스크립트가 재계산하지 않으므로 일어날 때 직접 바인드로 복원. 이동/CC는 앉는 동안 비활성.
+3. **눕기 자세**: 침대 수평 두 축 중 긴 쪽을 몸 축으로, LookRotation(up, axis)로 얼굴은 천장·몸은 침대 위에 수평. 매트리스 높이는 다운캐스트 실측.
+4. **침대 취침 연결**: Home_Entrance.TrySleepFromBed 신설 — CanSleep(마감 후)이면 기존 귀가 취침 시퀀스(셔터 암전 → 정산서 → 아침 8시 페이드인) 그대로 실행. 기상 텔레포트가 회전·CC·이동을 복구하므로 눕기 상태는 해제만 한다. 마감 전엔 토스트와 함께 눕기만 유지.
+5. **밤 입장 흐름 변경**: 마감 후 집 입장 시 방에 침대가 있으면 자동 취침 대신 방 방문으로 들여보낸다(침대에 직접 누워야 하루 종료). **침대가 없으면 기존 현관 자동 취침 유지** — 침대 미구매 세이브의 진행 막힘 방지.
+6. **자정 쓰러짐 등 외부 루틴 안전장치**: 앉은 중 외부에서 이동이 되살아나면 위치 복원 없이 상태만 정리.
+
+### 🕒 [2026-08-06 14:38] - 앉기/눕기/침대 취침 구현 및 플레이 검증
+- **수정/추가된 파일**:
+  - [Player_Sitting.cs](file:///C:/mainproject/Assets/Scripts/Player_Sitting.cs) (신규)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — TrySleepFromBed, HasBedInRoom, 밤 입장 분기, F 소비 양보)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — Player_Sitting 부착, F/E 양보 가드)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — F 소비 양보 1줄)
+- **세부 변경점**:
+  - 플레이 모드 검증: 의자 SitOn — 착석 실루엣 촬영 확인(1인칭에선 몸이 그림자 전용이라 촬영 시 일시 가시화), 무릎이 몸 앞(z +0.36)으로 나오는 것 좌표 확인. 침대 LieOn — 얼굴 천장(forward 0,1,0)·몸 수평(up 0,0,1)·매트리스 높이 안착 확인. 아침(준비중) TrySleepFromBed=false 게이트 확인. 일어나기 후 이동 복구 확인. 콘솔 에러 0
+  - 유의: 앉기/눕기는 빈손 전용. 1인칭에서는 자기 몸이 안 보이므로(그림자 전용 규약) 앉은 모습은 B(3인칭)에서 보인다
+  - 미검증: 실키 F 조작감, 밤 침대 취침 전체 시퀀스(마감 도달 필요), 소파 좌면 높이 체감 — 실플레이 확인 권장
+
+### 🕒 [2026-08-06 14:46] - E키 미작동 수정 (씬 직렬화 잔재) · 강아지 눈 순화
+- **변경 목적**: "E 눌러서 하는게 안 되어있어" — 가구 회수/설치 E키 미작동, 강아지 눈이 무섭다는 피드백
+- **수정/추가된 파일**:
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RoomDecor `_furnitureKey` B→E 교정 후 저장)
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 강아지 눈 축소·하향 + 흰 하이라이트 2점)
+- **세부 변경점**:
+  - **E 미작동 원인**: `_furnitureKey`가 [SerializeField]라, B 기본값으로 처음 컴파일된 도메인 리로드 시점에 로드된 씬 인스턴스에 B가 직렬화됐다. 이후 스크립트 기본값을 E로 바꿔도 직렬화 값이 우선이라 무시됨 — 그동안 B가 카메라 전환과 가구 동작을 겹쳐 수행. 씬 값을 E로 교정하고 저장, 도메인 리로드 후 E 유지 확인
+  - **교훈**: 직렬화 필드의 "기본값 변경"은 이미 로드/저장된 씬에는 소급되지 않는다 — 키 변경 시 씬 직렬화 값 점검 필수
+  - 강아지 눈: 0.048→0.034 축소, y 0.365→0.35 하향, 간격 축소, 흰 하이라이트 점 추가 — 클로즈업 렌더로 확인. 컴파일·콘솔 에러 0
+
+## 📌 신규 단계: 앉기 QoL(시선/기상 버그/3인칭 눕기) · 펫 밤 취침 · 침대/그릇 색상 옵션
+
+**사용자 지시 프롬프트 원문 (요약):**
+> 소파/의자에 앉으면 옆을 못 봐 — 옆 보게 해줘. 침대에 누워 F 눌러도 안 일어나. "포근하다" 팝업 빼고, 누우면 3인칭으로 자신이 보이게. 10시 되면 펫들이 펫 침대에서 자게(1마리 1침대, 없으면 바닥, 눈 감는 표현). 펫 침대/사료 그릇 색을 구매 옆 색 버튼으로 플레이어가 고르게 하자.
+
+**기술적 해결책 및 ADR 요약:**
+1. **침대 기상 불가 (원인 규명)**: UI(설정/상점 등)는 닫힐 때 이동 스크립트를 무조건 되살리는데, 눕는 중 그 신호를 받은 자동 해제가 StandUp(false)로 위치·CharacterController를 복구하지 않은 채 상태만 지워 "누운 채 CC 꺼짐" 고아 상태가 됐다. StandUp이 어느 경로든 CC/이동을 반드시 복구하도록 수정하고, 외부 해제 시 제자리(±0.2m)면 원위치 복귀·텔레포트됐으면 정리만 하도록 판별(_seatedPosition 비교). 이동/점프 키로도 일어나는 보험 추가.
+2. **앉은 시선**: 앉는 동안 마우스 좌우 입력으로 몸 yaw를 좌석 정면 ±80° 클램프 회전(HandleSeatedLook). 상하는 기존 CameraRig 피치 그대로.
+3. **눕기 연출**: "포근하다" 토스트 제거. 눕는 순간 CameraRig 수동 3인칭을 켜 침대에 누운 자신이 보이게 하고(SetManualThirdPerson 공개 API 신설, Player_BodyVisibility가 자동으로 몸 표시), 일어나면 원래 시점으로 복귀.
+4. **펫 밤 취침**: 22시(TimeManager.CurrentHour) 이후 펫은 빈 침대(기존 ClaimedBed 점유제 = 1마리 1개)를 찾아 자러 가고, 없으면 그 자리 바닥에서 옆으로 눕는다. 아침(22시 미만)이 되면 기상. 밤잠은 낮잠 타이머를 무시하고 아침까지 유지. 들려 옮겨지면 다시 잘 곳을 찾는다.
+5. **눈 감기**: 눈 파트에 이름 규약("Eye"/"EyeShine") 부여, 잘 때 눈 y스케일 0.15배(슬릿)+강아지 반짝임 점 비활성, 깨면 복원 — 낮잠에도 동일 적용.
+6. **색상 옵션**: 상점 카드(펫 침대/사료 그릇)에 색 스와치 4종(빨/파/노/초) 버튼 — 선택 시 흰 테두리, 재클릭 시 기본색. 구매 시 RoomDecor.ApplyItemTint가 파트 밝기에 따라 밝은/진한 톤으로 칠하고(Kibble 제외) ItemTint 마커에 기록. 방 세이브(PlacedFurniture.tint, 알파 0=미선택)로 저장/복원 — 구 세이브 호환.
+
+### 🕒 [2026-08-06 15:07] - 앉기 QoL·펫 밤 취침·색상 옵션 구현 및 플레이 검증
+- **수정/추가된 파일**:
+  - [Player_Sitting.cs](file:///C:/mainproject/Assets/Scripts/Player_Sitting.cs) (수정 — 기상 안정화, 앉은 시선, 3인칭 눕기, 토스트 제거)
+  - [CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) (수정 — SetManualThirdPerson 공개)
+  - [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (수정 — 밤 취침 FSM, 눈 감기)
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 눈 파트 이름 규약)
+  - [ItemTint.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/ItemTint.cs) (신규 — 색 마커)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — ApplyItemTint, 세이브 tint 필드)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 색 스와치 UI, 구매 시 적용)
+- **세부 변경점**:
+  - 플레이 검증: 강아지 2마리+침대 1개, Phase=Closed·23시 설정 → 한 마리 침대 점유·한 마리 바닥, 둘 다 눈 감김(y 0.005)·옆으로 누움(roll 75°) 확인 → 아침 8시 복귀 시 기상·눈 뜸·자세 복구 확인. ApplyItemTint 파란색 → 전 파트 착색+마커 저장 확인. 컴파일·콘솔 에러 0
+  - 유의: 시간 강제 설정 테스트 시 TimeManager 페이즈 전환이 시각을 되돌리는 것 확인 — Phase까지 함께 설정해야 재현됨 (테스트 노하우)
+  - 미검증: 상점 스와치 UI 육안/클릭감, 앉은 시선 체감(±80°), 3인칭 눕기 화면 — 실플레이 확인 권장
+
+---
+
+## 📌 21단계: 밤 외출 차단(취침 강제) · 먹튀 테스트값 원복
+
+### 사용자 지시 프롬프트 원문
+> 먹튀범 확률 다시 10%로 바꿔줘
+
+> 엉 이제 테스트 끝내게. 그리고 플레이어가 자고 일어나서 밖에 나가면 아침 8시 되게 해주고, 안 자고 나가려고 하면, 밤엔 밖에 나갈 수 없다고 뜨게 해줘. 플레이어가 집에 잇는동안 밖 세계는 시간 안 흐르는거 기억하지?
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (차단 조건 = `CanSleep`, `Phase == Closed`가 아님)**: 밤 외출 차단의 게이트로 "마감 여부"를 쓰면 **소프트락**이 생긴다. 마감(18:00) 후에도 미처리 주문이 남아 있으면 `CanSleep == false`라 잘 수 없는데, `Phase == Closed`로 문까지 잠그면 자지도 나가지도 못한 채 자정 노숙까지 갇힌다. 따라서 게이트를 `CanSleep`(마감 ∧ 잔여 주문 0)으로 잡아, **잘 수 있을 때만** 문을 잠근다. 주문이 남은 마감 시간대는 그대로 통과시켜 나가서 처리하게 둔다.
+- **ADR-2 (기존 취침 파이프라인 무변경 — "아침 8시"는 이미 성립)**: `SleepToNextDay()`가 `CurrentHour=08:00`으로 넘기고, `SleepAndSummaryRoutine`이 `_isInRoom`이면 시계를 **멈춘 채** 유지하며, 방문 퇴장(`LeaveRoomRoutine`)에서 `SetClockPaused(false)`로 재개한다. 즉 "자고 일어나 밖에 나가면 08:00"은 기존 구조가 이미 보장하므로 코드 추가 없이 **런타임 검증만** 수행했다. 요구사항을 새 코드로 중복 구현하지 않는다.
+- **ADR-3 (안내 = 기존 `ScreenToast` 재사용)**: 확인 팝업(`ShowExitConfirm`)은 Y/N 응답을 받는 모달이라 "불가" 통보에는 과하다. 3초 뒤 자동 소멸하는 공용 토스트를 그대로 호출해 신규 UI 코드 0줄.
+- **ADR-4 (매장 동결 추가 안 함)**: 아침 방 체류 중 `SetStoreActorsFrozen`을 걸지 않아도 되는 근거 — `RatSpawner`는 `Phase == Open`에서만 스폰하고, 준비 단계(08:00~10:00)엔 `IsOpenForOrders`가 false라 손님도 없다. 시계까지 멈춰 있어 단계 전이도 없다. 불필요한 변경을 배제했다.
+
+### 🕒 [2026-08-06 16:06] - 21단계 구현 및 검증
+- **변경 목적**: 밤에 안 자고 집을 나서는 우회 경로 차단(취침 강제), 먹튀 테스트값 원복
+- **수정/추가된 파일**:
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 방문 나가기에 밤 게이트 삽입)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 테스트값 원복)
+- **세부 변경점**:
+  - `Update()`의 `_isInRoom` 분기를 조기 반환 구조로 펴고, 문 조준 성공 후 `TimeManager.CanSleep` 판정을 삽입. 참이면 `ScreenToast.Show("밤에는 밖에 나갈 수 없습니다 — 침대에서 자세요")` 후 반환하고, 거짓이면 기존 확인 팝업으로 진행
+  - 먹튀 `_dineDashChance` 1f → **0.1f**(10%), `_dineDashMinDay` 1 → **4**(원복). 두 필드 모두 씬·프리팹에 직렬화 오버라이드가 없어 스크립트 기본값이 그대로 적용됨을 grep으로 확인
+- **검증** (플레이 모드, Maps): 리플렉션으로 18:00·`Phase=Closed` 강제 → `CanSleep=True` 확인. 플레이어를 방문 앞에 배치해 `IsAimingAtRoomDoor()=True`(중앙 레이가 `Door` 콜라이더 1.33m 히트) 성립 → 차단 분기 진입 조건 전부 충족. 토스트 실제 렌더 **스크린샷 확인**, `_exitConfirmCanvas=null`(확인 팝업 미생성) 확인. `TrySleepFromBed()`로 취침 시퀀스 실행 → `day=2 hour=08:00 phase=Preparation clockPaused=True isInRoom=True canSleep=False` 확인 = 아침엔 게이트가 열리고 시계는 방 퇴장까지 08:00 고정. 컴파일 에러 0
+- **부수 확인**: 검증 중 `SleepToNextDay`가 자동 저장을 태웠으나 `SaveManager.CurrentSlot == -1`(빈 슬롯 없음)이라 실제 세이브 파일 미기록 — 사용자 세이브 무오염
+- **알려진 트레이드오프**: 마감 후 집에 들어간 뒤에는 그날 밤 재료 신청(`SupplyKiosk`)을 하러 나갈 수 없다. 키오스크 자체에 시간대 제한이 없어 다음날 아침 신청은 가능하므로 진행 불가는 아니지만, 배달이 하루 밀린다 — 마감 후 동선은 "재료 신청 → 귀가" 순서를 지켜야 한다
+- **미검증**: 실제 F 키 입력을 통한 육안 확인(Legacy Input은 코드 주입 불가라 조건 성립 + 토스트 렌더로 갈음), 먹튀 10% 확률의 실플레이 체감
+
+---
+
+## 📌 22단계: 미처리 주문 중 집 입장 차단
+
+### 사용자 지시 프롬프트 원문
+> 주문이 남아있으면 집에 못 들어가게 하자. 손님이 기다리고 있다고
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (게이트 위치 = 현관 사거리 판정 직후)**: 차단을 `VisitRoomRoutine`/`EnterHomeRoutine` 분기보다 **앞**에 두어, 낮 방문(방 구경)과 취침 귀가 두 경로를 한 지점에서 함께 막는다. 분기 안쪽에 각각 넣으면 조건이 이원화되어 한쪽이 빠질 여지가 생긴다.
+- **ADR-2 (영구 차단 아님 — 인내심이 해소 보장)**: `ActiveOrderCount > 0`로 문을 잠가도 갇히지 않는 근거는 주문이 스스로 소멸하기 때문이다. `Customer`의 인내심(기본 120초)이 소진되면 `CurrentOrder.Cancel()`로 주문이 취소되고, 자정에는 `CollapseRoutine`이 잔여 주문을 강제 취소한다. 마감(18:00)~자정 구간이 현실 5분이라 인내심 2분이 그 안에 반드시 만료된다.
+- **ADR-3 (21단계 방 퇴장 게이트와의 관계)**: 입장 시점에 주문 0건이 보장되고, 방 안에서는 `SetStoreActorsFrozen`으로 스포너가 꺼져 새 주문이 생기지 않는다. 따라서 "방 안 + 잔여 주문" 상태는 사실상 도달 불가가 되지만, 21단계의 `CanSleep` 기반 퇴장 허용(소프트락 회피)은 방어적으로 유지한다.
+
+### 🕒 [2026-08-06 16:28] - 22단계 구현 및 검증
+- **변경 목적**: 손님을 세워둔 채 퇴근하거나 방을 구경하러 들어가는 우회로 차단
+- **수정/추가된 파일**: [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+- **세부 변경점**:
+  - `Update()`의 현관 사거리 판정 직후에 `OrderManager.Instance.ActiveOrderCount` 검사를 삽입. 1건 이상이면 `ScreenToast.Show($"손님이 기다리고 있어요 — 남은 주문 {waitingOrders}건")` 후 반환 — 낮 방문·취침 두 코루틴 모두 시작되지 않는다
+  - 남은 건수를 문구에 노출해 플레이어가 몇 건을 더 처리해야 하는지 즉시 알 수 있게 함
+- **검증** (플레이 모드, Maps): `Menu_AllInOneBurger`로 주문 1건 생성 → 플레이어를 현관 앞(거리 1.97 ≤ 사거리 3.5)에 배치 → 게이트 진입 조건 3종(사거리 통과·`IsInRoom=False`·`ActiveOrderCount=1`) 성립 확인. 토스트 실제 렌더 **스크린샷 확인**(우측 상단 주문표 01 대기 동시 표시), `_isTransitioning=False`로 집 입장 연출 미시작 확인. 이어서 주문 취소 → `ActiveOrderCount=0` → 차단 조건 해제(입장 허용) 확인. 컴파일 에러 0, 런타임 에러 0
+- **함정 기록 (재발 방지)**: 스크립트 컴파일 요청 직후 곧바로 Play에 진입하면 도메인 리로드와 겹쳐 **싱글턴 Awake가 누락된 깨진 세션**이 만들어진다(`TimeManager.Instance`/`OrderManager.Instance`가 모두 null, 콘솔에 "[Customer] OrderManager가 씬에 없습니다"). 측정 오류로 오해하기 쉬우므로, Play 전에 `EditorApplication.isCompiling == false`를 반드시 확인할 것
+- **미검증**: 실제 F 키 입력을 통한 육안 확인(Legacy Input은 코드 주입 불가라 조건 성립 + 토스트 렌더로 갈음)
+
+---
+
+## 📌 23단계: 방 꾸미기 12종 개선 (펫 추가 · 태블릿 보관함 · 커튼 E 규약 · 고스트 튐 수정)
+
+### 사용자 지시 프롬프트 원문
+> - 침대에 누웠을 때 3인칭 되는거 위에서 바라보는 식으로 설정.
+> - 까만 고양이 추가하기.
+> - 웰시 코기 추가하기.
+> - 태블릿 피시 안에 있는 플레이어 인벤토리 같은거 추가하기(미리 가구 사두고, 꺼내 쓸 수 있도록)
+> - 고양이도 강아지처럼 좀 더 귀엽게 하기.
+> - 소파, 의자 앞에 보게하기.
+> - 커튼도 E 눌러서 제거할 수 있게 하기.
+> - 인벤토리 이름 한국어로 뜨게 하기(모두 다 - 지금 커튼 영어로 되어있음)
+> - 책장 책 3줄 다 꽂혀있게 하기.
+> - 가구 사면 E와 마우스 휠로 설치하세요! 라는 팝업 뜨게 하기.
+> - 집 가장자리에선 마우스로 가구 설치할 때 가구 고스트가 갑자기 옆으로 휙 이동하는 경우가 있음. 왜 그런지 원인 파악하고 수정.ㅋ
+> - 커튼을 바닥에 뒀으면 F로 다시 집어야하는 버그가 있음. E가 아니라.
+>
+> (보관함 방식 확인에 대한 답) 구매 → 보관함, 꺼내야 손에 / 보관함 유지(세이브)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **ADR-1 (고스트 튐의 진짜 원인 = 판정 함수 오용)**: `IsInsideRoom`은 **저장용** 판정이라 여유를 `RoomHalf + 2m`나 둔다(넓힌 방 가장자리의 가구가 세이브에서 누락되지 않게). 그런데 배치 조준(`TryGetAimedSurface`)과 벽면 투영이 이 함수를 그대로 재사용해, 문틈·창 너머의 **벽 바깥 지점까지 앵커로 통과**시켰다. 이어서 `SnapAgainstWalls`가 그 지점을 방 안으로 끌어당기니, 조준한 곳이 아니라 옆으로 훌쩍 이동한 것처럼 보였다. 배치 전용 엄격 판정 `IsPlaceableSpot`(벽 안쪽 면 ±0.05m)을 분리해 **방 밖 조준은 애초에 고스트가 뜨지 않게** 했다. 저장 경로의 여유 판정은 그대로 둔다 — 두 판정의 목적이 다르다는 것이 핵심.
+- **ADR-2 (보관함 = 데이터만 저장, 실물은 꺼낼 때 복제)**: 사 둔 가구를 비활성 GameObject로 들고 있으면 씬이 무거워지고 세이브 대상 판정(`FindObjectsByType<PickupableItem>` + 위치 필터)과도 충돌한다. `StoredItem{prefabName, tint}`만 `RoomSaveData`에 남기고 꺼낼 때 카탈로그 템플릿에서 복제한다. 구버전 세이브는 `storage`가 null이라 null 검사로 넘어간다 — 마이그레이션 불필요.
+- **ADR-3 (보관함 소유자 = RoomDecor)**: UI(RoomShopUI)가 아니라 방(RoomDecor)이 재고를 갖는다. 세이브 주체가 RoomDecor이고 `FindPrefab`·`ApplyItemTint`도 이미 거기 있어, 상점은 목록을 그리고 버튼만 위임하면 된다. 그 결과 상점이 더 이상 플레이어의 손을 직접 다루지 않게 되어 `_itemPickup`/`_playerActor` 필드가 불필요해져 제거했다.
+- **ADR-4 (커튼 색 역조회로 세이브 포맷 유지)**: 커튼을 걷을 때 같은 색 키트를 돌려주려면 품목 이름이 필요한데, `WindowData`에 필드를 추가하면 저장 포맷이 바뀐다. 대신 이미 저장 중인 `curtainColor`로 팔레트를 역조회하는 `RoomExtraCatalog.FindCurtainTemplateName`을 두어 **포맷 무변경**으로 해결했다.
+- **ADR-5 (침대 = 부감 전용 포즈)**: 누우면 플레이어의 정면이 천장을 향하므로 등 뒤를 따라가는 3인칭 앵커로는 시점이 뒤집힌다. `CameraRig.SetOverheadView`를 신설해 몸 위 5m에서 수직으로 내려다보고, 화면 위쪽을 머리 방향(`axis`)에 맞춰 몸이 세로로 서 보이게 했다. 감정표현 관찰 시점과 같은 "전용 포즈" 패턴.
+- **ADR-6 (펫 2종 = 템플릿만 추가, 행동 코드 무수정)**: `PetKind`는 이동속도·울음소리·꼬리 흔들기만 가르므로 코기는 `Dog`, 까만 고양이는 `Cat`을 그대로 쓴다. enum을 늘리면 `Pet.cs`의 분기 7곳을 모두 손봐야 하는데 얻는 것이 없다. 고양이 2종은 색만 달라 `BuildCat(name, fur, stripe)`로 파라미터화하고, 구조가 다른 코기는 별도 메서드로 두었다(색 차이는 DRY, 구조 차이는 분리).
+
+### 🕒 [2026-08-06 17:12] - 23단계 구현 및 검증
+- **변경 목적**: 방 꾸미기 시스템의 사용성 개선 12종 (신규 콘텐츠 3 · 버그 3 · UX 6)
+- **수정/추가된 파일**:
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 펫 2종·고양이 비율 개선·책장 3줄·커튼 색 역조회)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — 보관함 데이터·커튼 E 제거/줍기·고스트 판정 분리)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정 — 보관함 탭·구매→보관·꺼내기)
+  - [CameraRig.cs](file:///C:/mainproject/Assets/Scripts/Camera/CameraRig.cs) (수정 — 부감 시점)
+  - [Player_Sitting.cs](file:///C:/mainproject/Assets/Scripts/Player_Sitting.cs) (수정 — 눕기 시 부감 적용)
+  - [Inventory_UI.cs](file:///C:/mainproject/Assets/Scripts/UI/Inventory_UI.cs) (수정 — 한글 표시명 11종 보강)
+- **세부 변경점**:
+  - 고양이: 몸통 0.4→0.3으로 줄이고 머리 0.17→0.22로 키운 아기 비율 + 눈 하이라이트(`EyeShine`) 추가 — 강아지에 이미 적용돼 있던 처리를 이식
+  - 웰시코기: 긴 몸통·아주 짧은 다리·크게 곧추선 삼각 귀·흰 가슴/주둥이/발
+  - 인벤토리 한글명: 커튼 4색 + 일반 커튼 + 창문·쓰레기통·쪽지·펫 사료·신규 펫 2종. **품종 항목을 기본 항목보다 앞에 배치**(StartsWith라 뒤에 두면 웰시코기가 "강아지"로 표시됨)
+  - 커튼: 설치된 커튼 조준 + 빈손 E → 걷어서 같은 색 키트를 손에. 손이 가득 차면 걷지 않고 그대로 둔다(키트 증발 방지). 바닥의 커튼 키트도 E로 집히게 `GetAimedPlaceableItem`에 예외 추가
+  - 구매 흐름: 구매 → 보관함 적재("보관함에 담겼습니다"), 보관함 탭에서 [꺼내기] → 손 + "E와 마우스 휠로 설치하세요!" 토스트
+- **검증** (플레이 모드, Maps): 카탈로그 17품목 빌드 성공, 신규 펫 2종 템플릿 정상(`웰시코기(Pet_DogCorgi)`/`까만 고양이(Pet_CatBlack)`). 책장 **아랫단 5·중간단 5·윗단 5**(전 3칸 충전) 확인. 까만고양이 `Eye=2 EyeShine=2` 확인. 커튼 색 역조회 정확(파랑→`Furniture_CurtainBlue`). 보관함 **담기 2건 → CaptureStateJson에 포함 → 꺼내기 성공, 잔여 1건** 왕복 확인. 꺼낸 의자가 인벤토리에 **한글 "의자"로 표시**되는 것까지 스크린샷 확인. 펫 4종 나란히 배치 스크린샷으로 실루엣 육안 확인. 컴파일 에러·경고 0, 런타임 에러 0
+- **미완료**: "소파·의자 앞에 보게" 1건 — 해석이 갈려 보류(아래 참고)
+- **알려진 한계/후속**: 소파·의자 앞 보기는 코드상 이미 앉은 사람이 가구 정면(등받이 반대쪽)을 향한다. 사용자가 말한 것이 ① 배치할 때 가구가 플레이어 쪽을 보게 하는 것인지 ② 앉았을 때 시선 방향인지 확정 후 처리 필요
+
+### 🕒 [2026-08-06 17:34] - 23단계 보완: 상점 카드 썸네일 정면 촬영 (보류분 해소)
+- **변경 목적**: 보류했던 "소파·의자 앞에 보게" 항목 — 사용자 확인 결과 **태블릿 상점 카드 썸네일에서 정면이 보이게**라는 뜻이었다
+- **수정/추가된 파일**: [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정)
+- **원인**: `ItemIconGenerator.GetIcon`의 기본 쿼터뷰가 `(1, 1, -1)` — 촬영 카메라가 피사체의 **-z 쪽**에 선다. 그런데 소파(등받이 z=-0.27)·의자(z=-0.185)·책장(뒤판 z=-0.13)은 앞면이 **+z**라서, 카드에 등받이와 뒤판만 찍히고 있었다
+- **세부 변경점**:
+  - `GetGeneratedThumbnail`에 앞뒤가 뚜렷한 가구 분기 추가 — 소파·의자·책장은 `(1, 1, 1)` 앞쪽 쿼터뷰로 촬영. 기본 쿼터뷰와 z 부호만 반대라 기존 카드들과 시각 톤(각도감)이 유지된다
+  - 대칭 품목(식탁·쓰레기통·창문·커튼)은 앞뒤 구분이 없어 기본 각도 유지 — 불필요한 변경 배제
+  - **책장을 함께 포함한 이유**: 같은 결함이며, 뒤판만 보이면 직전에 채워 넣은 책 3줄이 카드에서 아예 안 보인다 (23단계 책장 요청과 직접 연결)
+- **검증** (플레이 모드): 세 품목 썸네일을 PNG로 내려받아 육안 확인 — 소파는 방석과 열린 앞면, 의자는 좌판과 등받이 앞쪽, 책장은 3줄 책이 모두 보이는 정면. 컴파일 에러·경고 0
+
+---
+
+## 📌 24단계: 펫 중력 처리 (공중에 뜨는 펫 수정)
+
+### 사용자 지시 프롬프트 원문
+> 동물들한테 중력 적용 안됐어? 애들 탑처럼 쌓으니까 공중에서 생기네 (공중에 뜬 펫 스크린샷 첨부)
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+- **원인**: `Pet`은 Rigidbody 없이 코드로만 위치를 옮기고, 이동 함수 `MoveTowards`가 `delta.y = 0f`로 **수평 성분만** 쓴다. 즉 y는 배치된 순간의 값에서 영영 변하지 않는다. 가구 배치 고스트는 기존 가구/펫의 윗면도 배치면으로 인정하므로(의도된 적재 기능), 펫을 펫 위에 얹으면 그 높이에 고정되고 아래 펫이 걸어가 버리면 공중에 남는다.
+- **ADR-1 (Rigidbody 도입 기각)**: 물리 바디를 붙이면 펫의 코드 이동(`transform.position +=`)과 물리 시뮬레이션이 매 프레임 서로를 덮어써 떨림·미끄러짐이 생기고, 손에 들기/내려놓기·침대 취침 자세(75° 회전) 같은 기존 규약도 전부 물리와 충돌한다. 이동 방식은 그대로 두고 **y축만 코드로 낙하**시키는 것이 침습이 가장 적다.
+- **ADR-2 (호출 위치 = 외부 이동 감지 "뒤")**: `Pet.Update`는 `(현재 위치 - _expectedPosition)` 차이로 "플레이어가 들고 옮겼다"를 판정해 잠시 얌전 모드로 들어간다. 낙하를 이 판정 앞에 두면 떨어진 거리가 외부 이동으로 오인돼 낙하 내내 얌전 모드에 갇힌다. 감지 직후에 넣어, 이후 모든 조기 반환 경로가 `_expectedPosition`을 갱신하며 자연히 정합이 맞는다.
+- **ADR-3 (디딜 것이 없으면 낙하 안 함)**: 발밑 레이가 아무것도 못 맞히면 그대로 둔다 — 방 밖 허공에 놓인 펫이 월드 아래로 무한 낙하하는 것을 막는다. 자기 콜라이더는 `IsChildOf`로 건너뛰고(제 몸을 짚고 서는 것 방지), 발 높이보다 위의 면(머리 위 선반 등)도 디딤 대상에서 제외한다.
+- **ADR-4 (적재는 유지)**: 펫 배치를 바닥 전용으로 막지 않았다. 중력이 생긴 이상 "받침이 있으면 그 위, 사라지면 떨어짐"이 물리적으로 자연스럽고, 펫 침대·가구 위에 올려두는 기존 사용법도 그대로 산다.
+
+### 🕒 [2026-08-06 17:58] - 24단계 구현 및 검증
+- **변경 목적**: 펫을 쌓아 올리면 공중에 뜬 채로 남는 문제
+- **수정/추가된 파일**: [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (수정)
+- **세부 변경점**:
+  - `ApplyGravity()` 신설 — 발밑 0.2m 위에서 아래로 레이를 쏴 가장 높은 디딤면을 찾고, 가속(9.8) 낙하로 그 높이까지 내려온다. 최대 낙하 속도 12, 접지 허용 오차 0.02
+  - `Physics.RaycastNonAlloc` + 정적 버퍼(8칸) 사용 — 매 프레임 경로라 배열 할당을 피한다 (팀 규칙 3-1 취지)
+  - `Update`의 외부 이동 감지 직후에 호출
+- **검증** (플레이 모드, Maps): 코기를 바닥 3m 위에 생성 → **y 3.003 → 0.003**(바닥 정확 안착). 이어서 그 코기 위 2m에 까만 고양이 생성 → **y 0.381에 안착**(코기 등 높이, 적재 정상) → 아래 코기 제거 → **y 0.003으로 낙하**. 즉 신고 시나리오(탑 쌓기 → 아래가 사라지면 공중 잔류)가 해소됨. 컴파일 에러·경고 0, 런타임 에러 0
+
+### 🕒 [2026-08-06 19:05] - 테스트값 재적용 (쥐 10초 간격 · 먹튀 100%)
+- **변경 목적**: 쥐/먹튀 동작을 다시 테스트하기 위한 임시 설정
+- **수정/추가된 파일**:
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 코드 기본값)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RatSpawner 직렬화 값 5줄)
+- **중요 — 값이 사는 위치가 둘로 갈린다**:
+  - `Customer`는 스포너가 **런타임 AddComponent**로 붙이므로 씬 오버라이드가 없다 → **코드 기본값 수정으로 충분**
+  - `RatSpawner`는 씬에 **직렬화되어 있어 코드 기본값을 덮어쓴다** → `RatSpawner.cs`를 고쳐도 무효. Maps.unity의 값을 고쳐야 한다. (에디터 저장은 전체 재직렬화로 diff가 폭증하므로 YAML 5줄만 직접 편집 후 `OpenScene`으로 리로드 — 팀 규칙 6-5)
+- **적용값 (⚠ 전부 테스트값, 괄호가 원복 값)**:
+  - 먹튀 확률 `_dineDashChance` = **1.0** (0.1)
+  - 먹튀 시작 일차 `_dineDashMinDay` = **1** (4) — 4일차 게이트를 두면 1~3일차에 확률 100%가 무의미해 함께 내림
+  - 쥐 간격 `_minIntervalSeconds`/`_maxIntervalSeconds` = **10/10** (35/60)
+  - 쥐 시작 일차 `_minDay` = **1** (2)
+  - 쥐 동시 최대 `_maxConcurrent` = **10** (2)
+  - 쥐 일일 상한 `_maxPerDay` = **99** (5)
+  - 간격만 10초로 줄이면 상한 5마리에서 멈추고 2일차 전에는 아예 안 나오므로, "10초마다"가 성립하도록 게이트 3개를 함께 풀었다
+- **건드리지 않은 조건**: 쥐는 `Phase == DayPhase.Open`(10~18시)에만 스폰된다 — 코드 조건이라 유지. 준비 단계에서는 F8로 10:00 점프 후 테스트
+- **검증**: 리플렉션으로 실제 적용값 확인 — `먹튀 확률=1 시작일차=1 | 쥐 간격=10~10s 시작일차=1 동시=10 일일상한=99`. 컴파일 에러 0. 검증용 프로브 오브젝트로 씬이 dirty해져 **저장 없이 씬 리로드로 원복**(잔재 0, RatSpawner 편집분은 디스크에 있어 유지됨)
+- **발견 (미조치)**: 작업본 Maps.unity에 런타임 산물 `ItemIconCamera`가 **7개** 들어가 있다(HEAD에는 0개, 총 줄수 100,899 → 119,601). `ItemIconGenerator`는 카메라를 `Object.Destroy`(지연 파괴)로 치우는데 에디트 모드에서는 즉시 파괴되지 않아 남을 수 있다. 커밋 전 정리 권장 — 씬 병합 규칙(6-5)에 직접 걸리는 크기
+
+### 🕒 [2026-08-06 19:14] - 쥐 스포너 끄기
+- **변경 목적**: 테스트 중 쥐 스폰 중단 요청
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RatSpawner MonoBehaviour `m_Enabled: 1 → 0`, 앵커 &2098405374)
+- **세부 변경점**:
+  - 스포너 컴포넌트만 비활성화하고 `_minIntervalSeconds`(10) 등 테스트 수치는 **그대로 뒀다** — 다시 켜면 10초 간격 테스트가 바로 재개된다
+  - 요청 시점에 사용자가 **플레이 모드 중**이어서, 디스크 수정과 별개로 실행 중인 세션에서도 `spawner.enabled = false` 적용 + 살아 있던 쥐 1마리 제거
+- **⚠ 미완 단계 (플레이 종료 후 필요)**: 에디터의 에디트 모드 씬은 내 YAML 편집 **이전** 상태(= `m_Enabled: 1`)를 메모리에 들고 있다. 플레이를 멈추면 그 상태로 돌아오므로 **씬 리로드가 필요**하다. 이 시점에 씬을 저장(Ctrl+S)하면 디스크의 편집분이 덮어써진다. (플레이 중에는 `EditorSceneManager.OpenScene`이 InvalidOperationException으로 막힌다)

@@ -184,8 +184,10 @@ namespace Scripts
                 return;
             }
 
-            // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
-            if (!Input.GetKeyDown(_interactKey) || Gameplay.RecipeBookUI.IsBookOpen)
+            // 레시피 북이 펼쳐진 동안, 그리고 같은 프레임의 F를 앉기/일어나기가 소비한 경우에는
+            // F 상호작용을 받지 않는다
+            if (!Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) || Gameplay.RecipeBookUI.IsBookOpen
+                || Player_Sitting.ConsumedThisFrame)
             {
                 return;
             }
@@ -195,10 +197,21 @@ namespace Scripts
             // (재료통·선반과 동일한 조준 규약). 확인 팝업을 띄운 뒤 예를 골라야 실제로 나간다.
             if (_isInRoom)
             {
-                if (IsAimingAtRoomDoor())
+                if (!IsAimingAtRoomDoor())
                 {
-                    ShowExitConfirm();
+                    return;
                 }
+
+                // 잘 수 있는 밤(마감 + 잔여 주문 없음)에는 문이 열리지 않는다 — 침대에 누워야 하루가 넘어간다.
+                // 주문이 남아 아직 잘 수 없는 마감 시간대는 그대로 통과시킨다: 여기서까지 막으면
+                // 자지도 나가지도 못한 채 자정 노숙까지 갇힌다.
+                if (Gameplay.TimeManager.Instance != null && Gameplay.TimeManager.Instance.CanSleep)
+                {
+                    Gameplay.ScreenToast.Show("밤에는 밖에 나갈 수 없습니다 — 침대에서 자세요");
+                    return;
+                }
+
+                ShowExitConfirm();
                 return;
             }
 
@@ -208,20 +221,72 @@ namespace Scripts
                 return;
             }
 
-            // 취침 가능(마감 후·주문 정리 완료)하면 하루를 마치는 귀가(정산+취침),
-            // 아니면 취침 없이 방만 둘러보는 낮 방문으로 들어간다.
-            if (Gameplay.TimeManager.Instance != null && !Gameplay.TimeManager.Instance.CanSleep)
+            // 처리 중인 주문이 남아 있으면 아예 집에 들어갈 수 없다 — 손님을 세워둔 채
+            // 퇴근하거나 방을 구경하러 가는 우회로를 막는다. 주문은 손님 인내심이 다하면
+            // 스스로 취소되므로(Customer) 여기서 막아도 영구히 갇히지 않는다.
+            int waitingOrders = OrderManager.Instance != null ? OrderManager.Instance.ActiveOrderCount : 0;
+            if (waitingOrders > 0)
             {
-                if (_roomSpawnPoint == null)
-                {
-                    Debug.Log("[Home_Entrance] 방 지점이 없어 낮 방문이 불가합니다");
-                    return;
-                }
+                Gameplay.ScreenToast.Show($"손님이 기다리고 있어요 — 남은 주문 {waitingOrders}건");
+                return;
+            }
+
+            // 마감 전에는 취침 없이 방만 둘러보는 낮 방문으로 들어간다.
+            // 마감 후라도 방에 침대가 있으면 바로 재우지 않고 방으로 들여보낸다 —
+            // 침대에 직접 누워야 하루가 끝난다 (Player_Sitting → TrySleepFromBed).
+            // 침대가 없으면 기존처럼 현관 취침으로 하루를 마친다 (진행 막힘 방지).
+            bool canSleep = Gameplay.TimeManager.Instance == null || Gameplay.TimeManager.Instance.CanSleep;
+            if ((!canSleep || HasBedInRoom()) && _roomSpawnPoint != null)
+            {
                 StartCoroutine(VisitRoomRoutine());
                 return;
             }
 
+            if (!canSleep)
+            {
+                Debug.Log("[Home_Entrance] 방 지점이 없어 낮 방문이 불가합니다");
+                return;
+            }
+
             StartCoroutine(EnterHomeRoutine());
+        }
+
+        /// <summary>
+        /// 침대에 누워 하루를 마친다 — 현관 귀가와 같은 취침 시퀀스(셔터 암전 → 정산 →
+        /// 아침 8시 페이드인)를 시작한다. Player_Sitting이 침대 눕기에서 호출한다.
+        /// 취침 불가(마감 전)이거나 전환 연출 중이면 시작하지 않고 false를 반환한다.
+        /// </summary>
+        public bool TrySleepFromBed()
+        {
+            if (_isTransitioning || _player == null || _fadeCanvasGroup == null)
+            {
+                return false;
+            }
+            if (Gameplay.TimeManager.Instance != null && !Gameplay.TimeManager.Instance.CanSleep)
+            {
+                return false;
+            }
+
+            StartCoroutine(EnterHomeRoutine());
+            return true;
+        }
+
+        /// <summary>방(RoomDecor)에 배치된 침대(Furniture_Bed)가 있는지 검사한다. (입장 시 1회 호출)</summary>
+        private static bool HasBedInRoom()
+        {
+            var room = FindFirstObjectByType<Gameplay.RoomDecor>();
+            if (room == null)
+            {
+                return false;
+            }
+            foreach (Transform child in room.transform)
+            {
+                if (child.name.StartsWith("Furniture_Bed"))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -617,7 +682,7 @@ namespace Scripts
             }
 
             // F 또는 마우스 좌클릭으로 정산서를 닫을 때까지 대기한다.
-            while (!Input.GetKeyDown(_interactKey) && !Input.GetMouseButtonDown(0))
+            while (!Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) && !Input.GetMouseButtonDown(0))
             {
                 yield return null;
             }
@@ -1065,8 +1130,11 @@ namespace Scripts
             RectTransform inner = CreateRect("Inner", stamp,
                 new Vector2(0.5f, 0.5f), Vector2.zero, stampSize - new Vector2(24f, 24f));
             inner.gameObject.AddComponent<Image>().color = new Color(0.96f, 0.93f, 0.85f, 1f);
+            // CreateText는 부모 "상단" 앵커 기준이라, 속판 높이의 절반만큼 내려야 글자가 박스 정중앙에 온다
+            // (기존 -8은 글자가 박스 위로 삐져나가던 원인)
+            float innerHeight = stampSize.y - 24f;
             CreateText(inner, title, titleFontSize, FontStyle.Bold, stampColor,
-                new Vector2(0f, -8f), stampSize - new Vector2(30f, 40f), TextAnchor.MiddleCenter);
+                new Vector2(0f, -innerHeight * 0.5f), stampSize - new Vector2(30f, 40f), TextAnchor.MiddleCenter);
 
             // 사유 한 줄 — 도장 아래 수평 표기 (도장 높이에 맞춰 내려간다)
             RectTransform subtitleRect = CreateRect("StampSubtitle", canvasRect,

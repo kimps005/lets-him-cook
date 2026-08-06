@@ -38,7 +38,7 @@ namespace Scripts
 
         [Header("스윙(타격) 설정 — 쥐·먹튀 손님 퇴치")]
         [Tooltip("스윙 타격이 닿는 수평 거리(m)")]
-        [SerializeField] private float _whackRange = 2.4f;
+        [SerializeField] private float _whackRange = 3.4f; // 기존 2.4의 1.4배 — 먹튀범 추격이 덜 빡빡하게
 
         [Tooltip("몸 정면 기준 타격 판정 부채꼴 각도(도)")]
         [SerializeField] private float _whackArcDegrees = 120f;
@@ -95,7 +95,7 @@ namespace Scripts
                 _targetOriginalScale = nearest.transform.localScale;
             }
 
-            if (!Input.GetKey(_cleanKey))
+            if (!Input.GetKey(KeyBindings.ResolveInteract(_cleanKey)))
             {
                 // 키를 뗐으면 진행도만 리셋하고 대상 추적은 유지한다
                 _cleanTimer = 0f;

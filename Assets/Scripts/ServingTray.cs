@@ -126,7 +126,7 @@ namespace Scripts
             ReleaseRemovedItems();
 
             // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
-            if (_itemPickup == null || !Input.GetKeyDown(_interactKey) || Gameplay.RecipeBookUI.IsBookOpen)
+            if (_itemPickup == null || !Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) || Gameplay.RecipeBookUI.IsBookOpen)
             {
                 return;
             }
@@ -362,10 +362,15 @@ namespace Scripts
                 }
 
                 // 테이블은 한 점이 아니라 배치 지점 주변의 넓은 가상 구체로 판정한다.
-                // 실제 트레이 배치 위치는 PlaceTrayOnTable의 기존 계산을 그대로 사용한다.
+                // 단, 판정 중심은 테이블 중앙이 아니라 "손님 쪽 절반" 지점을 쓴다 —
+                // 테이블 중앙(_tableDistance)을 그대로 쓰면 마주 앉은 두 손님의 판정점이
+                // 사실상 같은 자리가 되어, 테이블을 조준한 서빙이 반대편 손님에게 꽂혀
+                // 정답 트레이가 오답 처리되는 버그가 있었다. 절반 지점이면 손님별 구역이
+                // 분리되고, 겹치는 중앙부는 중심각 타이브레이크가 가까운 쪽을 고른다.
+                // (실제 트레이 배치 위치는 PlaceTrayOnTable의 기존 계산 그대로다)
                 Vector3 tableAimPoint =
                     customer.transform.position +
-                    customer.transform.forward * _tableDistance +
+                    customer.transform.forward * (_tableDistance * 0.5f) +
                     Vector3.up * _fallbackTableHeight;
                 float tableAimAngle = GetForgivingAimAngle(
                     aimCamera,

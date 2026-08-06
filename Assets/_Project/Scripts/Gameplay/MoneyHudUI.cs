@@ -110,9 +110,9 @@ namespace Gameplay
             _moneyText.alignment = TextAnchor.MiddleLeft;
             _moneyText.text = "0";
 
-            // 수입 발생 순간 표시되는 "+$N" (같은 행의 카드 오른쪽 가장자리 정렬)
+            // 수입 발생 순간 표시되는 "+$N" (카드 오른쪽 가장자리에서 안쪽으로 여유를 둔다)
             RectTransform deltaRect = CreateRect("Delta", container, new Vector2(1f, 0.5f),
-                new Vector2(TimeHudUI.CARD_WIDTH - 14f, rowY), new Vector2(160f, 30f));
+                new Vector2(TimeHudUI.CARD_WIDTH - 34f, rowY), new Vector2(160f, 30f));
             _deltaText = deltaRect.gameObject.AddComponent<Text>();
             _deltaText.font = font;
             _deltaText.fontSize = 22;

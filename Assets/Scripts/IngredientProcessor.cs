@@ -151,7 +151,7 @@ namespace Scripts
             // 재입력 모드에서는 올릴 것이 없을 때(빈손 등) 가장 오래된 재료를 즉시 가공한다.
             // 레시피 북이 펼쳐진 동안에는 F 투입/가공을 받지 않는다.
             // (위쪽 자동 가공은 플레이어 입력과 무관하므로 계속 진행된다)
-            if (Input.GetKeyDown(_interactKey) && !Gameplay.RecipeBookUI.IsBookOpen)
+            if (Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) && !Gameplay.RecipeBookUI.IsBookOpen)
             {
                 // 같은 프레임의 F가 이미 "조준한 아이템 줍기"로 소비됐다면 관여하지 않는다 —
                 // 줍기와 투입/되돌려놓기가 F 한 번에 동시 실행되는 이중 처리를 막는다
@@ -173,7 +173,7 @@ namespace Scripts
             }
 
             // F를 꾹 누르는 동안: 가공 진행 (놓자마자 이어서 누르고 있으면 바로 가공 시작)
-            if (_slots.Count > 0 && Input.GetKey(_interactKey) && !Gameplay.RecipeBookUI.IsBookOpen)
+            if (_slots.Count > 0 && Input.GetKey(KeyBindings.ResolveInteract(_interactKey)) && !Gameplay.RecipeBookUI.IsBookOpen)
             {
                 AdvanceAllSlots();
             }

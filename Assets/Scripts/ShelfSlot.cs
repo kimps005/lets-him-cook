@@ -84,6 +84,22 @@ namespace Scripts
         }
 
         /// <summary>
+        /// 이 칸을 대표하는 재고 실물 하나를 돌려준다 (아이콘 촬영용 — 주문 UI 썸네일 폴백).
+        /// 진열된 재고가 없으면 입고용 템플릿(비활성 원본)을 준다. 둘 다 없으면 null.
+        /// </summary>
+        public GameObject GetDisplaySample()
+        {
+            for (int i = 0; i < _occupants.Count; i++)
+            {
+                if (_occupants[i] != null && IsOnShelf(_occupants[i]))
+                {
+                    return _occupants[i].gameObject;
+                }
+            }
+            return _template != null ? _template : null;
+        }
+
+        /// <summary>
         /// 조준된 아이템이 어느 선반 칸의 재고라면, 그 아이템이 속한 세로줄(스택)에서
         /// 가장 높은 자리에 남아 있는 아이템으로 바꿔 돌려준다 — "각 줄은 위에서부터 꺼낸다" 규칙의 진입점.
         /// </summary>

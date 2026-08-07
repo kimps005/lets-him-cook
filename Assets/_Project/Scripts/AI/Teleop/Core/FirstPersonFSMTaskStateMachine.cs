@@ -194,7 +194,8 @@ namespace AI.Teleop.Core
             }
             else
             {
-                Set(CurrentStage, result);
+                _checkKind = CheckKind.None;
+                Set(SERVE_SEARCH_CUSTOMER, RESULT_UNCLEAR);
             }
         }
 
@@ -209,11 +210,14 @@ namespace AI.Teleop.Core
             else if (result == RESULT_NOT_CONFIRMED)
             {
                 _checkKind = CheckKind.None;
-                Set(COLLECT_SEARCH_EMPTY_TRAY, result);
+                // 기존 수거 300편에는 부정 판정 문자열이 없다. 행동 의미는 계속 탐색으로
+                // TARGET_UNCLEAR와 같으므로 학습 분포에 맞춰 정규화한다.
+                Set(COLLECT_SEARCH_EMPTY_TRAY, RESULT_UNCLEAR);
             }
             else
             {
-                Set(CurrentStage, result);
+                _checkKind = CheckKind.None;
+                Set(COLLECT_SEARCH_EMPTY_TRAY, RESULT_UNCLEAR);
             }
         }
 
@@ -228,11 +232,12 @@ namespace AI.Teleop.Core
             else if (result == RESULT_NOT_CONFIRMED)
             {
                 _checkKind = CheckKind.None;
-                Set(COLLECT_SEARCH_STATION, result);
+                Set(COLLECT_SEARCH_STATION, RESULT_UNCLEAR);
             }
             else
             {
-                Set(CurrentStage, result);
+                _checkKind = CheckKind.None;
+                Set(COLLECT_SEARCH_STATION, RESULT_UNCLEAR);
             }
         }
 
@@ -306,7 +311,77 @@ namespace AI.Teleop.Core
             string baseInstruction = StageSuffix.Replace(instruction.Trim(), string.Empty);
             baseInstruction = ResultSuffix.Replace(baseInstruction, string.Empty).Trim();
             string normalizedStage = NormalizeToken(stage);
+            ValidateStageResult(normalizedStage, vlmResult);
+            bool serveInstruction = baseInstruction.StartsWith(
+                "serve customer ", StringComparison.Ordinal);
+            bool collectInstruction = string.Equals(
+                baseInstruction,
+                "collect and return the tray",
+                StringComparison.Ordinal);
+            bool serveStage = normalizedStage == FirstPersonFSMTaskStateMachine.DONE ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_ACQUIRE_TRAY ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_SEARCH_CUSTOMER ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_CHECK_NUMBER ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_TARGET_CONFIRMED ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_APPROACH_CUSTOMER ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_INTERACT ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET;
+            bool collectStage = normalizedStage == FirstPersonFSMTaskStateMachine.DONE ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_SEARCH_EMPTY_TRAY ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_CHECK_EMPTY_TRAY ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_APPROACH_EMPTY_TRAY ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_RECHECK_EMPTY_TRAY ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_SEARCH_STATION ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_CHECK_STATION ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_RETURN_TRAY ||
+                normalizedStage == FirstPersonFSMTaskStateMachine.COLLECT_RECHECK_STATION;
+            if ((!serveInstruction || !serveStage) &&
+                (!collectInstruction || !collectStage))
+            {
+                throw new ArgumentException(
+                    $"FSM 기본 명령과 단계가 맞지 않습니다: {baseInstruction}+{normalizedStage}");
+            }
             return $"{baseInstruction} TASK_STAGE={normalizedStage} VLM_RESULT={vlmResult}";
+        }
+
+        private static void ValidateStageResult(string stage, string result)
+        {
+            bool valid;
+            switch (stage)
+            {
+                case FirstPersonFSMTaskStateMachine.SERVE_ACQUIRE_TRAY:
+                case FirstPersonFSMTaskStateMachine.SERVE_CHECK_NUMBER:
+                case FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET:
+                case FirstPersonFSMTaskStateMachine.COLLECT_CHECK_EMPTY_TRAY:
+                case FirstPersonFSMTaskStateMachine.COLLECT_RECHECK_EMPTY_TRAY:
+                case FirstPersonFSMTaskStateMachine.COLLECT_CHECK_STATION:
+                case FirstPersonFSMTaskStateMachine.COLLECT_RECHECK_STATION:
+                    valid = result == FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+                    break;
+                case FirstPersonFSMTaskStateMachine.SERVE_SEARCH_CUSTOMER:
+                    valid = result == FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR ||
+                            result == FirstPersonFSMTaskStateMachine.RESULT_NOT_CONFIRMED;
+                    break;
+                case FirstPersonFSMTaskStateMachine.COLLECT_SEARCH_EMPTY_TRAY:
+                case FirstPersonFSMTaskStateMachine.COLLECT_SEARCH_STATION:
+                    valid = result == FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+                    break;
+                case FirstPersonFSMTaskStateMachine.SERVE_TARGET_CONFIRMED:
+                case FirstPersonFSMTaskStateMachine.SERVE_APPROACH_CUSTOMER:
+                case FirstPersonFSMTaskStateMachine.SERVE_INTERACT:
+                case FirstPersonFSMTaskStateMachine.COLLECT_APPROACH_EMPTY_TRAY:
+                case FirstPersonFSMTaskStateMachine.COLLECT_RETURN_TRAY:
+                case FirstPersonFSMTaskStateMachine.DONE:
+                    valid = result == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED;
+                    break;
+                default:
+                    throw new ArgumentException($"지원하지 않는 FSM 단계입니다: {stage}");
+            }
+            if (!valid)
+            {
+                throw new ArgumentException(
+                    $"Unity FSM에서 만들 수 없는 단계/판정 조합입니다: {stage}+{result}");
+            }
         }
 
         private static string NormalizeToken(string value)

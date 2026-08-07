@@ -32,8 +32,11 @@ namespace Scripts.ServeMode
         [SerializeField] private float _rolloutWallClockCapSeconds = 180f;
 
         private readonly List<TeleopEvalResult> _results = new List<TeleopEvalResult>();
+        private Coroutine _activeRollout;
+        private float _batchStartedRealtime;
 
         public bool IsRunning { get; private set; }
+        public int CompletedCount => _results.Count;
         public string LastReportPath { get; private set; } = string.Empty;
 
         public void Configure(TeleopEvalRunner runner, int rolloutCount, string outputPath)
@@ -48,6 +51,27 @@ namespace Scripts.ServeMode
             return StartCoroutine(RunBatch());
         }
 
+        public void StopBatch(string reason = "stopped_by_user")
+        {
+            if (!IsRunning)
+            {
+                return;
+            }
+            if (_activeRollout != null)
+            {
+                StopCoroutine(_activeRollout);
+                _activeRollout = null;
+            }
+            _runner?.AbortRollout();
+            StopAllCoroutines();
+            IsRunning = false;
+            WriteReport(Mathf.Max(0f,
+                Time.realtimeSinceStartup - _batchStartedRealtime));
+            Debug.LogWarning(
+                $"[EvalBatch] stopped: reason={reason}, completed={_results.Count}/{_rolloutCount}",
+                this);
+        }
+
         /// <summary>예약 시드를 순서대로 돌리며 결과를 모은다.</summary>
         public IEnumerator RunBatch()
         {
@@ -59,7 +83,7 @@ namespace Scripts.ServeMode
 
             IsRunning = true;
             _results.Clear();
-            float batchStarted = Time.realtimeSinceStartup;
+            _batchStartedRealtime = Time.realtimeSinceStartup;
             Debug.Log($"[EvalBatch] 시작 — {_rolloutCount}회, 시드 {RESERVED_SEED_BASE} ~ {RESERVED_SEED_BASE + _rolloutCount - 1}");
 
             for (int i = 0; i < _rolloutCount; i++)
@@ -72,7 +96,7 @@ namespace Scripts.ServeMode
                 // 롤아웃의 예외가 배치 코루틴까지 함께 죽여 남은 시드가 통째로 사라지고 리포트도
                 // 생성되지 않는다(2026-07-30 A/B 시도에서 22분간 정지 후 리포트 없음).
                 // 분리하면 예외는 자식만 끝내고, 아래 벽시계 상한이 배치를 계속 진행시킨다.
-                Coroutine rollout = StartCoroutine(
+                _activeRollout = StartCoroutine(
                     _runner.RunRollout(seed, r => { captured = r; done = true; }));
 
                 // 벽시계 상한 — 러너 내부의 모든 대기(주문·조리·타임아웃)의 합에 여유를 더한 값이다.
@@ -85,7 +109,7 @@ namespace Scripts.ServeMode
 
                 if (!done)
                 {
-                    StopCoroutine(rollout);
+                    StopCoroutine(_activeRollout);
                     _runner.AbortRollout();   // 추론을 확실히 정지시켜 다음 롤아웃이 오염되지 않게 한다
                     captured = new TeleopEvalResult
                     {
@@ -100,6 +124,8 @@ namespace Scripts.ServeMode
                     };
                     Debug.LogError($"[EvalBatch] seed={seed} {captured.detail}");
                 }
+
+                _activeRollout = null;
 
                 _results.Add(captured);
                 Debug.Log(
@@ -124,7 +150,7 @@ namespace Scripts.ServeMode
             }
 
             IsRunning = false;
-            WriteReport(Time.realtimeSinceStartup - batchStarted);
+            WriteReport(Time.realtimeSinceStartup - _batchStartedRealtime);
         }
 
         // ──────────────────────────────────────────
@@ -256,6 +282,8 @@ namespace Scripts.ServeMode
                 sb.Append($"\"targetTrayHoldSeconds\": {Num(r.targetTrayHoldSeconds)}, ");
                 string matDistance = float.IsInfinity(r.minDistanceToServingMat) ? "null" : Num(r.minDistanceToServingMat);
                 sb.Append($"\"minDistanceToMat\": {matDistance}, \"interactFires\": {r.interactFires}, ");
+                sb.Append($"\"interactionRecoveryAttempts\": {r.interactionRecoveryAttempts}, ");
+                sb.Append($"\"interactionRecoverySuccesses\": {r.interactionRecoverySuccesses}, ");
                 sb.Append($"\"cookWaitSeconds\": {Num(r.cookWaitSeconds)}, ");
                 // 발화 시점 스냅샷 — minDistance(전체 최소)와 달리 "누른 순간"의 상태다.
                 sb.Append($"\"firesHoldingTargetTray\": {r.firesHoldingTargetTray}, ");

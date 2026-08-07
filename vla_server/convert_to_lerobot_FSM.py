@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 import convert_to_lerobot as legacy
 from FSM_task_contract import compose_step_task, relabel_fsm_steps
@@ -35,6 +37,7 @@ DEFAULT_MODEL_INPUT_SIZE = legacy.DEFAULT_MODEL_INPUT_SIZE
 HINT_VOCABULARY = legacy.HINT_VOCABULARY
 IMAGE_KEY = legacy.IMAGE_KEY
 STATE_CHANNELS = legacy.STATE_CHANNELS
+INFERENCE_JPEG_QUALITY = 85
 
 
 def iter_episode_dirs(roots: list[Path]):
@@ -86,7 +89,24 @@ def validate_fsm_episode(manifest: dict, steps: list[dict]) -> Counter:
     return stages
 
 
-def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int) -> tuple[int, Counter]:
+def to_fsm_model_input(
+    image: Image.Image, image_size: int, jpeg_quality: int
+) -> np.ndarray:
+    """Unity 추론과 같이 512x288에서 JPEG 왕복한 뒤 256x256으로 줄인다."""
+    with io.BytesIO() as buffer:
+        image.save(buffer, format="JPEG", quality=jpeg_quality)
+        buffer.seek(0)
+        with Image.open(buffer) as decoded:
+            return legacy.to_model_input(decoded.convert("RGB"), image_size)
+
+
+def convert_episode(
+    dataset,
+    episode_dir: Path,
+    manifest: dict,
+    image_size: int,
+    jpeg_quality: int = INFERENCE_JPEG_QUALITY,
+) -> tuple[int, Counter]:
     steps, _ = load_fsm_episode(episode_dir, manifest)
     stage_counts = validate_fsm_episode(manifest, steps)
     width = int(manifest["imageWidth"])
@@ -102,7 +122,7 @@ def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int)
         image = legacy.decode_frame(episode_dir / relative, width, height)
         dataset.add_frame(
             {
-                IMAGE_KEY: legacy.to_model_input(image, image_size),
+                IMAGE_KEY: to_fsm_model_input(image, image_size, jpeg_quality),
                 "observation.state": legacy.vector_from(
                     step["observation"], STATE_CHANNELS
                 ),
@@ -155,6 +175,7 @@ def convert(
     since: str | None,
     dry_run: bool,
     camera_stable_id: str = DEFAULT_CAMERA_STABLE_ID,
+    jpeg_quality: int = INFERENCE_JPEG_QUALITY,
 ) -> int:
     selected, skipped, task_counts, stage_counts = select_episodes(
         roots, since, camera_stable_id
@@ -192,9 +213,12 @@ def convert(
     for index, (episode_dir, manifest, _) in enumerate(selected, start=1):
         try:
             frames, episode_stages = convert_episode(
-                dataset, episode_dir, manifest, image_size
+                dataset, episode_dir, manifest, image_size, jpeg_quality
             )
         except Exception as exc:
+            # save_episode 전 실패하면 LeRobot의 임시 버퍼에 앞 에피소드 프레임이
+            # 남는다. 다음 에피소드와 섞이지 않도록 반드시 비운다.
+            dataset.clear_episode_buffer()
             failures.append((episode_dir.name, f"{type(exc).__name__}: {exc}"))
             print(f"  [{index}/{len(selected)}] FSM 실패 {episode_dir.name} — {exc}")
             continue
@@ -204,6 +228,10 @@ def convert(
             f"  [{index}/{len(selected)}] {episode_dir.name} "
             f"{frames} 프레임 '{manifest['normalizedInstruction']}'"
         )
+
+    # LeRobot 0.4.x는 명시적으로 finalize해야 parquet 메타데이터를 기록한다.
+    # 이 호출이 없으면 변환 직후 같은 경로를 학습기가 다시 열 수 없다.
+    dataset.finalize()
 
     print(
         f"\n[FSM 완료] 에피소드 {len(selected) - len(failures)}편 / "
@@ -234,6 +262,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo-id", default="local/unity_first_person_FSM"
     )
     parser.add_argument("--image-size", type=int, default=DEFAULT_MODEL_INPUT_SIZE)
+    parser.add_argument(
+        "--jpeg-quality",
+        type=int,
+        default=INFERENCE_JPEG_QUALITY,
+        choices=range(1, 101),
+        metavar="1..100",
+        help="Unity 추론 CaptureJpg와 맞출 JPEG 품질(기본 85)",
+    )
     parser.add_argument("--since", default=None)
     parser.add_argument(
         "--camera-stable-id",
@@ -261,6 +297,7 @@ def main(argv=None) -> int:
         args.since,
         args.dry_run,
         args.camera_stable_id,
+        args.jpeg_quality,
     )
 
 

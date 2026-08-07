@@ -2160,3 +2160,53 @@
   | interact 손실 타깃 | `0.05 / 0.95` | **V2 변경** |
 
 - **SmolVLA 비교 시 고정할 변인**: 공정한 단일 모델 비교를 하려면 데이터셋, seed, steps, batch, 힌트 비율, interact 라벨 처리와 양성 가중 방식을 맞추거나, 맞출 수 없는 모델 고유 손실은 차이로 명시해야 한다. 현재 X-VLA V2는 “스무딩만 바꾼 기본 레시피”가 아니라 **`hint_keep_prob 0.3→0.9`와 interact 가중 라벨 스무딩을 함께 바꾼 실험**이다.
+
+---
+
+## 🧩 1단계: 1인칭 VLM–VLA 학습 데이터 자동 라벨 녹화 씬
+
+- **사용자 지시 원문**: “씬 하나 더 만들어서 바꿔. 원래 있던 ServeMode 씬 복사해서 우리 파이프라인대로 녹화할 수 있도록 바꾸자.”, “저거를 수동키로 입력해야 한다고? 알아서 입력되게는 못해?”, “지금 학습데이터 찍으려는데 VLM 호출이 필요해?”, “아 알겠다 수정해.”
+- **ADR 요약**: 학습 데이터 녹화 시점에는 실제 VLM을 호출하지 않는다. 사람은 기존 이동·시점·상호작용 조작만 수행하고, Unity 전용 oracle 라벨러가 1인칭 화면 중앙의 실제 번호 배지 후보를 추적하여 주문 번호를 정답 생성에만 비교한다. 이 결과로 FSM 단계와 `TARGET_CONFIRMED`, `TARGET_NOT_CONFIRMED`, `TARGET_UNCLEAR`를 자동 기록한다. 실제 추론에서는 이 oracle을 제거하고 같은 세 값을 VLM 출력으로 대체한다. 내부 고객 ID·정답 좌표·방향 힌트는 VLA 입력에 넣지 않는다.
+
+### 🕒 [2026-08-03 15:05] - 1인칭 자동 라벨 학습 데이터 녹화 파이프라인 구현
+
+- **변경 목적**: 기존 `ServeMode`는 보존하면서 복사 씬에서 1인칭 RGB 사람 시연을 수집하고, 별도 키 입력이나 온라인 VLM 호출 없이 문서의 FSM/VLM 조건을 프레임별 학습 입력으로 기록한다.
+- **수정/추가된 파일**:
+  - [FirstPersonVlmVlaRecording.unity](file:///C:/mainproject/Assets/_Project/Scenes/FirstPersonVlmVlaRecording.unity) (신규)
+  - [FirstPersonVlmVlaTeleopConfig.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/AI/Teleop/FirstPersonVlmVlaTeleopConfig.asset) (신규)
+  - [FirstPersonVlmVlaRecordingSceneBuilder.cs](file:///C:/mainproject/Assets/_Project/Editor/FirstPersonVlmVlaRecordingSceneBuilder.cs) (신규)
+  - [FirstPersonPipelineStateMachine.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/FirstPersonPipelineStateMachine.cs) (신규)
+  - [FirstPersonPipelineAutoLabeler.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/FirstPersonPipelineAutoLabeler.cs) (신규)
+  - [FirstPersonPipelineStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonPipelineStateMachineTests.cs) (신규)
+  - [ServeModeTeleopConfig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/ServeModeTeleopConfig.cs) (수정)
+  - [TeleopDatasetDtos.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TeleopDatasetDtos.cs) (수정)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [TeleopReplayPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopReplayPlayer.cs) (수정)
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정)
+  - [convert_to_lerobot.py](file:///C:/mainproject/vla_server/convert_to_lerobot.py) (수정)
+- **세부 변경점**:
+  - 복사 씬의 전용 설정을 `FirstPerson`과 자동 파이프라인 라벨 사용으로 고정하고, Recorder·TaskTracker·ReplayPlayer가 이 설정을 공유하도록 배선했다.
+  - 번호 배지가 화면 중앙에 0.5초 유지되면 Unity가 실제 주문 번호와 비교하여 긍정·부정·불확실 라벨을 자동 생성한다. 확정 손님을 놓치면 `RECHECK_TARGET`으로 자동 복귀한다.
+  - 서빙 트레이 획득과 실제 `Serve` 상호작용 결과를 관찰하여 `ACQUIRE_SERVING_TRAY → SEARCH_CUSTOMER → CHECK_NUMBER → TARGET_CONFIRMED → APPROACH_CUSTOMER → SERVE → DONE` 전이를 기록한다.
+  - `steps.jsonl`에 `vlmResult`를 추가하고, 새 녹화에서는 방향 힌트를 `unavailable`로 기록하여 정답 방향 누수를 차단했다.
+  - LeRobot 변환 시 각 프레임의 task 문자열에 `TASK_STAGE=... VLM_RESULT=...`를 붙여 실제 VLA 조건 입력으로 사용한다. 구형 데이터는 기존 고정 instruction을 유지한다.
+- **검증**:
+  - Unity 6000.3.19f1 배치 컴파일 및 씬 생성 성공, 컴파일 오류 0건.
+  - 새 씬에서 전용 설정 참조 3곳과 자동 라벨러 참조 1곳을 확인했고, 원본 `ServeMode`에는 자동 라벨러 참조가 추가되지 않았다.
+  - `FirstPersonPipelineStateMachineTests` EditMode 테스트 3/3 통과.
+  - Python 문법 검사 및 프레임별 `TASK_STAGE`/`VLM_RESULT` 조합 회귀 검사 통과.
+
+### 🕒 [2026-08-03 15:12] - 1인칭 데이터셋 저장 루트 완전 분리
+
+- **변경 목적**: 새 1인칭 학습 데이터가 기존 `ServeModeTeleopDataset`의 3인칭·과거 에피소드와 같은 `Serve` 폴더에 섞이지 않도록 저장 루트를 분리한다.
+- **수정된 파일**:
+  - [FirstPersonVlmVlaTeleopConfig.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/AI/Teleop/FirstPersonVlmVlaTeleopConfig.asset) (수정)
+  - [FirstPersonVlmVlaRecordingSceneBuilder.cs](file:///C:/mainproject/Assets/_Project/Editor/FirstPersonVlmVlaRecordingSceneBuilder.cs) (수정)
+  - [ServeModeTeleopConfig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/ServeModeTeleopConfig.cs) (수정)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+- **세부 변경점**:
+  - 새 씬 전용 `_datasetRootOverride`를 `FirstPersonVlmVlaDataset`으로 지정했다.
+  - 상대 저장 루트는 `Application.persistentDataPath` 아래에서 해석하게 하여 컴퓨터별 절대 경로를 에셋에 저장하지 않도록 했다.
+  - 기존 설정의 override는 계속 비어 있으므로 기존 데이터는 종전 `ServeModeTeleopDataset`에 저장된다.
+- **최종 경로**: `C:/Users/USER/AppData/LocalLow/DefaultCompany/mainproject/FirstPersonVlmVlaDataset/Serve`
+- **검증**: Unity 배치 컴파일 및 씬 재배선 성공, 컴파일 오류 0건. 기존 설정은 빈 override, 새 설정은 분리된 override임을 직렬화 에셋에서 확인했다.

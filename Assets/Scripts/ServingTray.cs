@@ -73,6 +73,9 @@ namespace Scripts
         /// </summary>
         public bool TakenFromServingMat { get; set; }
 
+        /// <summary>현재 트레이에 음식이 하나라도 적재되어 있는지 반환한다.</summary>
+        public bool HasLoadedItems => HasAnyLoadedItem();
+
         private Player_ItemPickup _itemPickup;
         private Actor _playerActor; // F키 입력부가 공용 함수(TryLoadFrom/TryServeFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;

@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -77,6 +79,8 @@ DEFAULT_HINT_KEEP_PROB = 0.30  # 정답 힌트 30% / unavailable 70% (§4)
 # 베이스 체크포인트의 저장된 전처리기 실측값. config.json의 tokenizer_max_length(1024)와 다르며,
 # 실제 파이프라인이 쓰는 것은 이쪽이다(1024로 토큰화하면 max_len_seq=512를 넘겨 죽는다).
 TOKENIZER_MAX_LENGTH = 50
+TRAINING_STATE_FILENAME = "training_state_latest.pt"
+TRAINING_STATE_META_FILENAME = "training_state_latest.json"
 
 
 # ──────────────────────────────────────────────
@@ -215,10 +219,141 @@ def assert_dataset_contract(dataset) -> None:
 
 
 # ──────────────────────────────────────────────
-# 체크포인트 저장 (§7.5)
+# 체크포인트 저장·재개 (§7.5)
 # ──────────────────────────────────────────────
 
-def save_checkpoint(output_dir: Path, step: int, policy, preprocessor, postprocessor, run_meta: dict) -> Path:
+def checkpoint_step(checkpoint_dir: Path) -> int:
+    """검증된 ``step_XXXXXX`` 디렉터리에서 전역 step을 읽는다."""
+    name = checkpoint_dir.name
+    if not name.startswith("step_") or not name[5:].isdigit():
+        raise ValueError(f"체크포인트 디렉터리 이름이 잘못됐다: {checkpoint_dir}")
+    step = int(name[5:])
+
+    meta_path = checkpoint_dir / "train_meta.json"
+    if not meta_path.is_file() or not (checkpoint_dir / "model.safetensors").is_file():
+        raise ValueError(f"불완전한 체크포인트다: {checkpoint_dir}")
+    meta_step = int(json.loads(meta_path.read_text(encoding="utf-8"))["step"])
+    if meta_step != step:
+        raise ValueError(
+            f"체크포인트 step 불일치: directory={step}, train_meta={meta_step}"
+        )
+    return step
+
+
+def find_latest_checkpoint(output_dir: Path, max_step: int | None = None) -> Path | None:
+    """완전히 저장된 checkpoint 중 목표 step을 넘지 않는 최신 항목을 찾는다."""
+    if not output_dir.is_dir():
+        return None
+
+    candidates: list[tuple[int, Path]] = []
+    for path in output_dir.glob("step_*"):
+        if not path.is_dir():
+            continue
+        try:
+            step = checkpoint_step(path)
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if max_step is None or step <= max_step:
+            candidates.append((step, path))
+    return max(candidates, default=(0, None), key=lambda item: item[0])[1]
+
+
+def resolve_resume_checkpoint(args, output_dir: Path) -> Path | None:
+    if args.resume_from is not None:
+        checkpoint = Path(args.resume_from)
+        checkpoint_step(checkpoint)
+        return checkpoint
+    if args.auto_resume:
+        return find_latest_checkpoint(output_dir, max_step=args.steps)
+    return None
+
+
+def save_training_state(
+    output_dir: Path,
+    step: int,
+    optimizer,
+    scheduler,
+    rng: random.Random,
+) -> None:
+    """재개에 필요한 큰 optimizer 상태는 checkpoint마다 복제하지 않고 최신본 하나만 둔다.
+
+    임시 파일을 먼저 쓴 뒤 교체하므로 Modal Volume commit 도중 선점돼도 직전 커밋이 남는다.
+    """
+    state = {
+        "step": step,
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict() if scheduler is not None else None,
+        "torch_rng_state": torch.get_rng_state(),
+        "cuda_rng_state_all": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+        "numpy_rng_state": np.random.get_state(),
+        "python_rng_state": rng.getstate(),
+    }
+    state_path = output_dir / TRAINING_STATE_FILENAME
+    state_tmp = output_dir / f".{TRAINING_STATE_FILENAME}.tmp"
+    torch.save(state, state_tmp)
+    os.replace(state_tmp, state_path)
+
+    meta_path = output_dir / TRAINING_STATE_META_FILENAME
+    meta_tmp = output_dir / f".{TRAINING_STATE_META_FILENAME}.tmp"
+    meta_tmp.write_text(json.dumps({"step": step}, indent=2), encoding="utf-8")
+    os.replace(meta_tmp, meta_path)
+
+
+def restore_training_state(
+    output_dir: Path,
+    expected_step: int,
+    optimizer,
+    scheduler,
+    rng: random.Random,
+) -> bool:
+    """최신 전체 학습 상태가 모델 checkpoint와 같은 step일 때만 복원한다."""
+    state_path = output_dir / TRAINING_STATE_FILENAME
+    meta_path = output_dir / TRAINING_STATE_META_FILENAME
+    if not state_path.is_file() or not meta_path.is_file():
+        return False
+    try:
+        saved_step = int(json.loads(meta_path.read_text(encoding="utf-8"))["step"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if saved_step != expected_step:
+        return False
+
+    state = torch.load(state_path, map_location="cpu", weights_only=False)
+    if int(state.get("step", -1)) != expected_step:
+        return False
+    optimizer.load_state_dict(state["optimizer"])
+    if scheduler is not None and state.get("scheduler") is not None:
+        scheduler.load_state_dict(state["scheduler"])
+    torch.set_rng_state(state["torch_rng_state"])
+    if torch.cuda.is_available() and state.get("cuda_rng_state_all") is not None:
+        torch.cuda.set_rng_state_all(state["cuda_rng_state_all"])
+    if state.get("numpy_rng_state") is not None:
+        np.random.set_state(state["numpy_rng_state"])
+    if state.get("python_rng_state") is not None:
+        rng.setstate(state["python_rng_state"])
+    return True
+
+
+def fast_forward_scheduler(scheduler, step: int) -> None:
+    """구형 모델-only checkpoint를 재개할 때 LR만 기존 전역 step에 맞춘다."""
+    if scheduler is None or step <= 0:
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        scheduler.step(step)
+
+
+def save_checkpoint(
+    output_dir: Path,
+    step: int,
+    policy,
+    preprocessor,
+    postprocessor,
+    run_meta: dict,
+    optimizer=None,
+    scheduler=None,
+    rng: random.Random | None = None,
+) -> Path:
     """정책과 전·후처리기를 **함께** 저장한다.
 
     가중치만 올리면 `serve_xvla.load_policy`가 같은 경로에서 읽는 정규화 통계가 딸려오지
@@ -233,6 +368,8 @@ def save_checkpoint(output_dir: Path, step: int, policy, preprocessor, postproce
     (ckpt_dir / "train_meta.json").write_text(
         json.dumps({**run_meta, "step": step}, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    if optimizer is not None and rng is not None:
+        save_training_state(output_dir, step, optimizer, scheduler, rng)
     return ckpt_dir
 
 
@@ -240,7 +377,12 @@ def save_checkpoint(output_dir: Path, step: int, policy, preprocessor, postproce
 # 학습 루프
 # ──────────────────────────────────────────────
 
-def train(args, on_checkpoint=None) -> None:
+def train(
+    args,
+    on_checkpoint=None,
+    dataset_validator=None,
+    batch_transform=None,
+) -> None:
     """`on_checkpoint(path, step)`은 체크포인트가 저장될 때마다 호출된다.
 
     Modal 실행에서 Volume을 커밋하는 용도다 — 커밋하지 않으면 컨테이너가 중간에 죽었을 때
@@ -265,7 +407,8 @@ def train(args, on_checkpoint=None) -> None:
         root=args.dataset_root,
         delta_timestamps=delta_timestamps,
     )
-    assert_dataset_contract(dataset)
+    validator = dataset_validator or assert_dataset_contract
+    validator(dataset)
 
     pos_weight = args.pos_weight if args.pos_weight is not None else compute_pos_weight(dataset)
     print(
@@ -273,18 +416,34 @@ def train(args, on_checkpoint=None) -> None:
         f"청크 {chunk_size} / pos_weight {pos_weight:.1f}"
     )
 
+    output_dir = Path(args.output_dir)
+    resume_checkpoint = resolve_resume_checkpoint(args, output_dir)
+    start_step = checkpoint_step(resume_checkpoint) if resume_checkpoint is not None else 0
+    if start_step > args.steps:
+        raise ValueError(f"재개 step {start_step}이 목표 step {args.steps}보다 크다")
+    if resume_checkpoint is not None:
+        print(
+            f"[train] RESUME checkpoint={resume_checkpoint} / "
+            f"start_step={start_step} / target_step={args.steps}",
+            flush=True,
+        )
+
     # 2) 정책 + 전후처리기.
     #    전처리기는 **베이스에 저장된 파이프라인을 로드**하고 정규화기만 우리 것으로 덮어쓴다.
     #    config만 보고 새로 조립하면 안 된다 — 베이스는 config(1024)와 저장된 토크나이저(50)의
     #    길이가 달라서, 새로 조립하면 시퀀스가 max_len_seq를 넘겨 죽는다.
     #    정규화기는 반드시 갈아끼운다 — 베이스 통계를 물려받으면 ②의 MEAN_STD가 남의 눈금이 된다.
     cfg = build_policy_config(args.base, args.device, pos_weight)
+    processor_pretrained_path = args.base
+    if resume_checkpoint is not None:
+        cfg.pretrained_path = str(resume_checkpoint)
+        processor_pretrained_path = str(resume_checkpoint)
     policy = make_policy(cfg, ds_meta=dataset.meta)
 
     processor_features = build_processor_features(dataset)
     preprocessor, postprocessor = make_pre_post_processors(
         policy_cfg=policy.config,
-        pretrained_path=args.base,
+        pretrained_path=processor_pretrained_path,
         preprocessor_overrides={
             "device_processor": {"device": args.device},
             "normalizer_processor": {
@@ -306,6 +465,26 @@ def train(args, on_checkpoint=None) -> None:
     scheduler_preset = cfg.get_scheduler_preset()
     scheduler = scheduler_preset.build(optimizer, args.steps) if scheduler_preset else None
 
+    restored_full_state = False
+    if resume_checkpoint is not None:
+        restored_full_state = restore_training_state(
+            output_dir, start_step, optimizer, scheduler, rng
+        )
+        if restored_full_state:
+            print(
+                f"[train] optimizer/scheduler/RNG 상태를 {start_step} step에서 복원했습니다.",
+                flush=True,
+            )
+        else:
+            # 2026-08-05 이전 checkpoint에는 optimizer 상태가 없다. 모델은 그대로 이어 쓰되
+            # warmup을 다시 시작하지 않도록 scheduler를 전역 step에 맞춘다.
+            fast_forward_scheduler(scheduler, start_step)
+            print(
+                f"[train] 구형 checkpoint: 모델은 {start_step} step부터 이어 쓰고 "
+                "optimizer는 새로 시작하며 LR scheduler만 해당 step으로 맞췄습니다.",
+                flush=True,
+            )
+
     dataloader = torch.utils.data.DataLoader(
         dataset,
         batch_size=args.batch_size,
@@ -316,7 +495,6 @@ def train(args, on_checkpoint=None) -> None:
         prefetch_factor=2 if args.num_workers > 0 else None,
     )
 
-    output_dir = Path(args.output_dir)
     run_meta = {
         "base_checkpoint": args.base,
         "dataset_repo_id": args.repo_id,
@@ -325,9 +503,12 @@ def train(args, on_checkpoint=None) -> None:
         "chunk_size": chunk_size,
         "pos_weight": pos_weight,
         "hint_keep_prob": args.hint_keep_prob,
+        "visual_hint_token_omitted": args.omit_visual_hint_token,
         "normalization_mapping": {k: str(v) for k, v in cfg.normalization_mapping.items()},
         "action_mode": ACTION_MODE_NAME,
         "seed": args.seed,
+        "resumed_from": str(resume_checkpoint) if resume_checkpoint is not None else None,
+        "full_training_state_restored": restored_full_state,
     }
 
     autocast_dtype = {"off": None, "bf16": torch.bfloat16}[args.amp]
@@ -350,7 +531,7 @@ def train(args, on_checkpoint=None) -> None:
 
     accum = {"loss": 0.0, "continuous_loss": 0.0, "interact_loss": 0.0, "grad_norm": 0.0, "n": 0}
 
-    step = 0
+    step = start_step
     started = time.perf_counter()
     window_started = started
     while step < args.steps:
@@ -358,10 +539,20 @@ def train(args, on_checkpoint=None) -> None:
             if step >= args.steps:
                 break
 
-            # ③ 힌트 합성 — 토큰화 **전에** task 문자열을 바꿔야 한다.
-            batch["task"] = compose_task_strings(
-                batch["task"], batch["visual_hint"].flatten().tolist(), args.hint_keep_prob, rng
-            )
+            # 프로젝트별 레거시 라벨 보정은 원본/변환 데이터셋을 수정하지 않고,
+            # 전처리 직전의 학습 배치에만 적용한다.
+            if batch_transform is not None:
+                batch = batch_transform(batch)
+
+            # 일반 모델만 방향 힌트를 합성한다. FSM 데이터셋의 task에는 이미
+            # TASK_STAGE/VLM_RESULT가 완성되어 있으므로 한 글자도 덧붙이지 않는다.
+            if not args.omit_visual_hint_token:
+                batch["task"] = compose_task_strings(
+                    batch["task"],
+                    batch["visual_hint"].flatten().tolist(),
+                    args.hint_keep_prob,
+                    rng,
+                )
             batch = preprocessor(batch)
 
             if autocast_dtype is not None:
@@ -413,16 +604,37 @@ def train(args, on_checkpoint=None) -> None:
                 accum = {k: 0.0 for k in accum}
                 window_started = now
             if step % args.save_every == 0:
-                path = save_checkpoint(output_dir, step, policy, preprocessor, postprocessor, run_meta)
+                path = save_checkpoint(
+                    output_dir,
+                    step,
+                    policy,
+                    preprocessor,
+                    postprocessor,
+                    run_meta,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    rng=rng,
+                )
                 print(f"[train] 체크포인트 저장: {path}", flush=True)
                 if on_checkpoint is not None:
                     on_checkpoint(path, step)
 
-    path = save_checkpoint(output_dir, step, policy, preprocessor, postprocessor, run_meta)
+    path = save_checkpoint(
+        output_dir,
+        step,
+        policy,
+        preprocessor,
+        postprocessor,
+        run_meta,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        rng=rng,
+    )
     total = time.perf_counter() - started
+    trained_steps = step - start_step
     print(
         f"\n[train] 학습 종료 — {step} step / {format_elapsed(total)} / "
-        f"평균 {step / total:.2f} it/s\n"
+        f"이번 실행 평균 {trained_steps / total:.2f} it/s\n"
         f"[train] 최종 체크포인트: {path}\n"
         f"[train] 지표 이력: {metrics_path}",
         flush=True,
@@ -452,12 +664,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-every", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5_000)
     parser.add_argument(
+        "--resume-from",
+        type=Path,
+        default=None,
+        help="지정한 step_XXXXXX checkpoint에서 모델과 가능한 학습 상태를 재개한다",
+    )
+    parser.add_argument(
+        "--auto-resume",
+        action="store_true",
+        help="output-dir의 최신 완전한 checkpoint를 자동 선택한다",
+    )
+    parser.add_argument(
         "--hint-keep-prob", type=float, default=DEFAULT_HINT_KEEP_PROB,
         help="§4 정답 힌트 유지 비율 (나머지는 unavailable)",
     )
     parser.add_argument(
         "--pos-weight", type=float, default=None,
         help="§2.1 BCE pos_weight. 생략하면 데이터셋에서 재계산한다",
+    )
+    parser.add_argument(
+        "--omit-visual-hint-token",
+        action="store_true",
+        help="task 문자열을 그대로 사용한다(FSM 전용 진입점이 자동 설정)",
     )
     # TODO(§7.7 미결): 녹화는 무손실 RGB24, 추론은 JPEG b64라 압축 아티팩트 유무가 다르다.
     #   학습 로더에서 JPEG 왕복을 넣어 정합시켜야 하나 품질 계수가 미확정이다.

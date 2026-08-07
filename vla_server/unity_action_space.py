@@ -56,6 +56,12 @@ def register_unity_action_space() -> None:
         CONTINUOUS_SCALE = 1.0
         INTERACT_SCALE = 1.0
 
+        # interact 라벨 스무딩 폭. 0이면 기존 하드 라벨 동작과 완전히 같다.
+        # 도입 근거(2026-08-02 실측): a4 출력이 0.000/1.000으로만 관측되고 중간 확률이
+        # 한 틱도 없었다. 하드 0/1 타깃의 BCE는 로짓을 ±무한대로 밀기 때문이며, 포화되면
+        # 추론 임계(0.5) 조정이 무력해져 발화 시점을 조율할 수단이 사라진다.
+        LABEL_SMOOTHING = 0.05
+
         def __init__(self):
             super().__init__()
             self.mse = nn.MSELoss()
@@ -86,9 +92,32 @@ def register_unity_action_space() -> None:
             pos_weight = torch.as_tensor(
                 float(self.POS_WEIGHT), device=pred.device, dtype=pred.dtype
             )
-            interact_loss = nn.functional.binary_cross_entropy_with_logits(
-                pred[:, :, INTERACT_IDX], target[:, :, INTERACT_IDX], pos_weight=pos_weight
-            ) * self.INTERACT_SCALE
+
+            # 라벨 스무딩 + 불균형 보정 — 역할을 분리한다.
+            #
+            # `binary_cross_entropy_with_logits(..., pos_weight=w)`에 스무딩된 타깃을 그대로
+            # 넘기면 안 된다. PyTorch는 pos_weight를 **타깃의 양성 성분**에 곱하므로, 음성
+            # 프레임의 타깃 eps(0.05)까지 "5% 양성"으로 가중된다. 그러면 음성 프레임의 최적
+            # sigmoid가 w·eps / (w·eps + 1-eps) = 0.73(w=51.46 기준)이 되어 발화 임계 0.5를
+            # 넘는다 — 누르면 안 되는 프레임을 누르도록 학습시키는 셈이다.
+            #
+            # 따라서 BCE에는 pos_weight를 넘기지 않고, **원래 하드 라벨**로 정한 샘플 가중치를
+            # 손실에 곱한다. 결과적으로 음성 최적 = eps, 양성 최적 = 1-eps로 수렴하고
+            # 클래스 불균형 보정은 종전과 동일한 세기로 유지된다.
+            eps = float(self.LABEL_SMOOTHING)
+            hard_target = target[:, :, INTERACT_IDX]
+            interact_target = hard_target * (1.0 - 2.0 * eps) + eps
+
+            interact_element_loss = nn.functional.binary_cross_entropy_with_logits(
+                pred[:, :, INTERACT_IDX],
+                interact_target,
+                reduction="none",
+            )
+            # hard_target이 0이면 1, 1이면 pos_weight가 된다.
+            class_weight = 1.0 + (pos_weight - 1.0) * hard_target
+            interact_loss = (
+                interact_element_loss * class_weight
+            ).mean() * self.INTERACT_SCALE
 
             return {"continuous_loss": continuous_loss, "interact_loss": interact_loss}
 

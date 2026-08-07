@@ -135,6 +135,8 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
     if "fsm" not in args.checkpoint.lower():
         raise SystemExit("FSM 추론 체크포인트 이름에는 FSM이 포함되어야 합니다.")
+    if "v2" in args.checkpoint.lower():
+        raise SystemExit("V2 체크포인트는 FSM 추론 경로에서 사용할 수 없습니다.")
 
     policy, preprocessor, postprocessor = legacy.load_policy(
         args.checkpoint, args.device

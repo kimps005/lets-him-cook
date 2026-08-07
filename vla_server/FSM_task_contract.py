@@ -56,6 +56,30 @@ COLLECT_STAGES = frozenset(
     }
 )
 
+# Unity ``FirstPersonFSMTaskStateMachine``가 실제로 만들 수 있는 조합만 허용한다.
+# 단계 이름과 결과가 각각 유효하더라도 CHECK+CONFIRMED처럼 런타임에 존재하지 않는
+# 조합이면 학습 문자열과 추론 문자열이 달라지므로 변환 시점에 즉시 실패시킨다.
+ALLOWED_STAGE_RESULTS = {
+    "ACQUIRE_SERVING_TRAY": frozenset({RESULT_UNCLEAR}),
+    "SEARCH_CUSTOMER": frozenset({RESULT_UNCLEAR, RESULT_NOT_CONFIRMED}),
+    "CHECK_NUMBER": frozenset({RESULT_UNCLEAR}),
+    "TARGET_CONFIRMED": frozenset({RESULT_CONFIRMED}),
+    "APPROACH_CUSTOMER": frozenset({RESULT_CONFIRMED}),
+    "SERVE": frozenset({RESULT_CONFIRMED}),
+    "RECHECK_TARGET": frozenset({RESULT_UNCLEAR}),
+    # 레거시 수거 300편에는 TARGET_NOT_CONFIRMED가 없다. 실제 VLM의 부정 판정은
+    # Unity FSM에서 TARGET_UNCLEAR로 정규화하므로 학습/추론 계약도 그 한 값만 허용한다.
+    "SEARCH_EMPTY_TRAY": frozenset({RESULT_UNCLEAR}),
+    "CHECK_EMPTY_TRAY": frozenset({RESULT_UNCLEAR}),
+    "APPROACH_EMPTY_TRAY": frozenset({RESULT_CONFIRMED}),
+    "RECHECK_EMPTY_TRAY": frozenset({RESULT_UNCLEAR}),
+    "SEARCH_TRAY_STATION": frozenset({RESULT_UNCLEAR}),
+    "CHECK_TRAY_STATION": frozenset({RESULT_UNCLEAR}),
+    "RETURN_TRAY": frozenset({RESULT_CONFIRMED}),
+    "RECHECK_TRAY_STATION": frozenset({RESULT_UNCLEAR}),
+    "DONE": frozenset({RESULT_CONFIRMED}),
+}
+
 TASK_STAGE_PATTERN = re.compile(r"\s+TASK_STAGE=\S+")
 VLM_RESULT_PATTERN = re.compile(r"\s+VLM_RESULT=\S+")
 
@@ -87,10 +111,34 @@ def compose_fsm_task(instruction: str, stage: str, vlm_result: str) -> str:
         raise ValueError(
             f"지원하지 않는 VLM 결과입니다: {normalized_result or vlm_result!r}"
         )
+    validate_stage_result(normalized_stage, normalized_result)
+    if base.startswith("serve customer "):
+        if normalized_stage not in SERVE_STAGES:
+            raise ValueError(f"서빙 명령에 수거 단계가 들어갔습니다: {normalized_stage}")
+    elif base == "collect and return the tray":
+        if normalized_stage not in COLLECT_STAGES:
+            raise ValueError(f"수거 명령에 서빙 단계가 들어갔습니다: {normalized_stage}")
+    else:
+        raise ValueError(f"지원하지 않는 FSM 기본 명령입니다: {base!r}")
     return (
         f"{base} TASK_STAGE={normalized_stage} "
         f"VLM_RESULT={normalized_result}"
     )
+
+
+def validate_stage_result(stage: str, vlm_result: str) -> None:
+    """Unity FSM이 생성 가능한 단계/판정 조합인지 검증한다."""
+    normalized_stage = normalize_token(stage)
+    normalized_result = normalize_token(vlm_result)
+    allowed = ALLOWED_STAGE_RESULTS.get(normalized_stage)
+    if allowed is None:
+        raise ValueError(f"지원하지 않는 FSM 단계입니다: {normalized_stage or stage!r}")
+    if normalized_result not in allowed:
+        raise ValueError(
+            "Unity FSM에서 만들 수 없는 단계/판정 조합입니다: "
+            f"{normalized_stage}+{normalized_result or vlm_result!r} "
+            f"(허용: {sorted(allowed)})"
+        )
 
 
 def parse_fsm_task(instruction: str) -> tuple[str, str, str]:
@@ -155,13 +203,53 @@ def _relabel_serve(steps: list[dict], events: list[dict], success: bool) -> None
         "TERMINAL": "DONE",
     }
 
-    for step in steps:
+    # 일부 성공 녹화는 레코더가 마지막 상호작용 프레임까지 SEARCH/RECHECK를
+    # 저장했다. 원본을 다시 찍을 수 없으므로 성공 이벤트 직전의 짧은 행동 구간만
+    # Unity FSM의 실제 순서(CHECK -> TARGET_CONFIRMED -> APPROACH -> SERVE)로 복구한다.
+    # 이미 APPROACH/TARGET 경로가 기록된 정상 에피소드는 전혀 바꾸지 않는다.
+    repaired: dict[int, tuple[str, str]] = {}
+    action_indices = [
+        index for index, step in enumerate(steps) if step.get("hasAction", False)
+    ]
+    index_by_frame = {
+        step.get("frameIndex"): index for index, step in enumerate(steps)
+    }
+    for event_frame in sorted(successful_serve_frames):
+        event_index = index_by_frame.get(event_frame)
+        if event_index is None:
+            continue
+        previous_actions = [index for index in action_indices if index < event_index]
+        previous_stage = ""
+        if previous_actions:
+            previous_stage = normalize_token(steps[previous_actions[-1]].get("taskStage"))
+            previous_stage = legacy_stage_map.get(previous_stage, previous_stage)
+        if previous_stage in {"TARGET_CONFIRMED", "APPROACH_CUSTOMER", "SERVE"}:
+            continue
+
+        window = previous_actions[-7:]
+        if window:
+            check_stage = (
+                "RECHECK_TARGET"
+                if previous_stage == "RECHECK_TARGET"
+                else "CHECK_NUMBER"
+            )
+            repaired[window[0]] = (check_stage, RESULT_UNCLEAR)
+        if len(window) >= 2:
+            repaired[window[1]] = ("TARGET_CONFIRMED", RESULT_CONFIRMED)
+            for index in window[2:]:
+                repaired[index] = ("APPROACH_CUSTOMER", RESULT_CONFIRMED)
+        elif len(window) == 1:
+            repaired[window[0]] = ("TARGET_CONFIRMED", RESULT_CONFIRMED)
+
+    for step_index, step in enumerate(steps):
         frame_index = step.get("frameIndex")
         stage = normalize_token(step.get("taskStage"))
         stage = legacy_stage_map.get(stage, stage)
         result = normalize_token(step.get("vlmResult"))
 
-        if frame_index in successful_serve_frames:
+        if step_index in repaired:
+            stage, result = repaired[step_index]
+        elif frame_index in successful_serve_frames:
             # 레코더는 행동 적용 직전 단계를 저장한다. 실제 성공 serve 이벤트가
             # 같은 프레임에 있으므로 이 프레임의 행동 조건은 SERVE가 맞다.
             stage = "SERVE"
@@ -180,6 +268,7 @@ def _relabel_serve(steps: list[dict], events: list[dict], success: bool) -> None
                 if stage in {"TARGET_CONFIRMED", "APPROACH_CUSTOMER", "SERVE", "DONE"}
                 else RESULT_UNCLEAR
             )
+        validate_stage_result(stage, result)
         step["taskStage"] = stage
         step["vlmResult"] = result
 
@@ -192,7 +281,11 @@ def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> No
         events, "interaction_return_tray"
     )
     tray_confirmed = False
+    tray_check_pending = False
+    tray_needs_recheck = False
     station_confirmed = False
+    station_check_pending = False
+    station_needs_recheck = False
 
     for step in steps:
         frame_index = step.get("frameIndex")
@@ -201,6 +294,7 @@ def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> No
 
         # 향후 새 FSM 레코더가 완전한 라벨을 저장하면 그대로 보존한다.
         if explicit_stage in COLLECT_STAGES and explicit_result in VLM_RESULTS:
+            validate_stage_result(explicit_stage, explicit_result)
             continue
 
         interaction_kind, interaction_succeeded = _interaction(step)
@@ -221,14 +315,30 @@ def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> No
             centered = _has_centered_tray_station(step)
             if return_succeeded:
                 stage, result = "RETURN_TRAY", RESULT_CONFIRMED
+            elif centered and not station_confirmed and not station_check_pending:
+                stage = (
+                    "RECHECK_TRAY_STATION"
+                    if station_needs_recheck
+                    else "CHECK_TRAY_STATION"
+                )
+                result = RESULT_UNCLEAR
+                station_check_pending = True
             elif centered and not station_confirmed:
-                stage, result = "CHECK_TRAY_STATION", RESULT_CONFIRMED
+                stage, result = "RETURN_TRAY", RESULT_CONFIRMED
                 station_confirmed = True
+                station_check_pending = False
+                station_needs_recheck = False
             elif centered:
                 stage, result = "RETURN_TRAY", RESULT_CONFIRMED
             elif station_confirmed:
                 stage, result = "RECHECK_TRAY_STATION", RESULT_UNCLEAR
                 station_confirmed = False
+                station_check_pending = False
+                station_needs_recheck = True
+            elif station_check_pending:
+                stage, result = "RECHECK_TRAY_STATION", RESULT_UNCLEAR
+                station_check_pending = False
+                station_needs_recheck = True
             else:
                 stage, result = "SEARCH_TRAY_STATION", RESULT_UNCLEAR
         else:
@@ -236,17 +346,34 @@ def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> No
             if pickup_succeeded:
                 stage, result = "APPROACH_EMPTY_TRAY", RESULT_CONFIRMED
                 tray_confirmed = True
+            elif centered and not tray_confirmed and not tray_check_pending:
+                stage = (
+                    "RECHECK_EMPTY_TRAY"
+                    if tray_needs_recheck
+                    else "CHECK_EMPTY_TRAY"
+                )
+                result = RESULT_UNCLEAR
+                tray_check_pending = True
             elif centered and not tray_confirmed:
-                stage, result = "CHECK_EMPTY_TRAY", RESULT_CONFIRMED
+                stage, result = "APPROACH_EMPTY_TRAY", RESULT_CONFIRMED
                 tray_confirmed = True
+                tray_check_pending = False
+                tray_needs_recheck = False
             elif centered:
                 stage, result = "APPROACH_EMPTY_TRAY", RESULT_CONFIRMED
             elif tray_confirmed:
                 stage, result = "RECHECK_EMPTY_TRAY", RESULT_UNCLEAR
                 tray_confirmed = False
+                tray_check_pending = False
+                tray_needs_recheck = True
+            elif tray_check_pending:
+                stage, result = "RECHECK_EMPTY_TRAY", RESULT_UNCLEAR
+                tray_check_pending = False
+                tray_needs_recheck = True
             else:
                 stage, result = "SEARCH_EMPTY_TRAY", RESULT_UNCLEAR
 
+        validate_stage_result(stage, result)
         step["taskStage"] = stage
         step["vlmResult"] = result
 

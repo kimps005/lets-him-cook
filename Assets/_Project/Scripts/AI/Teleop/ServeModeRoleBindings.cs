@@ -316,6 +316,13 @@ namespace AI.Teleop
                 return false;
             }
 
+            if (_cookRig.GetComponent<AIWorkerBoundary>() != null ||
+                _teleopWorkerRig.GetComponent<AIWorkerBoundary>() == null)
+            {
+                error = "홀 경계는 TeleopWorkerRig에만 있어야 하며 CookRig에는 없어야 합니다.";
+                return false;
+            }
+
             if (_characterSwap == null ||
                 _characterSwap.ConfiguredCookRig != _cookRig ||
                 _characterSwap.ConfiguredTeleopWorkerRig != _teleopWorkerRig)
@@ -330,6 +337,15 @@ namespace AI.Teleop
 
         private void ApplyRuntimeReferences()
         {
+            // 홀 출입 경계는 역할이 명확히 분리된 Teleop 직원에게만 적용한다.
+            // 모든 AI_Movement에 붙이면 CookRig도 주방 경계 밖(홀)으로 밀려난다.
+            if (_teleopWorkerRig != null &&
+                _cookRig != null &&
+                _teleopWorkerRig != _cookRig)
+            {
+                AIWorkerBoundary.EnsureFor(_teleopWorkerRig);
+            }
+
             if (_teleopWorkerRig != null && _teleopCamera != null)
             {
                 ServeModeReflection.SetField(_teleopWorkerRig, "_aiCamera", _teleopCamera);

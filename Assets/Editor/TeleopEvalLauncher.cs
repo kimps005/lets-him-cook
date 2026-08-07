@@ -137,7 +137,7 @@ namespace Editor
             SetField(runner, "_hintCamera", observation);
 
             Debug.Log($"[EvalLauncher] 조립 완료 — 리그={rig.name}, 카메라={observation.name}, 서버는 " +
-                      "serve_xvla 기본 주소(ws://127.0.0.1:8765/infer)를 사용합니다.");
+                      "serve_xvla_FSM 기본 주소(ws://127.0.0.1:8766/infer)를 사용합니다.");
             return true;
         }
 

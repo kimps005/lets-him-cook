@@ -105,7 +105,7 @@ def verify(repo_id: str = DEFAULT_REPO_ID):
             "action": [i / T.legacy.CONTROL_HZ for i in range(chunk_size)]
         },
     )
-    T.legacy.assert_dataset_contract(dataset)
+    T.assert_fsm_dataset_contract(dataset)
     pos_weight = T.legacy.compute_pos_weight(dataset)
     result = {
         "episodes": dataset.num_episodes,
@@ -173,6 +173,7 @@ def train(
         str(num_workers),
         "--save-every",
         str(save_every),
+        "--auto-resume",
         "--log-every",
         str(log_every),
         "--hint-keep-prob",
@@ -190,7 +191,7 @@ def train(
         print(f"[FSM modal] committed step {step}: {path}", flush=True)
 
     args = T.parse_args(argv)
-    T.legacy.train(args, on_checkpoint=commit_checkpoint)
+    T.train(args, on_checkpoint=commit_checkpoint)
     hf_cache_volume.commit()
 
 

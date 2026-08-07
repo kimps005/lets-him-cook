@@ -20,10 +20,16 @@ namespace Gameplay
         // (vla_spec §3이 명시한 설정-스펙 결합 지점).
         private const int REVERSE_START_NUMBER = 15;
 
+        // 일반 게임의 기존 발급 규칙은 그대로 두고, 데이터 수집 씬에서만 명시적으로
+        // 범위를 설정했을 때 번호를 그 안에서 순환시킨다.
+        private bool _hasConfiguredNumberRange;
+        private int _minimumOrderNumber = 1;
+        private int _maximumOrderNumber = REVERSE_START_NUMBER;
+
         // 번호표 발급기. 정순이면 1부터 +1, 역순이면 15부터 -1
         private int _nextOrderNumber = 1;
 
-        // 역순 발급 여부. 두 자릿수 번호(10~15) 시연 데이터를 모으기 위한 수집 전용 모드다
+        // 역순 발급 여부. 두 자릿수 번호 시연 데이터를 모으기 위한 수집 전용 모드다
         // (vla_spec §7.2 — 두 자릿수 비율 요건). 게임 규칙 자체는 바뀌지 않는다.
         private bool _reverseNumbering;
 
@@ -44,8 +50,34 @@ namespace Gameplay
         /// <summary>새 주문이 접수될 때마다 발행되는 이벤트 — 주문서 HUD가 구독한다.</summary>
         public event System.Action<Order> OrderCreated;
 
-        /// <summary>번호표를 역순(15→1)으로 발급하는 수집 전용 모드인지 여부.</summary>
+        /// <summary>번호표를 설정된 최댓값부터 역순으로 발급하는 수집 전용 모드인지 여부.</summary>
         public bool ReverseNumbering => _reverseNumbering;
+
+        /// <summary>
+        /// 수집 씬용 번호 범위를 설정한다. 이후 번호는 범위 안에서 순환하며,
+        /// 아직 끝나지 않은 주문이 쓰는 번호는 건너뛴다.
+        /// </summary>
+        public bool TryConfigureOrderNumberRange(int minimumInclusive, int maximumInclusive)
+        {
+            if (minimumInclusive < 1 || maximumInclusive < minimumInclusive)
+            {
+                return false;
+            }
+
+            foreach (Order order in _activeOrders)
+            {
+                if (order.Number < minimumInclusive || order.Number > maximumInclusive)
+                {
+                    return false;
+                }
+            }
+
+            _minimumOrderNumber = minimumInclusive;
+            _maximumOrderNumber = maximumInclusive;
+            _hasConfiguredNumberRange = true;
+            ResetOrderNumbering();
+            return true;
+        }
 
         /// <summary>
         /// 번호표 발급 방향을 바꾸고 발급기를 시작값으로 되돌린다.
@@ -68,7 +100,65 @@ namespace Gameplay
         /// <summary>발급기를 현재 모드의 시작 번호로 되돌린다.</summary>
         private void ResetOrderNumbering()
         {
-            _nextOrderNumber = _reverseNumbering ? REVERSE_START_NUMBER : 1;
+            _nextOrderNumber = _reverseNumbering
+                ? (_hasConfiguredNumberRange ? _maximumOrderNumber : REVERSE_START_NUMBER)
+                : (_hasConfiguredNumberRange ? _minimumOrderNumber : 1);
+        }
+
+        private int IssueNextOrderNumber()
+        {
+            if (!_hasConfiguredNumberRange)
+            {
+                int unboundedNumber = _nextOrderNumber;
+                _nextOrderNumber += _reverseNumbering ? -1 : 1;
+                return unboundedNumber;
+            }
+
+            int rangeSize = _maximumOrderNumber - _minimumOrderNumber + 1;
+            for (int attempt = 0; attempt < rangeSize; attempt++)
+            {
+                int candidate = _nextOrderNumber;
+                AdvanceConfiguredOrderNumber();
+
+                bool alreadyActive = false;
+                foreach (Order activeOrder in _activeOrders)
+                {
+                    if (activeOrder.Number == candidate)
+                    {
+                        alreadyActive = true;
+                        break;
+                    }
+                }
+
+                if (!alreadyActive)
+                {
+                    return candidate;
+                }
+            }
+
+            // 수집 씬은 동시 손님 수가 16명보다 작아 이 경로에 들어오지 않는다.
+            // 그래도 범위를 벗어난 번호를 만들지는 않고 원인을 명확히 남긴다.
+            Debug.LogError(
+                $"[OrderManager] 주문 번호 {_minimumOrderNumber}~{_maximumOrderNumber}가 모두 사용 중입니다.");
+            int fallback = _nextOrderNumber;
+            AdvanceConfiguredOrderNumber();
+            return fallback;
+        }
+
+        private void AdvanceConfiguredOrderNumber()
+        {
+            if (_reverseNumbering)
+            {
+                _nextOrderNumber = _nextOrderNumber <= _minimumOrderNumber
+                    ? _maximumOrderNumber
+                    : _nextOrderNumber - 1;
+            }
+            else
+            {
+                _nextOrderNumber = _nextOrderNumber >= _maximumOrderNumber
+                    ? _minimumOrderNumber
+                    : _nextOrderNumber + 1;
+            }
         }
 
         private void Awake()
@@ -104,7 +194,7 @@ namespace Gameplay
             }
         }
 
-        /// <summary>새 아침: 번호표 발급기를 시작 번호로 되돌린다(정순 1 / 역순 15).</summary>
+        /// <summary>새 아침: 번호표 발급기를 현재 범위의 시작 번호로 되돌린다.</summary>
         private void HandleDayStarted()
         {
             ResetOrderNumbering();
@@ -119,9 +209,7 @@ namespace Gameplay
         /// <summary>손님의 다품목 주문(세트메뉴 등)을 접수하고 번호표를 발급해 큐에 넣는다.</summary>
         public Order CreateOrder(IReadOnlyList<MenuItemData> items, Customer customer)
         {
-            // 정순은 증가, 역순은 감소. 하루 손님 수가 시작값(15)을 넘지 않으므로 1 아래로 내려가지 않는다.
-            int issuedNumber = _nextOrderNumber;
-            _nextOrderNumber += _reverseNumbering ? -1 : 1;
+            int issuedNumber = IssueNextOrderNumber();
 
             Order order = new Order(items, customer, issuedNumber);
             _pendingOrders.Enqueue(order);

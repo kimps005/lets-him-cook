@@ -644,7 +644,7 @@ namespace AI.Teleop
                 _config.InstructionTemplateVersion ||
                 _manifest.cookRigStableId != "cook_rig" ||
                 _manifest.teleopWorkerRigStableId != "teleop_worker_rig" ||
-                _manifest.cameraStableId != "teleop_first_person_camera")
+                _manifest.cameraStableId != _config.CameraStableId)
             {
                 error = "manifest의 action/actor/instruction 또는 안정 역할 ID가 현재 설정과 다릅니다.";
                 return false;
@@ -797,19 +797,15 @@ namespace AI.Teleop
         }
 
         /// <summary>
-        /// 데이터셋의 `camera_pitch`(**양수 = 아래**, vla_spec §1.2.2)를 카메라 리그의 의미론적 pitch
-        /// (**양수 = 위**, <see cref="TeleopFirstPersonCameraRig.PitchDegrees"/>)로 변환한다.
+        /// 데이터셋의 `camera_pitch`를 카메라 리그의 의미론적 pitch로 변환한다.
         /// </summary>
         /// <remarks>
-        /// 두 규약의 부호가 반대다. 레코더는 `CameraRig.PitchDegrees`(양수=아래)를 기록하는데
-        /// 리플레이가 구동하는 리그는 양수=위이므로, 시작 자세 복원과 종단 비교 양쪽에서 변환이 필요하다.
-        /// 변환이 없던 동안 리플레이는 **재현이 완벽해도 pitch 오차를 2·|pitch|로 계산**했다 —
-        /// 2026-07-30 실측에서 녹화분 367편 전량이 허용 오차 1°를 통과할 수 없었고(중앙값 47.8°),
-        /// 재생 1편의 보고값 38.406°가 이 부호 오류만으로 소수점까지 재현됐다.
+        /// 현재 schema v3 600편의 레코더와 TeleopFirstPersonCameraRig는 모두 양수=위다.
+        /// 따라서 리플레이에서도 부호를 바꾸지 않는다.
         /// </remarks>
         private static float ToSemanticPitch(float datasetCameraPitch)
         {
-            return -datasetCameraPitch;
+            return datasetCameraPitch;
         }
 
         private void ResetReplayCounters()

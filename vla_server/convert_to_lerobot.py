@@ -12,7 +12,9 @@
 
 준수하는 규격 (vla_spec):
   §1.1.6  관측 뷰는 주 시점 1개(`observation.images.image`)만 생성한다. image2/image3는
-          만들지 않는다 — 모델이 image_mask로 결측 처리하며, 복제하면 인코딩 비용만 는다.
+          만들지 않는다. 기본 주 시점은 최신 파이프라인의 `teleop_first_person_camera`이며,
+          다른 실험 시점은 명시적 CLI 인자로만 허용한다.
+          모델이 image_mask로 결측 처리하므로 빈 슬롯을 복제하면 인코딩 비용만 는다.
   §1.1    프레임 변환은 추론 경로(serve_xvla.build_observation)와 **완전히 동일**해야 한다.
           512x288 → 256x256 BILINEAR. 학습·추론 관측이 다르면 데이터가 무효가 된다.
   §1.2    상태 5차원을 **원시 물리 단위·미정규화**로 저장한다. 패딩·정규화는 학습 파이프라인 몫.
@@ -41,6 +43,7 @@ from PIL import Image
 
 SCHEMA_VERSION = 3  # §7.3 트랜치 병합 불변 조건
 CONTROL_HZ = 10  # §2.2 제어 틱
+DEFAULT_CAMERA_STABLE_ID = "teleop_first_person_camera"
 
 # §1.1.6 주 시점 단일 키. serve_xvla.PRIMARY_IMAGE_KEY와 같은 값이어야 한다.
 IMAGE_KEY = "observation.images.image"
@@ -83,13 +86,17 @@ def read_manifest(episode_dir: Path) -> dict:
         return json.load(fp)
 
 
-def screen_episode(manifest: dict, since: str | None) -> str | None:
+def screen_episode(
+    manifest: dict, since: str | None, expected_camera_stable_id: str
+) -> str | None:
     """제외 사유를 반환한다. 통과하면 None.
 
     학습에 쓸 수 없는 에피소드를 조용히 섞지 않는 것이 이 함수의 유일한 책임이다.
     """
     if manifest.get("schemaVersion") != SCHEMA_VERSION:
         return f"schema_version={manifest.get('schemaVersion')}"
+    if manifest.get("cameraStableId") != expected_camera_stable_id:
+        return f"camera={manifest.get('cameraStableId')}"
     if not manifest.get("isComplete", False):
         return "incomplete"
     if not manifest.get("validForBc", False):
@@ -109,6 +116,29 @@ def screen_episode(manifest: dict, since: str | None) -> str | None:
             return "before_cutoff"
 
     return None
+
+
+def screen_first_person_worker_binding(episode_dir: Path) -> str | None:
+    """Reject legacy first-person demos captured from Player instead of TeleopWorker."""
+    steps_path = episode_dir / "steps.jsonl"
+    if not steps_path.is_file():
+        return "missing_steps"
+
+    action_steps = 0
+    with steps_path.open(encoding="utf-8") as fp:
+        for line in fp:
+            if not line.strip():
+                continue
+            step = json.loads(line)
+            if not step.get("hasAction", False):
+                continue
+            action_steps += 1
+            if not step.get("cameraIsBoundToTeleopWorker", False):
+                return "camera_not_bound_to_worker"
+            if not step.get("recorderTargetsTeleopWorker", False):
+                return "recorder_not_targeting_worker"
+
+    return None if action_steps > 0 else "no_action_steps"
 
 
 # ──────────────────────────────────────────────
@@ -159,6 +189,26 @@ def encode_hint(hint) -> int:
     return HINT_VOCABULARY.index(hint)
 
 
+def compose_frame_task(manifest: dict, step: dict) -> str:
+    """프레임별 FSM 단계와 VLM 호환 라벨을 X-VLA 언어 입력에 포함한다.
+
+    기존 schema v3 에피소드처럼 두 필드가 없는 데이터는 원래 지시문을 그대로 유지한다.
+    새 녹화분은 같은 에피소드 안에서도 단계가 바뀌므로 manifest의 고정 문장만 쓰면 안 된다.
+    """
+    instruction = manifest["normalizedInstruction"]
+    stage = step.get("taskStage")
+    vlm_result = step.get("vlmResult")
+    if not isinstance(stage, str) or not stage.strip():
+        return instruction
+    if not isinstance(vlm_result, str) or not vlm_result.strip():
+        return instruction
+    return (
+        f"{instruction} "
+        f"TASK_STAGE={stage.strip().upper()} "
+        f"VLM_RESULT={vlm_result.strip().upper()}"
+    )
+
+
 def build_features(image_size: int) -> dict:
     """LeRobotDataset 피처 스키마.
 
@@ -194,8 +244,6 @@ def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int)
 
     width = int(manifest["imageWidth"])
     height = int(manifest["imageHeight"])
-    instruction = manifest["normalizedInstruction"]
-
     frame_count = 0
     for step in steps:
         # 마지막 스텝은 관측만 있고 행동이 없다(isTerminalObservation). BC는 (관측, 행동) 쌍을
@@ -215,7 +263,7 @@ def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int)
                 "observation.state": vector_from(step["observation"], STATE_CHANNELS),
                 "action": vector_from(step["action"], ACTION_CHANNELS),
                 "visual_hint": np.array([encode_hint(step.get("hint"))], dtype=np.int64),
-                "task": instruction,
+                "task": compose_frame_task(manifest, step),
             }
         )
         frame_count += 1
@@ -232,13 +280,23 @@ def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int)
 # ──────────────────────────────────────────────
 
 
-def convert(root: Path, output: Path, repo_id: str, image_size: int, since: str | None, dry_run: bool):
+def convert(
+    root: Path,
+    output: Path,
+    repo_id: str,
+    image_size: int,
+    since: str | None,
+    dry_run: bool,
+    camera_stable_id: str = DEFAULT_CAMERA_STABLE_ID,
+):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     selected, skipped = [], Counter()
     for episode_dir in iter_episode_dirs(root):
         manifest = read_manifest(episode_dir)
-        reason = screen_episode(manifest, since)
+        reason = screen_episode(manifest, since, camera_stable_id)
+        if not reason and camera_stable_id == "teleop_first_person_camera":
+            reason = screen_first_person_worker_binding(episode_dir)
         if reason:
             skipped[reason] += 1
             continue
@@ -304,13 +362,27 @@ def main():
         help=f"모델 입력 한 변 픽셀 (기본 {DEFAULT_MODEL_INPUT_SIZE} — 추론 경로와 같아야 한다)",
     )
     parser.add_argument("--since", default=None, help="이 UTC ISO8601 시각 이전 녹화분 제외 (예: 2026-07-28)")
+    parser.add_argument(
+        "--camera-stable-id",
+        default=DEFAULT_CAMERA_STABLE_ID,
+        choices=["teleop_first_person_camera", "teleop_third_person_camera"],
+        help="허용할 단일 관측 카메라 ID (기본: 최신 1인칭 파이프라인)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="선별 결과만 출력하고 종료")
     args = parser.parse_args()
 
     if not args.root.is_dir():
         print(f"[중단] 녹화 루트가 없다: {args.root}")
         return 1
-    return convert(args.root, args.output, args.repo_id, args.image_size, args.since, args.dry_run)
+    return convert(
+        args.root,
+        args.output,
+        args.repo_id,
+        args.image_size,
+        args.since,
+        args.dry_run,
+        args.camera_stable_id,
+    )
 
 
 if __name__ == "__main__":

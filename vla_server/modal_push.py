@@ -5,7 +5,9 @@
 `verify`·`train`까지 실행하지 못한다(실제로 겪었다). 업로드용 자격증명이 학습의 실행 조건이
 되어서는 안 되므로 앱을 분리한다. 이미지·Volume 정의는 `modal_train`에서 가져와 공유한다.
 
-    modal secret create huggingface HF_TOKEN=<본인_토큰>
+    # 시크릿 이름은 modal_train.HF_SECRET_NAME을 따른다(현재 "huggingface-secret").
+    # 키 이름은 반드시 HF_TOKEN이어야 하고, 업로드에는 write 권한이 필요하다.
+    modal secret create <HF_SECRET_NAME> HF_TOKEN=<본인_토큰>
     modal run vla_server/modal_push.py --hf-repo <계정>/xvla-unity-serve-t1
 
     # 특정 스텝 / 리비전 태그로
@@ -17,7 +19,7 @@
 
 import modal
 
-from modal_train import base_image, checkpoint_volume
+from modal_train import HF_SECRET_NAME, base_image, checkpoint_volume
 
 # `modal_train`을 로컬 소스에 포함한다 — 실행 파일은 Modal이 자동으로 올리지만 그 파일이
 # import하는 형제 모듈은 올려주지 않는다(`modal_check`에서 ModuleNotFoundError로 확인).
@@ -42,7 +44,7 @@ REQUIRED_PATTERNS = [
 @app.function(
     volumes={"/out": checkpoint_volume},
     timeout=2 * 60 * 60,
-    secrets=[modal.Secret.from_name("huggingface")],  # HF_TOKEN
+    secrets=[modal.Secret.from_name(HF_SECRET_NAME)],  # HF_TOKEN
 )
 def push(
     hf_repo: str,
@@ -105,7 +107,7 @@ def push(
     return str(url)
 
 
-@app.function(secrets=[modal.Secret.from_name("huggingface")], timeout=5 * 60)
+@app.function(secrets=[modal.Secret.from_name(HF_SECRET_NAME)], timeout=5 * 60)
 def whoami():
     """시크릿 진단 — 401이 났을 때 "토큰 미전달"과 "토큰 무효"를 가른다.
 
@@ -134,7 +136,7 @@ def whoami():
     return info.get("name")
 
 
-@app.function(secrets=[modal.Secret.from_name("huggingface")], timeout=5 * 60)
+@app.function(secrets=[modal.Secret.from_name(HF_SECRET_NAME)], timeout=5 * 60)
 def repo_files(hf_repo: str, revision: str | None = None):
     """업로드된 repo의 파일 구성을 확인한다 — 로드에 필수인 파일이 다 있는지."""
     from huggingface_hub import HfApi

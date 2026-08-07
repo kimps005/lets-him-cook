@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using Data;
 using Gameplay;
 using Scripts.VLA;
 using UnityEngine;
@@ -60,6 +62,8 @@ namespace Scripts.ServeMode
 
         /// <summary>a4가 상승 에지로 발화한 횟수 — 상호작용 시도 자체가 없는지 본다.</summary>
         public int interactFires;
+        public int interactionRecoveryAttempts;
+        public int interactionRecoverySuccesses;
 
         // ── 발화 시점 스냅샷 (2026-07-30 추가)
         // 기존 계측은 `minDistanceMeters`(롤아웃 전체 최소값)와 `interactFires`(총 횟수)가
@@ -115,10 +119,7 @@ namespace Scripts.ServeMode
         /// <summary>발화 로그의 문자 수 상한 — 발화가 수십 회라 전부 적으면 리포트 한 줄이 못 읽게 길어진다.</summary>
         private const int MAX_FIRE_LOG_LENGTH = 400;
 
-        // ── 힌트 규약 (§4.7 / train_xvla.py와 단일 의미) ──
-        // 학습은 지시문을 **항상** 이 템플릿으로 합성했다(unavailable 포함). 접미사 없는
-        // `serve customer N`은 학습에 존재하지 않는 문자열이므로 평가도 반드시 이 형식을 쓴다.
-        private const string HINT_TEMPLATE = "serve customer {0} VISUAL_HINT={1}";
+        // 방향 힌트는 새 FSM 모델 입력에 넣지 않고 oracle 진단 통계에만 사용한다.
         private const string HINT_UNAVAILABLE = "unavailable";
         private const string HINT_NOT_VISIBLE = "not_visible";
 
@@ -135,6 +136,9 @@ namespace Scripts.ServeMode
         [SerializeField] private float _timeoutSeconds = 60f;
 
         [Header("롤아웃 구성")]
+        [Tooltip("평가 준비에서 손님 입장·주문·조리 지연을 생략하고 즉시 착석/배식 상태를 만듭니다.")]
+        [SerializeField] private bool _instantServingScenarioSetup;
+
         [Tooltip("롤아웃마다 소환할 손님 수 — 방해꾼을 포함한 홀 구성을 만든다.")]
         [SerializeField] private int _customersPerRollout = 5;
 
@@ -200,21 +204,38 @@ namespace Scripts.ServeMode
 
             ApplySeededStartPose();
 
-            for (int i = 0; i < _customersPerRollout; i++)
-            {
-                _spawner.SpawnCustomer();
-            }
-
-            // 주문 번호는 착석 후 발급되므로 대기한다. 타깃은 Random에 의존하지 않는
-            // 결정론적 규칙(가장 작은 주문 번호)으로 고른다 — 주문 생성 순서는 비동기라 미검증이다(§5.4.1).
             Order target = null;
-            float waitStarted = Time.time;
-            while (target == null && Time.time - waitStarted < _orderWaitTimeoutSeconds)
+            if (_instantServingScenarioSetup)
             {
-                target = PickTargetOrder();
-                if (target == null)
+                if (!TryPopulateInstantServingScenario(
+                        _customersPerRollout,
+                        out string instantSetupError))
                 {
-                    yield return null;
+                    result.terminationReason = "setup_failed";
+                    result.detail = instantSetupError;
+                    onDone?.Invoke(result);
+                    yield break;
+                }
+                target = PickTargetOrder();
+            }
+            else
+            {
+                for (int i = 0; i < _customersPerRollout; i++)
+                {
+                    _spawner.SpawnCustomer();
+                }
+
+                // 주문 번호는 착석 후 발급되므로 대기한다. 타깃은 Random에 의존하지 않는
+                // 결정론적 규칙(가장 작은 주문 번호)으로 고른다.
+                float waitStarted = Time.time;
+                while (target == null &&
+                    Time.time - waitStarted < _orderWaitTimeoutSeconds)
+                {
+                    target = PickTargetOrder();
+                    if (target == null)
+                    {
+                        yield return null;
+                    }
                 }
             }
 
@@ -316,14 +337,13 @@ namespace Scripts.ServeMode
             }
             result.cookWaitSeconds = Time.time - cookWaitStarted;
 
-            // 지시문은 힌트 접미사를 **반드시** 포함한다 — 학습이 항상 이 템플릿으로 합성했으므로
-            // (train_xvla.compose_task_strings) 접미사 없는 문자열은 학습 분포 밖이다.
-            // 기본은 unavailable(§4.7 기본 출시 경로), oracle 모드는 루프에서 매 프레임 갱신한다.
-            if (!_policy.TrySetInstruction(
-                    string.Format(HINT_TEMPLATE, target.Number, HINT_UNAVAILABLE)))
+            VlaInferenceFSMInstructionBridge fsmBridge =
+                _policy.GetComponent<VlaInferenceFSMInstructionBridge>();
+            if (fsmBridge == null ||
+                !fsmBridge.BeginServe($"serve customer {target.Number}"))
             {
                 result.terminationReason = "setup_failed";
-                result.detail = "지시문 설정에 실패했습니다.";
+                result.detail = "X-VLA-FSM 브리지 또는 서빙 지시문 설정에 실패했습니다.";
                 onDone?.Invoke(result);
                 yield break;
             }
@@ -349,15 +369,12 @@ namespace Scripts.ServeMode
                 float started = Time.time;
                 int seenFires = 0;                       // 직전 프레임까지 관측한 발화 누적 수
 
-                // 마지막 힌트 캐시 — 값이 바뀔 때만 지시문을 재조립한다
-                string lastHint = HINT_UNAVAILABLE;
-
                 while (true)
                 {
                     float elapsed = Time.time - started;
                     result.elapsedSeconds = elapsed;
 
-                    // ── oracle 힌트 (§4.8) — 레코더의 판정 기하를 그대로 재현해 정답 힌트를 지시문에 합성
+                    // ── oracle 힌트 (§4.8) — 모델 입력이 아닌 진단 통계만 계산한다.
                     if (_oracleHintEnabled)
                     {
                         string hint = ComputeOracleHint(
@@ -368,12 +385,8 @@ namespace Scripts.ServeMode
                         else if (hint == "right") hintRight++;
                         else hintNotVisible++;
 
-                        if (hint != lastHint)
-                        {
-                            _policy.TrySetInstruction(
-                                string.Format(HINT_TEMPLATE, target.Number, hint));
-                            lastHint = hint;
-                        }
+                        // 새 FSM 모델에는 방향 정답 힌트를 전달하지 않는다.
+                        // 이 값은 oracle 진단 통계에만 남긴다.
                     }
 
                     // ── 발화 시점 스냅샷 — a4 발화가 새로 잡힌 프레임에 손·거리를 함께 기록한다.
@@ -436,6 +449,7 @@ namespace Scripts.ServeMode
                         {
                             result.everHeldTargetTray = true;
                             result.targetTrayHoldSeconds = elapsed;
+                            fsmBridge.NotifyServingTrayAcquired();
                         }
                     }
 
@@ -472,6 +486,7 @@ namespace Scripts.ServeMode
                     {
                         result.served = true;
                         result.terminationReason = "success";
+                        fsmBridge.NotifyDone();
                         break;
                     }
 
@@ -495,6 +510,10 @@ namespace Scripts.ServeMode
             finally
             {
                 result.interactFires = _policy.InteractFireCount;   // 정지 전에 읽어야 0으로 초기화되지 않는다
+                result.interactionRecoveryAttempts =
+                    _policy.InteractionRecoveryAttemptCount;
+                result.interactionRecoverySuccesses =
+                    _policy.InteractionRecoverySuccessCount;
                 result.fireLog = fireLog.ToString();
                 _wrongServeHandler.WrongServeConfirmed -= HandleWrongServe;
                 _policy.StopInference();
@@ -544,6 +563,88 @@ namespace Scripts.ServeMode
             if (_policy.IsRunning) { error = "이미 추론이 구동 중입니다"; return false; }
             error = string.Empty;
             return true;
+        }
+
+        private bool TryPopulateInstantServingScenario(
+            int requestedCount,
+            out string error)
+        {
+            error = string.Empty;
+            ServingCounterManager servingCounter =
+                FindFirstObjectByType<ServingCounterManager>(FindObjectsInactive.Include);
+            if (servingCounter == null)
+            {
+                error = "ServingCounterManager가 없어 즉시 서빙 장면을 만들 수 없습니다.";
+                return false;
+            }
+
+            try
+            {
+                // 주문 생성 이벤트 자체는 본편 경로를 사용하되 평가와 무관한 조리/매트 지연만 0으로 둔다.
+                ServeModeReflection.SetField(servingCounter, "_serveDelayAfterSeated", 0f);
+                ServeModeReflection.SetField(servingCounter, "_matAdvanceDelay", 0f);
+
+                var knownCustomers = new HashSet<Customer>(
+                    FindObjectsByType<Customer>(FindObjectsSortMode.None));
+                for (int index = 0; index < requestedCount; index++)
+                {
+                    _spawner.SpawnCustomer();
+                    Customer customer = null;
+                    foreach (Customer candidate in
+                             FindObjectsByType<Customer>(FindObjectsSortMode.None))
+                    {
+                        if (candidate != null &&
+                            !knownCustomers.Contains(candidate) &&
+                            !candidate.name.StartsWith(
+                                "TrayCollectionPlacementProxy_",
+                                StringComparison.Ordinal))
+                        {
+                            customer = candidate;
+                            break;
+                        }
+                    }
+
+                    if (customer == null)
+                    {
+                        error =
+                            $"즉시 배치 손님 {index + 1}/{requestedCount} 생성 결과를 찾지 못했습니다.";
+                        return false;
+                    }
+                    knownCustomers.Add(customer);
+
+                    Seat seat = ServeModeReflection.GetField<Seat>(customer, "_seat");
+                    if (seat == null)
+                    {
+                        error = $"손님 '{customer.name}'에게 좌석이 배정되지 않았습니다.";
+                        return false;
+                    }
+
+                    OrderCounter orderCounter =
+                        ServeModeReflection.GetField<OrderCounter>(customer, "_orderCounter");
+                    orderCounter?.LeaveQueue(customer);
+                    var items = (IReadOnlyList<MenuItemData>)ServeModeReflection.Invoke(
+                        customer,
+                        "ChooseOrderItems");
+                    Order order = OrderManager.Instance.CreateOrder(items, customer);
+                    ServeModeReflection.SetAutoProperty(customer, "CurrentOrder", order);
+                    customer.transform.SetPositionAndRotation(
+                        seat.transform.position,
+                        seat.transform.rotation);
+                    ServeModeReflection.SetField(customer, "_stateTimer", 300f);
+                    ServeModeReflection.SetAutoProperty(
+                        customer,
+                        "State",
+                        CustomerState.WaitingForFood);
+                }
+
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = "즉시 서빙 장면 구성 실패: " +
+                    exception.GetBaseException().Message;
+                return false;
+            }
         }
 
         /// <summary>

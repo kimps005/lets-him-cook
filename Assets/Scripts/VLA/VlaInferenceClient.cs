@@ -46,7 +46,7 @@ namespace Scripts.VLA
 
         [Header("서버")]
         [Tooltip("추론 서버 WebSocket 주소 (vla_server/serve_xvla.py)")]
-        [SerializeField] private string _serverUrl = "ws://127.0.0.1:8765/infer";
+        [SerializeField] private string _serverUrl = "ws://127.0.0.1:8766/infer";
 
         [Header("규격 (vla_spec.md — 레코더와 동일값 유지)")]
         [SerializeField] private float _tickHz = 10f;
@@ -64,7 +64,8 @@ namespace Scripts.VLA
 
         [Header("추론 설정")]
         [Tooltip("서브태스크 지시문 (vla_spec.md §3 화이트리스트 문형 — 추후 Qwen 출력으로 대체)")]
-        [SerializeField] private string _instruction = "serve customer 1";
+        [SerializeField] private string _instruction =
+            "serve customer 1 TASK_STAGE=ACQUIRE_SERVING_TRAY VLM_RESULT=TARGET_UNCLEAR";
 
         [Tooltip("Active 잔여 틱이 이 값 이하로 떨어지면 새 관측을 전송한다 (청크 32 기준 절반 제안)")]
         [SerializeField] private int _refillThreshold = 16;
@@ -78,14 +79,69 @@ namespace Scripts.VLA
         [Tooltip("계측 로그 출력 주기(초)")]
         [SerializeField] private float _statsLogInterval = 5f;
 
+        [Header("FSM 상호작용 복구")]
+        [Tooltip("VLA a4가 발화하지 않아도 FSM이 상호작용 단계에 머물면 검증된 TryInteract 경로를 재시도합니다.")]
+        [SerializeField] private bool _enableFsmInteractionRecovery = true;
+
+        [Tooltip("새 FSM 단계 진입 후 모델의 a4 발화를 먼저 기다리는 시간(초)")]
+        [SerializeField, Min(0.1f)] private float _fsmInteractionRecoveryDelay = 0.45f;
+
+        [Tooltip("FSM 복구 상호작용 재시도 간격(초)")]
+        [SerializeField, Min(0.1f)] private float _fsmInteractionRetryInterval = 0.3f;
+
         /// <summary>추론 구동 중 여부.</summary>
         public bool IsRunning { get; private set; }
+        public bool IsConnecting { get; private set; }
+        public bool IsSuspendedForVlmVerification => _vlmVerificationSuspended;
+        public int VlmVerificationSuspensionCount { get; private set; }
+        public float VlmVerificationSuspendedSeconds { get; private set; }
 
         /// <summary>a4(interact)가 상승 에지로 발화한 누적 횟수 — 평가 계측용(§5.4.2).</summary>
         public int InteractFireCount { get; private set; }
+        public int BlockedInteractEdgeCount { get; private set; }
+        public int StaleChunkCount { get; private set; }
+        public int InteractionRecoveryAttemptCount { get; private set; }
+        public int InteractionRecoverySuccessCount { get; private set; }
 
         /// <summary>정책에 전달되는 서브태스크 지시문 (vla_spec §3 화이트리스트 문형).</summary>
         public string Instruction => _instruction;
+        public string ServerUrl => _serverUrl;
+
+        /// <summary>
+        /// VLA 서버에 실제로 전송한 최신 관측 프레임을 VLM 검증기와 공유한다.
+        /// 별도 카메라 회전/줌/재렌더링 없이 두 모델이 같은 JPG를 보게 하기 위한 계약이다.
+        /// 반환한 바이트 배열은 새 관측 시 교체될 뿐 수정되지 않는다.
+        /// </summary>
+        public bool TryGetLatestObservationFrame(
+            out byte[] jpeg,
+            out int observationId,
+            out float captureTime,
+            out string instruction)
+        {
+            jpeg = _latestObservationJpeg;
+            observationId = _latestObservationId;
+            captureTime = _latestObservationCaptureTime;
+            instruction = _latestObservationInstruction;
+            return jpeg != null && jpeg.Length > 0 && observationId >= 0;
+        }
+
+        /// <summary>추론 시작 전에 일반/FSM 서버 주소를 명시적으로 선택한다.</summary>
+        public bool TrySetServerUrl(string serverUrl)
+        {
+            if (IsRunning || IsConnecting)
+            {
+                Debug.LogWarning("[VlaInferenceClient] 실행 중에는 서버 주소를 바꿀 수 없습니다.", this);
+                return false;
+            }
+            if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out Uri uri) ||
+                (uri.Scheme != "ws" && uri.Scheme != "wss"))
+            {
+                Debug.LogWarning($"[VlaInferenceClient] 잘못된 WebSocket 주소입니다: {serverUrl}", this);
+                return false;
+            }
+            _serverUrl = uri.ToString();
+            return true;
+        }
 
         /// <summary>
         /// 지시문을 런타임에 교체한다. 평가 러너가 시드마다 타깃 번호를 바꿔야 하므로 필요하다(§5.4.2).
@@ -93,7 +149,7 @@ namespace Scripts.VLA
         /// </summary>
         /// <remarks>
         /// 화이트리스트 검증은 하지 않는다 — 문형 강제는 Qwen 출력 밸리데이터의 책임이다(§3).
-        /// 구동 중 호출하면 **다음 관측 전송분부터** 반영된다(이미 보낸 관측의 응답에는 영향 없음).
+        /// 구동 중 호출하면 진행 중인 관측 응답과 대기 액션 청크를 폐기하고 새 지시문 세대로 전환한다.
         /// </remarks>
         /// <returns>교체에 성공하면 true, 빈 값이라 거부하면 false.</returns>
         public bool TrySetInstruction(string instruction)
@@ -103,17 +159,98 @@ namespace Scripts.VLA
                 Debug.LogWarning("[VlaInferenceClient] 빈 지시문은 무시합니다.", this);
                 return false;
             }
+            if (!instruction.Contains(" TASK_STAGE=") ||
+                !instruction.Contains(" VLM_RESULT="))
+            {
+                Debug.LogWarning(
+                    "[VlaInferenceClient] X-VLA-FSM 지시문에는 TASK_STAGE와 VLM_RESULT가 모두 필요합니다.",
+                    this);
+                return false;
+            }
 
-            _instruction = instruction.Trim();
+            string normalized = instruction.Trim();
+            if (string.Equals(_instruction, normalized, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            _instruction = normalized;
+            _requestGate.InvalidateForInstructionChange();
+            _requestInFlight = false;
+            ClearLatestObservationFrame();
+            _lastRequestSentTime = -1f;
+            _activeChunk = null;
+            _activeCursor = 0;
+            _nextChunk = null;
+            _prevInteractFiring = false;
+            ResetInteractionRecoveryState(false);
+            if (IsRunning && _movement != null)
+            {
+                _movement.SetMoveInput(Vector2.zero);
+            }
             return true;
+        }
+
+        /// <summary>
+        /// VLM이 현재 관측 프레임을 판정하는 동안 자세가 바뀌지 않도록 실행 중인
+        /// 행동 청크와 요청을 모두 무효화하고 이동을 정지한다.
+        /// </summary>
+        public void SuspendForVlmVerification()
+        {
+            if (!IsRunning || _vlmVerificationSuspended)
+            {
+                return;
+            }
+
+            _vlmVerificationSuspended = true;
+            _vlmVerificationStartedAt = Time.unscaledTime;
+            VlmVerificationSuspensionCount++;
+            _requestGate.InvalidateForInstructionChange();
+            _requestInFlight = false;
+            _lastRequestSentTime = -1f;
+            _activeChunk = null;
+            _activeCursor = 0;
+            _nextChunk = null;
+            _prevInteractFiring = false;
+            ResetInteractionRecoveryState(false);
+            _movement?.SetMoveInput(Vector2.zero);
+        }
+
+        /// <summary>VLM 판정 적용 뒤 최신 FSM 지시문으로 새 계획을 요청할 수 있게 한다.</summary>
+        public void ResumeAfterVlmVerification()
+        {
+            if (!_vlmVerificationSuspended)
+            {
+                return;
+            }
+
+            VlmVerificationSuspendedSeconds += Mathf.Max(
+                0f,
+                Time.unscaledTime - _vlmVerificationStartedAt);
+            _vlmVerificationSuspended = false;
+            _vlmVerificationStartedAt = -1f;
+            _requestGate.Reset();
+            _requestInFlight = false;
+            _lastRequestSentTime = -1f;
+            _nextTickTime = Time.time;
+            _movement?.SetMoveInput(Vector2.zero);
         }
 
         // ─── 통신 ───
         private ClientWebSocket _socket;
         private CancellationTokenSource _cancellation;
+        private int _connectionGeneration;
         private readonly ConcurrentQueue<string> _receivedMessages = new ConcurrentQueue<string>();
         private bool _requestInFlight;
+        private bool _vlmVerificationSuspended;
+        private float _vlmVerificationStartedAt = -1f;
         private int _nextObsId;
+        private byte[] _latestObservationJpeg;
+        private int _latestObservationId = -1;
+        private float _latestObservationCaptureTime;
+        private string _latestObservationInstruction = string.Empty;
+        private readonly VlaObservationRequestGate _requestGate =
+            new VlaObservationRequestGate();
 
         // ─── 이중 버퍼 ───
         private ChunkMessage _activeChunk;
@@ -125,10 +262,14 @@ namespace Scripts.VLA
         private float _prevYaw;
         private float _prevTickTime;
         private bool _prevInteractFiring;
+        private string _interactionRecoverySignature = string.Empty;
+        private float _nextInteractionRecoveryAt;
+        private bool _interactionRecoverySucceeded;
 
         // ─── 캐싱된 참조 (Update에서 GetComponent 금지 — 팀 룰 3-1) ───
         private AICameraRig _cameraRig;
         private CharacterController _characterController;
+        private VlaInferenceFSMInstructionBridge _fsmBridge;
 
         /// <summary>in-flight 요청을 방치로 판정하는 시간(초). 로컬 실측 RTT 0.7~1.0초의 3배 여유값이다.</summary>
         private const float REQUEST_TIMEOUT_SECONDS = 3f;
@@ -173,6 +314,14 @@ namespace Scripts.VLA
 
         private void Start()
         {
+            // 이 프로젝트의 운영 경로는 X-VLA-FSM만 사용한다. 씬에 직렬화된 예전
+            // 8765/V2 설정이 남아 있어도 브리지가 8766과 FSM 문자열로 덮어쓴다.
+            _fsmBridge = GetComponent<VlaInferenceFSMInstructionBridge>();
+            if (_fsmBridge == null)
+            {
+                _fsmBridge = gameObject.AddComponent<VlaInferenceFSMInstructionBridge>();
+            }
+
             if (_movement == null || _observationCamera == null)
             {
                 Debug.LogError("[VlaInferenceClient] AI_Movement/관측 카메라 배선이 비어 있어 비활성화합니다.", this);
@@ -232,6 +381,24 @@ namespace Scripts.VLA
 
             DrainReceivedMessages();
 
+            if (_vlmVerificationSuspended)
+            {
+                _movement.SetMoveInput(Vector2.zero);
+                if (Time.unscaledTime - _vlmVerificationStartedAt >
+                    REQUEST_TIMEOUT_SECONDS + 22f)
+                {
+                    Debug.LogWarning(
+                        "[VlaInferenceClient] VLM verification suspension watchdog resumed motion planning.",
+                        this);
+                    ResumeAfterVlmVerification();
+                }
+                else
+                {
+                    LogStatsPeriodically();
+                    return;
+                }
+            }
+
             // 10Hz 고정 제어 틱 — 틱 사이는 직전 행동 유지(zero-order hold, §2.2)
             if (Time.time >= _nextTickTime)
             {
@@ -259,6 +426,8 @@ namespace Scripts.VLA
                 }
             }
 
+            TryRecoverMissingInteraction();
+
             WatchdogRequestInFlight();
             TryRequestObservation();
             LogStatsPeriodically();
@@ -269,28 +438,67 @@ namespace Scripts.VLA
         /// <summary>서버에 접속하고 추론 구동을 시작한다.</summary>
         public async void StartInference()
         {
-            if (IsRunning)
+            if (IsRunning || IsConnecting)
             {
                 return;
             }
+
+            IsConnecting = true;
+            int connectionGeneration = ++_connectionGeneration;
 
             // 발화 카운터는 **await 전에** 리셋한다. 이 메서드는 async라 아래 접속 대기 동안
             // 호출자(평가 러너)의 코루틴이 먼저 돌기 시작하는데, 리셋이 접속 뒤에 있으면 러너가
             // 직전 롤아웃의 잔여 카운트를 읽어 "t=0.0 유령 발화"로 오인하고, 그만큼 기준선이
             // 부풀어 이후 실제 발화 스냅샷을 놓친다 (2026-07-30 스모크에서 롤아웃 2~10 전부 관측).
             InteractFireCount = 0;
+            BlockedInteractEdgeCount = 0;
+            StaleChunkCount = 0;
+            VlmVerificationSuspensionCount = 0;
+            VlmVerificationSuspendedSeconds = 0f;
+            _vlmVerificationSuspended = false;
+            _vlmVerificationStartedAt = -1f;
+            ResetInteractionRecoveryState(true);
 
-            _socket = new ClientWebSocket();
-            _cancellation = new CancellationTokenSource();
+            var socket = new ClientWebSocket();
+            var cancellation = new CancellationTokenSource();
+            _socket = socket;
+            _cancellation = cancellation;
             try
             {
-                await _socket.ConnectAsync(new Uri(_serverUrl), _cancellation.Token);
+                await socket.ConnectAsync(new Uri(_serverUrl), cancellation.Token);
             }
             catch (Exception ex)
             {
-                Debug.LogError($"[VlaInferenceClient] 서버 접속 실패: {_serverUrl} — {ex.Message}");
-                _socket.Dispose();
-                _socket = null;
+                bool cancelled = cancellation.IsCancellationRequested ||
+                    connectionGeneration != _connectionGeneration;
+                if (!cancelled)
+                {
+                    Debug.LogError($"[VlaInferenceClient] 서버 접속 실패: {_serverUrl} — {ex.Message}");
+                }
+                if (ReferenceEquals(_socket, socket))
+                {
+                    _socket = null;
+                    _cancellation = null;
+                }
+                socket.Dispose();
+                cancellation.Dispose();
+                if (connectionGeneration == _connectionGeneration)
+                {
+                    IsConnecting = false;
+                }
+                return;
+            }
+
+            // StopInference가 ConnectAsync 대기 중 호출됐거나 더 새 연결이 시작됐다면
+            // 이 continuation은 현재 클라이언트 상태를 다시 살려서는 안 된다.
+            if (connectionGeneration != _connectionGeneration ||
+                !ReferenceEquals(_socket, socket) ||
+                !ReferenceEquals(_cancellation, cancellation) ||
+                cancellation.IsCancellationRequested ||
+                socket.State != WebSocketState.Open)
+            {
+                socket.Dispose();
+                cancellation.Dispose();
                 return;
             }
 
@@ -298,6 +506,11 @@ namespace Scripts.VLA
             _activeCursor = 0;
             _nextChunk = null;
             _requestInFlight = false;
+            _requestGate.Reset();
+            ClearLatestObservationFrame();
+            while (_receivedMessages.TryDequeue(out _))
+            {
+            }
             _lastRequestSentTime = -1f;
             _timedOutRequests = 0;
             _chunksSinceLastLog = 0;
@@ -314,39 +527,52 @@ namespace Scripts.VLA
 
             // 관측 구간 등록 — 배지가 학습 때와 동일하게 확대되어야 한다 (vla_spec §1.1.4)
             ObservationCameraRegistry.Register(_observationCamera);
+            IsConnecting = false;
             IsRunning = true;
-            _ = ReceiveLoop(); // 백그라운드 수신 — 메인 스레드는 대기하지 않는다
+            _ = ReceiveLoop(socket, cancellation.Token);
             Debug.Log($"[VlaInferenceClient] 추론 시작 — {_serverUrl}, instruction=\"{_instruction}\"");
         }
 
         /// <summary>추론을 멈추고 접속을 정리한다. AI는 정지 상태로 둔다.</summary>
         public void StopInference()
         {
-            if (!IsRunning && _socket == null)
+            if (!IsRunning && !IsConnecting && _socket == null)
             {
                 return;
             }
 
+            bool wasRunning = IsRunning;
+            ++_connectionGeneration;
             IsRunning = false;
+            IsConnecting = false;
+            ResumeAfterVlmVerification();
+            ResetInteractionRecoveryState(false);
             _movement.SetMoveInput(Vector2.zero);
             _movement.DebugControlSuppressed = false;
             if (_cameraRig != null)
             {
                 _cameraRig.ExternalPitchControl = false; // 마우스 pitch 제어권 반환
             }
-            ObservationCameraRegistry.Release(_observationCamera); // 관측 구간 해제
+            if (wasRunning)
+            {
+                ObservationCameraRegistry.Release(_observationCamera); // 관측 구간 해제
+            }
+
+            ClientWebSocket socket = _socket;
+            CancellationTokenSource cancellation = _cancellation;
+            _socket = null;
+            _cancellation = null;
 
             try
             {
-                _cancellation?.Cancel();
-                _socket?.Dispose();
+                cancellation?.Cancel();
+                socket?.Dispose();
+                cancellation?.Dispose();
             }
             catch (Exception ex)
             {
                 Debug.LogWarning($"[VlaInferenceClient] 접속 정리 중 예외 (무시): {ex.Message}");
             }
-            _socket = null;
-            _cancellation = null;
             Debug.Log($"[VlaInferenceClient] 추론 정지 — 언더플로 {_underflowTicks}틱, staleness 스킵 {_stalenessSkippedTicks}틱");
         }
 
@@ -427,6 +653,7 @@ namespace Scripts.VLA
                 $"[VlaInferenceClient] 요청 응답이 {REQUEST_TIMEOUT_SECONDS}초 넘게 없어 재요청을 허용합니다 " +
                 $"(RTT 최근값 {_lastRoundTripMs:F0}ms, 언더플로 누적 {_underflowTicks}틱).");
             _requestInFlight = false;
+            _requestGate.Reset();
             _timedOutRequests++;
         }
 
@@ -468,10 +695,140 @@ namespace Scripts.VLA
             bool firing = action.interact >= 0.5f;
             if (firing && !_prevInteractFiring)
             {
-                _movement.TryInteract();
-                InteractFireCount++;
+                TryExecuteInteractionEdge();
             }
             _prevInteractFiring = firing;
+        }
+
+        private void TryExecuteInteractionEdge()
+        {
+            VlaFsmInteractionKind interaction = GetPermittedInteraction();
+
+            if (interaction == VlaFsmInteractionKind.Blocked)
+            {
+                BlockedInteractEdgeCount++;
+                return;
+            }
+
+            ActionResult result = _movement.TryInteract();
+            InteractFireCount++;
+            if (result.Success)
+            {
+                _interactionRecoverySucceeded = true;
+            }
+        }
+
+        /// <summary>
+        /// FSM 단계와 보유 아이템 상태가 허용한 경우에만 공용 TryInteract 경로를 실행한다.
+        /// VLA의 a4 미발화를 보완하지만 거리, 조준, 주문 번호 판정은 기존 게임 로직을 그대로 통과한다.
+        /// </summary>
+        public ActionResult TryExecuteFsmInteractionRecoveryNow()
+        {
+            if (!_enableFsmInteractionRecovery || _movement == null ||
+                GetPermittedInteraction() == VlaFsmInteractionKind.Blocked)
+            {
+                return ActionResult.Fail(
+                    ActionResult.REASON_UNKNOWN_ACTION,
+                    "FSM stage does not permit interact recovery");
+            }
+
+            if (!_movement.IsHoldingItem)
+            {
+                _movement.RefreshFirstPersonPickupCandidate();
+            }
+
+            InteractionRecoveryAttemptCount++;
+            ActionResult result = _movement.TryInteract();
+            if (result.Success)
+            {
+                InteractionRecoverySuccessCount++;
+                _interactionRecoverySucceeded = true;
+            }
+            return result;
+        }
+
+        private void TryRecoverMissingInteraction()
+        {
+            if (!_enableFsmInteractionRecovery || _fsmBridge == null ||
+                _movement == null)
+            {
+                return;
+            }
+
+            string stage = _fsmBridge.CurrentStage;
+            bool isConfirmedTerminalStage =
+                (_fsmBridge.CurrentTask ==
+                    FirstPersonFSMTaskStateMachine.TaskKind.Serve &&
+                 stage == FirstPersonFSMTaskStateMachine.SERVE_INTERACT) ||
+                (_fsmBridge.CurrentTask ==
+                    FirstPersonFSMTaskStateMachine.TaskKind.CollectAndReturnTray &&
+                 stage == FirstPersonFSMTaskStateMachine.COLLECT_RETURN_TRAY);
+            if (!isConfirmedTerminalStage ||
+                GetPermittedInteraction() == VlaFsmInteractionKind.Blocked)
+            {
+                return;
+            }
+
+            int heldId = _movement.HeldItem != null
+                ? _movement.HeldItem.GetInstanceID()
+                : 0;
+            string signature = $"{(int)_fsmBridge.CurrentTask}|{stage}|{heldId}";
+            if (!string.Equals(
+                    signature,
+                    _interactionRecoverySignature,
+                    StringComparison.Ordinal))
+            {
+                _interactionRecoverySignature = signature;
+                _interactionRecoverySucceeded = false;
+                _nextInteractionRecoveryAt =
+                    Time.time + Mathf.Max(0.1f, _fsmInteractionRecoveryDelay);
+                return;
+            }
+
+            if (_interactionRecoverySucceeded)
+            {
+                return;
+            }
+
+            if (Time.time < _nextInteractionRecoveryAt)
+            {
+                return;
+            }
+
+            _nextInteractionRecoveryAt =
+                Time.time + Mathf.Max(0.1f, _fsmInteractionRetryInterval);
+            TryExecuteFsmInteractionRecoveryNow();
+        }
+
+        private VlaFsmInteractionKind GetPermittedInteraction()
+        {
+            PickupableItem heldItem = _movement != null && _movement.IsHoldingItem
+                ? _movement.HeldItem
+                : null;
+            ServingTray heldTray = heldItem != null
+                ? heldItem.GetComponent<ServingTray>()
+                : null;
+            return _fsmBridge == null
+                ? VlaFsmInteractionKind.Blocked
+                : VlaFsmInteractionPolicy.Decide(
+                    _fsmBridge.CurrentTask,
+                    _fsmBridge.CurrentStage,
+                    heldItem != null,
+                    heldTray != null,
+                    heldTray != null && heldTray.HasLoadedItems);
+        }
+
+        private void ResetInteractionRecoveryState(bool resetCounters)
+        {
+            _interactionRecoverySignature = string.Empty;
+            _interactionRecoverySucceeded = false;
+            _nextInteractionRecoveryAt =
+                Time.time + Mathf.Max(0.1f, _fsmInteractionRecoveryDelay);
+            if (resetCounters)
+            {
+                InteractionRecoveryAttemptCount = 0;
+                InteractionRecoverySuccessCount = 0;
+            }
         }
 
         // ─────────────────────── 관측 전송/수신 ───────────────────────
@@ -481,6 +838,15 @@ namespace Scripts.VLA
         {
             if (_requestInFlight || _nextChunk != null)
             {
+                return;
+            }
+
+            ClientWebSocket socket = _socket;
+            CancellationTokenSource cancellation = _cancellation;
+            if (socket == null || socket.State != WebSocketState.Open ||
+                cancellation == null || cancellation.IsCancellationRequested)
+            {
+                _requestInFlight = false;
                 return;
             }
 
@@ -517,62 +883,94 @@ namespace Scripts.VLA
                 Mathf.DeltaAngle(_prevYaw, currentYaw) / dt,         // yaw_angular_velocity   (deg/s)
                 _movement.IsHoldingItem ? 1f : 0f,                   // hand_occupied          (0|1)
 
-                // camera_pitch — 데이터셋 규약은 **양수 = 아래쪽**이다 (vla_spec §1.2.2).
-                // 2026-07-30 실측: 녹화 33,901프레임 전량에서 기록값 = −(실제 카메라 앙각),
-                // 회귀 기울기 −1.0000 / 상관 −1.0000으로 오차 없이 확인했다.
-                // 레코더는 `CameraRig.PitchDegrees`(양수=아래)를 기록하는데 `AICameraRig.PitchDegrees`는
-                // 양수=위로 노출하므로, 부호를 뒤집지 않으면 학습과 반대 방향의 상태가 들어간다.
-                // a3(pitch 행동)는 양수=위가 데이터와 일치하므로(상관 +0.74) 여기서만 정렬한다.
-                -_cameraRig.PitchDegrees,                            // camera_pitch           (deg, 양수=아래)
+                // 현재 600편 schema v3 녹화와 AICameraRig 모두 양수=위다.
+                // 레코더가 저장한 값을 그대로 보내야 학습 상태 분포와 일치한다.
+                _cameraRig.PitchDegrees,                             // camera_pitch           (deg, 양수=위)
             };
             _prevYaw = currentYaw;
             _prevTickTime = now;
 
+            int observationId = _nextObsId++;
+            byte[] observationJpeg =
+                _frameCapture.CaptureJpg(_observationCamera, _jpgQuality);
+            _latestObservationJpeg = observationJpeg;
+            _latestObservationId = observationId;
+            _latestObservationCaptureTime = now;
+            _latestObservationInstruction = _instruction;
             var message = new ObsMessage
             {
-                obs_id = _nextObsId++,
+                obs_id = observationId,
                 capture_time = now,
-                image_jpg_b64 = Convert.ToBase64String(_frameCapture.CaptureJpg(_observationCamera, _jpgQuality)),
+                image_jpg_b64 = Convert.ToBase64String(observationJpeg),
                 state = state,
                 instruction = _instruction,
             };
 
+            _requestGate.BeginRequest(observationId);
             _requestInFlight = true;
             _lastRequestSentTime = Time.time;   // 방치 감지 기준점 (WatchdogRequestInFlight)
-            _ = SendAsync(JsonUtility.ToJson(message));
+            _ = SendAsync(
+                socket,
+                cancellation.Token,
+                JsonUtility.ToJson(message),
+                observationId);
         }
 
-        private async Task SendAsync(string json)
+        private void ClearLatestObservationFrame()
+        {
+            _latestObservationJpeg = null;
+            _latestObservationId = -1;
+            _latestObservationCaptureTime = 0f;
+            _latestObservationInstruction = string.Empty;
+        }
+
+        private async Task SendAsync(
+            ClientWebSocket socket,
+            CancellationToken cancellationToken,
+            string json,
+            int observationId)
         {
             try
             {
                 byte[] payload = Encoding.UTF8.GetBytes(json);
-                await _socket.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, _cancellation.Token);
+                await socket.SendAsync(
+                    new ArraySegment<byte>(payload),
+                    WebSocketMessageType.Text,
+                    true,
+                    cancellationToken);
             }
             catch (Exception ex)
             {
-                if (IsRunning)
+                if (IsRunning && ReferenceEquals(_socket, socket))
                 {
                     Debug.LogError($"[VlaInferenceClient] 전송 실패: {ex.Message}");
                 }
-                _requestInFlight = false;
+                if (_requestGate.TryCancel(observationId))
+                {
+                    _requestInFlight = false;
+                }
             }
         }
 
         /// <summary>백그라운드 수신 루프 — 완성된 메시지를 큐에 넣고 메인 스레드(Update)가 소비한다.</summary>
-        private async Task ReceiveLoop()
+        private async Task ReceiveLoop(
+            ClientWebSocket socket,
+            CancellationToken cancellationToken)
         {
             var buffer = new byte[1 << 20];
             try
             {
-                while (_socket != null && _socket.State == WebSocketState.Open && !_cancellation.IsCancellationRequested)
+                while (socket.State == WebSocketState.Open &&
+                       !cancellationToken.IsCancellationRequested)
                 {
                     using (var stream = new MemoryStream())
                     {
                         WebSocketReceiveResult result;
                         do
                         {
-                            result = await _socket.ReceiveAsync(new ArraySegment<byte>(buffer), _cancellation.Token);
+                            result = await socket.ReceiveAsync(
+                                new ArraySegment<byte>(buffer),
+                                cancellationToken);
                             stream.Write(buffer, 0, result.Count);
                         }
                         while (!result.EndOfMessage);
@@ -587,7 +985,7 @@ namespace Scripts.VLA
             }
             catch (Exception ex)
             {
-                if (IsRunning)
+                if (IsRunning && ReferenceEquals(_socket, socket))
                 {
                     Debug.LogError($"[VlaInferenceClient] 수신 루프 종료: {ex.Message}");
                 }
@@ -616,6 +1014,12 @@ namespace Scripts.VLA
                     continue;
                 }
 
+                if (!_requestGate.IsCurrent(chunk.obs_id))
+                {
+                    StaleChunkCount++;
+                    continue;
+                }
+
                 // 5채널 계약 위반은 부분 수용하지 않고 청크 전체를 버린다 —
                 // 길이가 5의 배수가 아니면 pitch/interact가 밀려 해석될 수 있다
                 if (!TeleopActionChunk.TryValidate(
@@ -630,6 +1034,7 @@ namespace Scripts.VLA
 
                 _lastRoundTripMs = (Time.time - chunk.capture_time) * 1000f;
                 _nextChunk = chunk;
+                _requestGate.TryComplete(chunk.obs_id);
                 _requestInFlight = false;
                 _chunksSinceLastLog++;   // 정지 구간 판정용 (LogStatsPeriodically)
             }

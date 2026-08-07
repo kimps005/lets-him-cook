@@ -404,7 +404,8 @@ namespace Scripts
         /// <summary>
         /// interact(F키 상당) 통합 진입점 — VLA a3 채널·디버그 F키·텔레옵 레코더가 모두 이 함수를
         /// 경유해 학습-추론 상호작용 경로를 일치시킨다 (ai_prd.md §4.4). 손 상태로 분기한다:
-        /// 빈손 → 줍기(TryPickup) / 서빙 트레이 보유 → 서빙(ServingTray.TryServeFrom) /
+        /// 빈손 → 줍기(TryPickup) / 음식이 든 서빙 트레이 → 서빙(ServingTray.TryServeFrom) /
+        /// 빈 서빙 트레이 → 반납(InteractionSystem.ReturnTray) /
         /// 일반 아이템 보유 → 내려놓기(TryPlace).
         /// 상승 에지 판정은 호출자 책임이고(키 입력은 GetKeyDown이 곧 에지, VLA 클라이언트는
         /// a3 임계값 상승 에지 판정 후 호출), 발화 후 쿨다운은 이 함수가 공통 적용한다.
@@ -433,9 +434,19 @@ namespace Scripts
             {
                 if (_actor == null)
                 {
-                    return ActionResult.Fail(ActionResult.REASON_NOT_FOUND, "AIActor 컴포넌트 없음 — 서빙 불가");
+                    return ActionResult.Fail(ActionResult.REASON_NOT_FOUND, "AIActor 컴포넌트 없음 — 트레이 상호작용 불가");
                 }
-                return heldTray.TryServeFrom(_actor);
+                if (heldTray.HasLoadedItems)
+                {
+                    return heldTray.TryServeFrom(_actor);
+                }
+                if (InteractionSystem.Instance == null)
+                {
+                    return ActionResult.Fail(
+                        ActionResult.REASON_NOT_FOUND,
+                        "InteractionSystem 없음 — 빈 트레이 반납 불가");
+                }
+                return InteractionSystem.Instance.ReturnTray(_actor);
             }
 
             // 일반 아이템 보유: 조준 지점(윗면) 또는 전방 바닥에 내려놓기

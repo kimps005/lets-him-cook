@@ -6,8 +6,8 @@ using UnityEngine.Rendering;
 namespace AI.Teleop
 {
     /// <summary>
-    /// TeleopWorker와 사람이 보는 동일한 카메라를 RGB24 RenderTexture로 수동 렌더링하고,
-    /// AsyncGPUReadback으로 메인 스레드 정지를 피한다.
+    /// 모델의 단일 관측 카메라를 RGB24 RenderTexture로 수동 렌더링하고,
+    /// AsyncGPUReadback으로 메인 스레드 정지를 피한다. 화면 표시 카메라와 같을 필요는 없다.
     /// </summary>
     public sealed class TeleopRgbCapture : MonoBehaviour
     {

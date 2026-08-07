@@ -42,6 +42,7 @@ namespace Scripts.ServeMode
         private ServeModeRoleBindings _roleBindings;
         private ServeModeBinStocker _binStocker;
         private ServeModeShelfStocker _shelfStocker;
+        private ServeModeEatingCustomerManager _eatingCustomerManager;
         private TeleopEpisodeRecorder _recorder;
         private TeleopReplayPlayer _replay;
 
@@ -75,6 +76,7 @@ namespace Scripts.ServeMode
             GetOrAdd<ServeModeCookNpc>();        // 주방 요리사 NPC (스킨 교체 후 AI rig 구동)
             _binStocker = GetOrAdd<ServeModeBinStocker>();     // 재료통 재고 셔플 (통마다 무작위 0~100%)
             _shelfStocker = GetOrAdd<ServeModeShelfStocker>(); // 창고 선반 재고 셔플 (칸마다 무작위 0~100%)
+            _eatingCustomerManager = GetOrAdd<ServeModeEatingCustomerManager>(); // 서빙 녹화 배경 식사 손님 + 트레이 순환
             GetOrAdd<ServeModePlayerTweaks>();   // 댄스/달리기/점프 비활성화 + 스태미너 UI 숨김
             GetOrAdd<ServeModeWrongServeHandler>(); // 오배식 트레이: 받아 먹고 화내며 퇴장 (빈 트레이 남김)
             _recorder = GetOrAdd<TeleopEpisodeRecorder>();
@@ -265,7 +267,7 @@ namespace Scripts.ServeMode
                 font,
                 new Vector2(112f, 34f),
                 "OrderDirectionDisplay",
-                "정순 (1→15) [F1]");
+                "정순 (1→16) [F1]");
 
             CreateLabel(
                 panel,
@@ -347,6 +349,14 @@ namespace Scripts.ServeMode
             }
 
             TeleopTaskType taskType = GetSelectedTaskType();
+            if (taskType == TeleopTaskType.Serve &&
+                _recorder.AutomateServeOnlyLoop &&
+                _automatedServePreparation != null)
+            {
+                SetRecorderStatus("수집: 식사 손님 준비 중");
+                return;
+            }
+
             if (taskType == TeleopTaskType.CollectAndReturnTray &&
                 _recorder.AutomateCollectOnlyLoop &&
                 (!_collectScenarioReady || _automatedCollectPreparation != null))
@@ -424,7 +434,7 @@ namespace Scripts.ServeMode
             }
         }
 
-        private void QueueAutomatedServePreparation(bool recycleCompletedServe)
+        private void QueueAutomatedServePreparation(bool completedServe)
         {
             if (_automatedServePreparation != null)
             {
@@ -432,34 +442,24 @@ namespace Scripts.ServeMode
             }
 
             _automatedServePreparation = StartCoroutine(
-                PrepareNextServeRoutine(recycleCompletedServe));
+                PrepareNextServeRoutine(completedServe));
         }
 
-        private IEnumerator PrepareNextServeRoutine(bool recycleCompletedServe)
+        private IEnumerator PrepareNextServeRoutine(bool completedServe)
         {
-            // 모든 컴포넌트의 Start와 서빙 종료 프레임의 Destroy 예약이 끝난 뒤 정리한다.
+            // 모든 컴포넌트의 Start와 서빙 종료 프레임의 상태 전이를 먼저 끝낸다.
             yield return null;
 
-            if (recycleCompletedServe)
+            if (completedServe && _eatingCustomerManager != null)
             {
                 Customer customer = _recorder.LastServeTargetCustomer;
                 ServingTray tray = _recorder.LastServeTargetTray;
-                if (customer != null)
-                {
-                    customer.ForceLeave();
-                }
-
-                yield return null;
-
-                if (tray != null && !_counter.RecycleServedTrayToStack(tray))
-                {
-                    Debug.LogWarning(
-                        "[ServeModeBootstrap] 방금 서빙한 트레이 자동 회수에 실패했습니다.",
-                        this);
-                }
+                // 성공 손님을 즉시 삭제하지 않는다. 본편과 동일하게 실제로 먹고 퇴장한 뒤
+                // 빈 트레이만 관리자가 회수하므로 다음 에피소드에도 식사 손님이 보인다.
+                _eatingCustomerManager.RegisterCompletedServe(customer, tray);
             }
 
-            int spawnCount = recycleCompletedServe
+            int spawnCount = completedServe
                 ? 1
                 : AUTOMATED_INITIAL_CUSTOMER_COUNT;
             for (int index = 0; index < spawnCount; index++)
@@ -471,6 +471,12 @@ namespace Scripts.ServeMode
                     yield return new WaitForSeconds(0.35f);
                 }
             }
+
+            if (!completedServe && _eatingCustomerManager != null)
+            {
+                yield return _eatingCustomerManager.PrepareInitialEatingCustomers();
+            }
+
             _automatedServePreparation = null;
         }
 
@@ -902,7 +908,7 @@ namespace Scripts.ServeMode
         }
 
         /// <summary>
-        /// 대기 상태에서 F1을 누르면 번호표 발급 방향(정순 1→15 / 역순 15→1)을 전환한다.
+        /// 대기 상태에서 F1을 누르면 번호표 발급 방향(정순 1→16 / 역순 16→1)을 전환한다.
         /// 두 자릿수 타깃 시연을 모으기 위한 수집 전용 모드다(vla_spec §7.2).
         /// </summary>
         private void ToggleOrderDirection()
@@ -1008,7 +1014,7 @@ namespace Scripts.ServeMode
             if (_orderDirectionValueText != null)
             {
                 bool reverse = OrderManager.Instance != null && OrderManager.Instance.ReverseNumbering;
-                string directionLabel = reverse ? "역순 (15→1) [F1]" : "정순 (1→15) [F1]";
+                string directionLabel = reverse ? "역순 (16→1) [F1]" : "정순 (1→16) [F1]";
                 if (_orderDirectionValueText.text != directionLabel)
                 {
                     _orderDirectionValueText.text = directionLabel;

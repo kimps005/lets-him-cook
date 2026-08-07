@@ -22,9 +22,11 @@ namespace Scripts.VLA
 
         [Header("기존 X-VLA 클라이언트")]
         [SerializeField] private VlaInferenceClient _client;
+        [SerializeField] private string _fsmServerUrl =
+            "ws://127.0.0.1:8766/infer";
 
         [Header("FSM 시작 작업")]
-        [SerializeField] private InitialTask _initialTask = InitialTask.None;
+        [SerializeField] private InitialTask _initialTask = InitialTask.Serve;
         [SerializeField] private string _serveInstruction = "serve customer 1";
         [SerializeField] private string _collectInstruction =
             "collect and return the tray";
@@ -37,7 +39,8 @@ namespace Scripts.VLA
             _fsm.CurrentTask;
         public string CurrentStage => _fsm.CurrentStage;
         public string VlmResult => _fsm.VlmResult;
-        public string ModelInstruction => string.IsNullOrWhiteSpace(_baseInstruction)
+        public string ModelInstruction => string.IsNullOrWhiteSpace(_baseInstruction) ||
+            string.IsNullOrWhiteSpace(_fsm.CurrentStage)
             ? string.Empty
             : _fsm.BuildModelInstruction(_baseInstruction);
 
@@ -51,6 +54,14 @@ namespace Scripts.VLA
             {
                 Debug.LogError(
                     "[VlaInferenceFSMInstructionBridge] VlaInferenceClient가 없습니다.",
+                    this);
+                enabled = false;
+                return;
+            }
+            if (!_client.TrySetServerUrl(_fsmServerUrl))
+            {
+                Debug.LogError(
+                    $"[VlaInferenceFSMInstructionBridge] FSM 서버 주소를 적용하지 못했습니다: {_fsmServerUrl}",
                     this);
                 enabled = false;
                 return;
@@ -99,6 +110,33 @@ namespace Scripts.VLA
             SyncInstructionOrThrow();
         }
 
+        /// <summary>
+        /// VLM 요청 중에는 SEARCH 지시문을 유지하고, 응답이 도착했을 때만 내부 CHECK와
+        /// 결과 적용을 한 번에 수행해 중간 CHECK 지시문이 VLA로 노출되지 않게 한다.
+        /// </summary>
+        public void ApplyCustomerCheckResult(string result, bool isRecheck = false)
+        {
+            _fsm.NotifyCustomerCheckStarted(isRecheck);
+            _fsm.ApplyVlmResult(result);
+            SyncInstructionOrThrow();
+        }
+
+        /// <summary>
+        /// FSM 내부 확인 전이는 유지하되 APPROACH_CUSTOMER 지시문만 한 번 동기화한다.
+        /// TARGET_CONFIRMED 중간 청크가 0.35초 뒤 폐기되는 이중 재계획을 방지한다.
+        /// </summary>
+        public void ApplyCustomerConfirmedAndBeginApproach(bool isRecheck = false)
+        {
+            string stage = _fsm.CurrentStage;
+            if (stage == FirstPersonFSMTaskStateMachine.SERVE_SEARCH_CUSTOMER)
+            {
+                _fsm.NotifyCustomerCheckStarted(isRecheck);
+            }
+            _fsm.ApplyVlmResult(FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED);
+            _fsm.NotifyCustomerApproachStarted();
+            SyncInstructionOrThrow();
+        }
+
         public void NotifyCustomerApproachStarted()
         {
             _fsm.NotifyCustomerApproachStarted();
@@ -123,6 +161,13 @@ namespace Scripts.VLA
             SyncInstructionOrThrow();
         }
 
+        public void ApplyEmptyTrayCheckResult(string result, bool isRecheck = false)
+        {
+            _fsm.NotifyEmptyTrayCheckStarted(isRecheck);
+            _fsm.ApplyVlmResult(result);
+            SyncInstructionOrThrow();
+        }
+
         public void NotifyEmptyTrayPickedUp()
         {
             _fsm.NotifyEmptyTrayPickedUp();
@@ -132,6 +177,13 @@ namespace Scripts.VLA
         public void NotifyTrayStationCheckStarted(bool isRecheck = false)
         {
             _fsm.NotifyTrayStationCheckStarted(isRecheck);
+            SyncInstructionOrThrow();
+        }
+
+        public void ApplyTrayStationCheckResult(string result, bool isRecheck = false)
+        {
+            _fsm.NotifyTrayStationCheckStarted(isRecheck);
+            _fsm.ApplyVlmResult(result);
             SyncInstructionOrThrow();
         }
 

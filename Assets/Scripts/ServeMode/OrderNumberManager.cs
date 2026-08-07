@@ -1,3 +1,4 @@
+using Gameplay;
 using UnityEngine;
 
 namespace Scripts.ServeMode
@@ -30,6 +31,9 @@ namespace Scripts.ServeMode
     /// </summary>
     public class OrderNumberManager : MonoBehaviour
     {
+        private const int MINIMUM_ORDER_NUMBER = 1;
+        private const int MAXIMUM_ORDER_NUMBER = 16;
+
         /// <summary>씬 어디서나 접근하는 싱글턴 인스턴스.</summary>
         public static OrderNumberManager Instance { get; private set; }
 
@@ -51,6 +55,19 @@ namespace Scripts.ServeMode
                 return;
             }
             Instance = this;
+
+            OrderManager orders = OrderManager.Instance != null
+                ? OrderManager.Instance
+                : FindFirstObjectByType<OrderManager>();
+            if (orders == null ||
+                !orders.TryConfigureOrderNumberRange(
+                    MINIMUM_ORDER_NUMBER,
+                    MAXIMUM_ORDER_NUMBER))
+            {
+                Debug.LogError(
+                    "[OrderNumberManager] 수집 모드 주문 번호 범위(1~16)를 설정하지 못했습니다.",
+                    this);
+            }
         }
 
         private void OnDestroy()
@@ -83,13 +100,22 @@ namespace Scripts.ServeMode
             return serveCase;
         }
 
-        /// <summary>정답과 다른 그럴듯한 번호를 고른다 (±1~3 범위, 1 미만 방지).</summary>
+        /// <summary>정답과 다른 그럴듯한 번호를 고른다 (±1~3 범위, 1~16 순환).</summary>
         private int PickWrongNumber(int correct)
         {
             int offset = Random.Range(1, 4) * (Random.value < 0.5f ? -1 : 1);
-            int wrong = Mathf.Max(1, correct + offset);
-            // 경계 보정 결과가 정답과 같아졌으면 반대 방향으로 밀어낸다
-            return wrong == correct ? correct + Mathf.Abs(offset) : wrong;
+            int rangeSize = MAXIMUM_ORDER_NUMBER - MINIMUM_ORDER_NUMBER + 1;
+            int wrong = correct + offset;
+            while (wrong < MINIMUM_ORDER_NUMBER)
+            {
+                wrong += rangeSize;
+            }
+            while (wrong > MAXIMUM_ORDER_NUMBER)
+            {
+                wrong -= rangeSize;
+            }
+
+            return wrong;
         }
     }
 }

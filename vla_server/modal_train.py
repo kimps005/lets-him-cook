@@ -7,7 +7,11 @@
     pip install modal
     modal setup
 
-    # 1) 데이터셋 업로드 — convert_to_lerobot 출력 트리를 그대로 올린다 (1차 트랜치 약 1.2GB)
+    # 1) 데이터셋 준비 — 아래 둘 중 하나
+    #    1-a) HF Hub에서 내려받기 (권장 — 로컬 변환본이 없어도 된다)
+    #         시크릿 이름은 아래 HF_SECRET_NAME 상수를 따른다. 키 이름은 반드시 HF_TOKEN.
+    modal run vla_server/modal_train.py::fetch_dataset
+    #    1-b) 로컬 변환 출력 트리를 직접 올리기 (약 1.2GB)
     modal volume create vla-serve-dataset
     modal volume put vla-serve-dataset <로컬_변환출력> /tranche1
 
@@ -103,9 +107,49 @@ VOLUMES = {
 DATASET_PATH = "/data/tranche1"  # `modal volume put`의 원격 경로와 같아야 한다
 DEFAULT_REPO_ID = "unity/serve_teleop_t1"
 
+# HF Hub의 데이터셋 repo — `modal volume put`으로 직접 올리는 대신 여기서 받을 수 있다.
+# 볼륨을 정리하거나 다른 사람이 학습을 재현할 때 업로드본이 없으면 파이프라인이 멈추므로,
+# SmolVLA 경로(modal_train_smolvla.fetch_dataset)와 같은 수단을 X-VLA 쪽에도 둔다.
+HF_DATASET_REPO = "TeamMechu/serve-teleop-dataset"
+
+# HF 토큰을 담은 Modal 시크릿 이름. 워크스페이스에 실재하는 이름은 `huggingface-secret`이며
+# (2026-07-31 생성), 파일 상단 주석과 `modal_push.py`가 쓰는 `huggingface`와 다르다.
+# 이름이 어긋나면 `Secret 'huggingface' not found`로 컨테이너가 즉시 죽는다.
+HF_SECRET_NAME = "huggingface-secret"
+
 # Modal 함수 상한은 24시간이다. 이 시간을 넘길 규모라면 스텝 수를 줄이거나 배치를 키운다 —
 # §7.4상 이어 학습이 불가능하므로 "이어서 돌리기"는 선택지가 아니다.
 MAX_TIMEOUT_SECONDS = 24 * 60 * 60
+
+
+@app.function(
+    volumes=VOLUMES,
+    timeout=60 * 60,
+    secrets=[modal.Secret.from_name(HF_SECRET_NAME)],  # private repo 읽기용 HF_TOKEN
+)
+def fetch_dataset():
+    """HF Hub의 데이터셋 repo를 `DATASET_PATH`에 내려받는다 (트랜치마다 1회, GPU 미사용).
+
+    이미 받은 파일은 건너뛰므로 재실행해도 안전하다. 받은 뒤 §7.3 최소 검증(meta/info.json
+    존재·에피소드 수)을 수행해 GPU 실행 전에 업로드 문제를 잡는다.
+
+    이 함수가 없으면 볼륨이 비었을 때 `modal volume put`으로 1.2GB를 다시 올리는 것 말고는
+    복구 수단이 없다 — 실제로 2026-08-02에 `/data/tranche1`이 사라져 학습이 막혔다.
+    """
+    import json
+    from pathlib import Path
+
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(HF_DATASET_REPO, repo_type="dataset", local_dir=DATASET_PATH)
+    dataset_volume.commit()
+
+    info_path = Path(DATASET_PATH) / "meta" / "info.json"
+    if not info_path.is_file():
+        raise SystemExit(f"[검증 실패] {info_path} 없음 — repo 루트에 meta/가 있는지 확인하라")
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    print(f"[fetch] 완료: 에피소드 {info['total_episodes']}편 / 프레임 {info['total_frames']}")
+    return {"episodes": info["total_episodes"], "frames": info["total_frames"]}
 
 
 @app.function(volumes=VOLUMES, timeout=15 * 60)

@@ -52,6 +52,9 @@ namespace Scripts
         /// <summary>지금 F키를 누르면 집게 될 줍기 후보. 없으면 null. 하이라이터가 구독한다.</summary>
         public PickupableItem CurrentPickupCandidate => _pickupCandidate;
 
+        /// <summary>아이템이 부착되는 오른손 뼈대. 대걸레 파지(Player_MopCleaning)가 3인칭 기준점으로 사용한다.</summary>
+        public Transform HandBone => _handBone;
+
         // 이 프레임의 F를 줍기가 가져갔는지 기록한다.
         // 방(RoomDecor)은 실행 순서가 뒤(200)라, 방금 집어 손에 들린 가구를 같은 프레임의 F로
         // 곧바로 도로 배치해 버린다 — "F를 눌러도 아무 일도 안 일어나는" 것처럼 보이는 원인이다.
@@ -153,6 +156,13 @@ namespace Scripts
                 Debug.LogWarning("[Player_ItemPickup] 손에 든 아이템 참조가 유실되어 손 상태를 초기화합니다.", this);
                 _inventory[_heldSlotIndex] = null;
                 _heldSlotIndex = -1;
+            }
+
+            // 설정창(ESC)이 열려 있는 동안에는 줍기/버리기(Resolve*가 차단)뿐 아니라
+            // KeyBindings를 거치지 않는 슬롯 선택(1~5)·휠 전환도 받지 않는다
+            if (KeyBindings.GameplayInputLocked)
+            {
+                return;
             }
 
             UpdatePickupCandidate();

@@ -2191,3 +2191,186 @@
 - **세부 변경점**:
   - `AnyGatedSideUnlocked()` 신설 — 일차 해금형 사이드(UNLOCK_DAYS 등록, 즉 치킨 5일/쿠키 7일/브라우니 8일) 중 하나라도 해금됐는지 판정. 상시 판매(감자튀김·콜라, 해금표 미등록=1일차 취급)는 제외
   - `UpdateSectionTabs()`에서 사이드 탭 라벨을 해금 전 "???" / 해금 후(5일차부터) "사이드"로 전환. 책이 열릴 때마다 재조립되므로 일차 경과 시 자동 갱신
+
+## 📌 27단계: 설정창 입력 차단·전 탭 적용 버튼 + 먹튀 원복 + 대걸레 3인칭 + 정산음 고정 + 재료보관함 11칸
+**사용자 지시 프롬프트 원문**:
+> 수정사항 있어.
+> * esc 눌러서 설정창 키면 외부에서 키입력 안되게(esc에서 키 입력 바꾸려고 F 눌럿는데 상호작용이 됨.)
+> * 설정 바꾸고 적용 안눌러도 적용이 혼자 됨.
+> * 먹튀범 확률 10퍼로 수정
+> * 대걸레 3인칭일때 허공에 있는데 플레이어가 손에 들고 있게 보이도록 수정.
+> * 걍 당일 번 돈이 적든, 말든 돈 올라가는 사운드는 2.5초로 고정.
+> * 재료보관함 에셋 x값 늘려서 11칸으로 되게 수정. (구운 새우, 튀긴 치킨 넣을 수 있도록) - 아직 해금 안 됐을때는 재료보관함에 구운 새우 이렇게 써있는게 아니라 ??? 으로 뜨게. - 새로생긴 재료보관함도 기존 재료보관함처럼 쌓이고 밀리는거 똑같이 적용하기.
+
+**기술적 해결책 및 ADR 요약**:
+- **ADR-1 (전역 입력 잠금 단일 지점)**: 상호작용 입력 12곳이 전부 `KeyBindings.ResolveInteract/ResolveDrop`를 거치는 점을 이용, `KeyBindings.GameplayInputLocked` 정적 플래그를 신설하고 잠금 중 `KeyCode.None`을 반환해 한 지점에서 일괄 차단. `InGameSettingsController`가 설정창 열림/닫힘·파괴(OnDestroy) 시 플래그를 관리. KeyBindings를 안 거치는 슬롯(1~5)·휠 전환은 `Player_ItemPickup.Update` 초입에서 별도 차단(레시피북 Tab은 기존 가드 존재).
+- **ADR-2 (전 탭 pending 통일)**: 그래픽 탭에만 있던 pending 모델을 오디오(볼륨 4종/음소거)·밝기·조작(감도/반전/키 리바인딩/기본값 복원)까지 확장. 모든 조작은 pending 필드·`_pendingKeys` 딕셔너리에만 보관하고 `ApplyAllSettings()`(기존 [적용] 버튼, 프리팹상 이미 탭 밖 공용 위치)에서 일괄 저장+반영. 리바인딩 중복 검사는 pending 우선의 `GetEffectiveKeyName()` 기준. 적용 없이 닫으면 `RefreshFromSaved()`가 pending 폐기.
+- **ADR-3 (먹튀 테스트값 원복)**: `Customer`는 스포너가 런타임 `AddComponent`로 붙여 씬/프리팹 직렬화 오버라이드가 없음을 확인 → 코드 기본값만 `_dineDashChance 1f→0.1f`, `_dineDashMinDay 1→4`(사용자 컨펌)로 원복.
+- **ADR-4 (대걸레 3인칭 파지)**: 몸 기준 고정 오프셋 파지는 1인칭 화면 연출용이라 3인칭에서 허공에 뜸 → `CameraRig.IsFirstPersonActive`가 false이고 손 뼈대가 있으면 파지 기준점을 오른손 뼈대(`Player_ItemPickup.HandBone` 신설)로 전환, 그립 지점(로컬 +Y 0.9)이 손에 오도록 역산 배치. 스윙 모션도 동일 앵커 사용, 1인칭은 기존 그대로.
+- **ADR-5 (정산 카운트업 2.5초 고정)**: 금액 비례식 `Clamp(0.4+매출×0.026, 0.5, 3)`을 제거하고 `REVENUE_COUNT_SECONDS`(=COUNTUP_SFX_END−START) 고정 사용, 효과음 구간을 10~12.5초로 조정해 "숫자 끝 = 소리 끝" 규약 유지.
+- **ADR-6 (재료보관함 11칸 확장)**: 부모 `SI_Prop_ButcherCounter_02`의 x스케일을 11/9배(1.39→1.699)로 키우고, 자식 통/칸막이의 로컬 x좌표·콜라이더 폭·칸막이 두께를 9/11로 압축해 월드 칸 폭을 유지한 채 양 끝에 2칸 확보. 새 통은 기존 통 복제라 쌓기/앞줄 당김(CompactRows) 동작 자동 동일. `Bin_FriedChicken`(Fried_Chicken, bin_chicken_fried, 5일차)·`Bin_CookedShrimp`(Cooked_Shrimp, bin_shrimp_cooked, 6일차) 신설. `IngredientBin`에 `_unlockDay` 필드를 추가해 해금 전 라벨을 "???"로 표시하고 `TimeManager.DayStarted` 이벤트로 갱신(레시피북 ??? 연출과 동일 규약).
+
+### 🕒 [2026-08-07 14:10] - 설정창 입력 차단·전 탭 적용, 먹튀 10%/4일차, 대걸레 3인칭, 정산음 2.5초, 재료보관함 11칸
+- **변경 목적**: 27단계 수정사항 6건 일괄 반영 (버그 수정 + 밸런스 원복 + 보관함 확장)
+- **수정/추가된 파일**:
+  - [KeyBindings.cs](file:///C:/mainproject/Assets/Scripts/KeyBindings.cs) (수정 — GameplayInputLocked 플래그, Resolve* 차단)
+  - [InGameSettingsController.cs](file:///C:/mainproject/Assets/Scripts/UI/InGameSettingsController.cs) (수정 — 열림/닫힘·OnDestroy 시 잠금 관리)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 잠금 중 슬롯/휠 차단, HandBone 공개)
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — 전 탭 pending + ApplyAllSettings 일괄 적용)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 먹튀 확률 0.1/시작 4일차 원복)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 3인칭 손 뼈대 앵커 파지)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 카운트업 2.5초 고정)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — _unlockDay·??? 라벨·DayStarted 갱신)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 보관함 x스케일 확장, 통 2개·칸막이 2개 추가)
+- **세부 변경점**:
+  - 설정창 열림 중 F/Q(전 상호작용 스크립트)·슬롯·휠 입력 전역 차단, 닫으면 해제 (플레이 모드 검증: ResolveInteract(F)=None → 닫힘 후 F 복원)
+  - 오디오/조작/밝기 설정도 [적용] 눌러야 저장·반영, 미적용 시 창 재오픈에서 저장값 복원 (플레이 모드 검증: 슬라이더 조작 후 AudioListener 불변 → 적용 후 반영)
+  - 먹튀: 4일차부터 10% 확률 (런타임 AddComponent 확인 — 코드 기본값이 실제 값)
+  - 대걸레: 3인칭에서 오른손에 쥔 모습 확인(스크린샷 검증), 1인칭·스윙 규약 유지
+  - 정산서 매출 카운트업·상승음 2.5초 고정 (COUNTUP_SFX_END 13→12.5)
+  - 보관함 11칸: 양 끝 ??? 라벨(1일차 기준) 확인, 새우 12개 적재·4개 차감 시 쌓기/앞줄 당김 정상, 주변 가구 간섭 없음(±1.3m 렌더러 스캔), 콘솔 에러 0
+
+### 🕒 [2026-08-07 14:25] - 리바인딩 중복 키 "빼앗기" 방식으로 변경
+- **변경 목적**: 중복 키를 거부하는 대신, 새 액션에 즉시 배정하고 원래 그 키를 쓰던 액션은 키를 빼앗겨 곧바로 "Press Key..." 대기 상태로 전환 (예: W에 A 입력 → W=A, 왼쪽 이동은 새 키 입력 대기)
+- **수정/추가된 파일**: [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정)
+- **세부 변경점**:
+  - `ApplyRebind`: 중복 거부 분기를 제거하고, 충돌 액션을 찾으면 그 액션의 pending 키를 None으로 비운 뒤 `currentRebindAction`을 그 액션으로 넘겨 리바인딩 체인을 잇는다
+  - `KeyNameToDisplay` 신설: 빈 키(None)는 버튼에 "-"로 표시 (ESC 취소·저장값 표시 경로 공통 적용)
+  - 빼앗긴 액션의 대기 중 ESC 취소 시 빈 키("-")로 남으며, [적용] 전이면 창을 닫았다 열면 저장값으로 복원
+  - 플레이 모드 검증: 배정→빼앗김→체인→취소 "-" 표시→미적용 재오픈 시 W/A/S 원복까지 5개 시나리오 통과, 콘솔 에러 0
+
+### 🕒 [2026-08-07 14:45] - 재료보관함 신규 2칸 배치 변경 + 칸 내용물 스케일 왜곡 제거
+- **변경 목적**: 신규 ??? 칸이 양 끝에 하나씩 나뉘어 배치된 문제(→ 치즈 오른쪽에 2칸 연속으로), 칸 확장 과정에서 라벨 글씨와 재고 모형이 좌우로 늘어난 문제 해결
+- **수정/추가된 파일**: [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+- **세부 변경점**:
+  - **확장 방향 변경(양쪽 → 오른쪽 전용)**: 카운터를 중심 기준으로 확대하면 좌우로 균등하게 늘어나 기존 9칸이 밀리므로, x스케일(1.6906)과 함께 중심을 오른쪽으로 이동(12.5 → 13.5425)해 왼쪽 끝(월드 x 7.68)을 고정하고 오른쪽으로만 2칸(2.085m) 증설. 기존 9칸의 월드 좌표는 8.33~16.67로 확장 전과 완전히 동일하게 유지
+  - **칸 순서**: … 썰린 토마토 → 썰린 치즈 → 튀긴 치킨(???) → 구운 새우(???). 해금이 빠른 치킨(5일차)을 치즈 옆에, 새우(6일차)를 끝에 배치
+  - **스케일 왜곡 제거(근본 원인)**: 칸(Bin_*)이 카운터의 x스케일을 그대로 물려받아 자식인 TextMesh 라벨과 재고 모형까지 가로로 늘어나던 문제 → 각 칸의 localScale.x를 1/부모스케일로 상쇄해 월드 스케일을 (1,1,1)로 정규화. BoxCollider size.x는 0.9035로 재설정해 에임 판정 폭은 확장 전과 동일하게 보존
+  - **칸 규격 불변 검증**: 칸 간격 1.0425m, 콜라이더 월드 폭 0.9035m, 칸막이 월드 두께 0.0278m — 세 값 모두 확장 전과 일치. 칸막이는 10개(칸 경계 수)로 정리하고 기존 8개의 월드 위치 유지
+  - **플레이 검증**: 신규 2칸 14개 적재 → 5개 차감 시 쌓기/앞줄 당김 정상, 기존 칸(양상추·썰린 치즈) 30개 적재 후에도 재고 중심이 칸 중심과 일치, 재고 모형 lossyScale (1,1,1)로 왜곡 없음, 확장된 카운터와 겹치는 오브젝트 없음(바닥 제외), 콘솔 에러 0
+
+## 📌 28단계: 신규 재료(새우·치킨·쿠키·브라우니) 해금 연동 — 신청 목록·창고 선반·재고
+**사용자 지시 프롬프트 원문**:
+> 그리고 재료 주문할때 새우, 쿠키, 브라우니, 치킨도 시킬 수 있게 했지? 해금 된 후에만 떠야하고, 창고도 애들 해금 되는 날에 생기게 하자. 재료도.
+
+**기술적 해결책 및 ADR 요약**:
+- **사전 진단**: 신청 UI(SupplyKiosk)는 창고 선반 칸(ShelfSlot)을 재료명으로 자동 집계하는 구조라 새우·치킨은 이미 신청 가능했으나, 쿠키·브라우니는 `ShelfLabel_2_디저트` 한 칸에 섞여 "디저트" 단일 항목으로만 노출. 게다가 `ShelfSlot._template`이 그 층 최하단 아이템 1종만 잡으므로 **디저트 입고 시 한 종류만 복제되는 잠재 버그**가 있었다. 넷 다 1일차부터 노출.
+- **ADR-1 (한 층 좌우 분할)**: 디저트 층의 쿠키(로컬 x 0.14~0.87)와 브라우니(x -0.87~-0.22)가 이미 좌우로 분리 배치된 점을 이용, 라벨 1개를 2개로 나눠 각 반쪽 중앙(x +0.505 / -0.545)에 배치. `IsInZone`의 층 판정이 y 거리만 보던 것을 확장해 **"y 거리가 같은 층(오차 0.05)이면 가로(x) 거리로 가른다"** 규칙 추가. 기존 선반들은 층 간격 0.78로 이 분기에 걸리지 않아 회귀 없음(전 칸 재고/종류 동일 검증). 칸이 분리되면서 입고 복제 버그도 함께 해소.
+- **ADR-2 (칸 단위 해금 게이트)**: `ShelfSlot._unlockDay` 신설. 재고 실물 SetActive, 라벨 Renderer, 신청 집계 목록(`_allSlots`) 등록 — 세 가지 노출을 한 메서드(`ApplyUnlockState`)에서 일괄 처리. 자리표(앵커)는 Start에서 먼저 기억한 뒤 감추므로 해금 순간 원래 배치 그대로 복원된다. 잠금 중에는 재스캔을 건너뛰어 "숨긴 재고 = 들려나간 재고"로 오인돼 자리가 지워지는 것을 막는다.
+- **ADR-3 (세이브 복원 순서 방어)**: 이어하기 시 TimeManager의 일차 복원이 ShelfSlot.Start보다 늦을 수 있어, 해금 판정을 1회성이 아니라 기존 0.5초 재스캔 주기에 얹어 매번 재평가한다(이벤트 구독 대신 폴링 — 실행 순서 결합 제거).
+- **ADR-4 (선반 뼈대 게이트)**: 선반은 물리적으로 1개인데 담긴 4종의 해금일이 5/6/7/8로 달라, 뼈대는 첫 해금일(치킨 5일차)에 등장시키고 층별 재고는 각자 해금일에 채우는 방식으로 합의. GameObject를 끄면 자식 ShelfSlot의 Start가 돌지 않아 자리표를 못 잡으므로, **오브젝트는 켠 채 뼈대 자신의 Renderer/Collider만 토글**하는 `ShelfUnlockGate`를 신설(SRP 분리). 덤으로 3일차까지만 학습된 AI에게 신규 선반이 보이던 문제도 해소.
+- **ADR-5 (원가)**: `UNIT_COSTS`에 쿠키 $1.2 / 브라우니 $1.5 등록(기존 폴백 $0.6 → 판매가 $6/$8 대비 약 1/5로, 치킨 $1.5→$10과 같은 결). 새우 $1.2 / 치킨 $1.5는 기존 등록값 유지.
+
+### 🕒 [2026-08-07 15:05] - 신규 재료 4종 해금 연동 및 디저트 칸 분리
+- **변경 목적**: 새우·치킨·쿠키·브라우니를 해금 이후에만 신청 가능하게 하고, 창고 선반과 재고도 해금일에 맞춰 등장시킴
+- **수정/추가된 파일**:
+  - [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs) (수정 — _unlockDay, ApplyUnlockState, 같은 층 좌우 분할 판정, 쿠키/브라우니 원가)
+  - [ShelfUnlockGate.cs](file:///C:/mainproject/Assets/Scripts/ShelfUnlockGate.cs) (신규 — 선반 뼈대 등장 게이트)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 디저트 라벨을 쿠키/브라우니로 분리, 해금일 배선, 게이트 부착)
+- **세부 변경점**:
+  - 해금일 배선: 치킨 5일차 / 새우 6일차 / 쿠키 7일차 / 브라우니 8일차 (MenuUnlocks 메뉴 해금표와 동일), 선반 뼈대 5일차
+  - 플레이 검증(1→5→6→7→8일차 순차 확인):
+    - 1일차 — 선반 뼈대·라벨·재고 42개 전부 비표시, 신청 목록에 4종 모두 없음(기존 11종만)
+    - 5일차 — 뼈대 등장 + 치킨만 공개(재고 6), 신청 목록에 "치킨" 추가
+    - 6/7/8일차 — 새우(8) → 쿠키(16) → 브라우니(12) 순으로 각각 공개되며 신청 목록에도 차례로 추가
+  - 칸 분리 검증: 각 칸이 자기 종류만 보유(치킨 6 / 새우 8 / 쿠키 16 / 브라우니 12). 쿠키 5개·브라우니 4개 출고 후 택배 입고 경로(AddToSlots)로 재입고 시 **각자 자기 종류로 정확히 복원**(기존 버그 해소), 가득 찬 상태 추가 입고는 0개로 거부
+  - 회귀 검증: 기존 선반 5개(치즈·양상추·양파·토마토·생베이컨·피클·감자·패티·밑빵·윗빵·음료) 전 칸 재고/수용량/종류 변동 없음, 콘솔 에러 0
+
+## 📌 29단계: 새 게임 시작 시 이전 판 상태 이월 차단
+**사용자 지시 프롬프트 원문**:
+> 이거 게임 시작할 땐 기존 내용 다 지워줘. 그리고 지금 이어하기랑 새 게임에서 뜨는 것들이 달라 통일해줘.
+
+**기술적 해결책 및 ADR 요약**:
+- **진단(재현 완료)**: 새 게임은 `DeleteSave(slot)`으로 세이브 파일만 지울 뿐, **씬을 넘어 살아남는 정적 상태를 초기화하지 않았다**. `MoneyManager.Balance`는 `RuntimeInitializeOnLoadMethod(SubsystemRegistration)`으로 앱 실행 시 1회만 초기화되고, 잔액을 되돌리는 코드는 이어하기 경로(`TimeManager.RestoreFromSave` → `RestoreBalance`)에만 있었다. 따라서 게임 중 설정→나가기로 메인메뉴에 나갔다가 새 게임을 시작하면 이전 판 잔액이 그대로 이월된다(재현: $1000 → 새 게임 후에도 $1000).
+- **ADR-1 (새 게임 진입점 단일화)**: `SaveManager.BeginNewGame(slot)` 신설 — 세이브 삭제 + 잔액 시작값 복귀 + 오늘 통계 리셋 + PendingLoad/CurrentSlot 배정을 한 곳에서 처리. MainMenuUI는 이 한 줄만 호출하므로 "새 게임이 무엇을 초기화하는가"가 코드 한 지점에 모인다(향후 초기화 대상 추가 시 누락 방지). 슬롯 -1(패널 미배선 폴백)도 같은 경로를 타도록 `DeleteSave`의 유효성 검사를 활용.
+- **ADR-2 (패널 통일 요청은 변경 없음으로 결론)**: 이어하기/새 게임은 `SaveSlotPanel` **단일 인스턴스**를 모드만 바꿔 재사용하며, 슬롯 라벨은 매 `Open()`마다 `Refresh()`가 PlayerPrefs에서 새로 읽는다. 네 슬롯 라벨을 두 모드에서 직접 대조한 결과 **4/4 문자열 완전 일치**. 유일한 실제 차이는 빈 슬롯의 클릭 가능 여부(이어하기=불가, 새 게임=가능)이며 이는 "빈 슬롯은 불러올 수 없다"는 의도된 UX라 유지. 사용자가 본 "8일차 vs 2일차"는 슬롯 1(2일차)과 슬롯 2(8일차)를 각각 본 것으로 판단.
+
+### 🕒 [2026-08-07 15:40] - 새 게임 시작 시 잔액·통계 초기화
+- **변경 목적**: 새 게임을 시작해도 이전 판의 잔액이 남는 문제 해결 (기존 내용 완전 초기화)
+- **수정/추가된 파일**:
+  - [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (수정 — BeginNewGame 신설)
+  - [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs) (수정 — StartGame이 BeginNewGame 호출, 폴백 경로 포함)
+- **세부 변경점**:
+  - 플레이 검증: 이전 판 상태(잔액 $1000, 손님 2명, 완료주문 1건)에서 새 게임 → 잔액 $50, 손님 0, 완료주문 0, hasSave=False, PendingLoad=False, CurrentSlot 배정 확인
+  - 패널 대조 검증: 이어하기/새 게임 4개 슬롯 라벨 문자열 전부 일치, 빈 슬롯도 문구 동일("슬롯 3 — 빈 슬롯")하고 클릭 가능 여부만 다름
+  - 콘솔 에러 0
+- **⚠ 작업 중 사고**: 첫 재현 테스트에서 실제 새 게임 경로를 실행해 **슬롯 1 세이브가 삭제됨**. 진행도(2일차 08:00, $40)는 사전에 읽어둔 값으로 복구했으나 방 꾸미기 JSON은 소실. 이후 테스트는 4개 슬롯 전체(방 JSON 포함)를 PlayerPrefs에 백업 후 진행하고 복구 완료하는 절차로 전환
+
+## 📌 30단계: 세이브를 파일 기반으로 전환 (Steam Cloud 대응)
+**사용자 지시 프롬프트 원문**:
+> 아 그리고 아예 게임 전체 저장을 steam 클라우드에 저장되게 하려면 어떻게하지..? 혹시 스팀 클라우드 쓸라면 돈 들어? 돈 들면 그 로컬 컴에 저장되게 하고싶어
+> 그럼 스팀에 올리면 플레이어당 스팀 클라우드에 저장되게 수정하려면 어케해야해
+> 그럼 그 방식으로 바꿔줘
+
+**기술적 해결책 및 ADR 요약**:
+- **비용 결론**: Steam Cloud 자체는 무료(Steamworks 기본 제공). 비용은 앱당 1회 Steam Direct 수수료뿐이며 매출 도달 시 환급. 따라서 "돈 들면 로컬" 분기는 불필요.
+- **핵심 제약 진단**: 기존 세이브는 PlayerPrefs 기반인데 Windows에서 이는 **레지스트리**(HKCU)에 기록된다. Steam Auto-Cloud는 **파일만** 동기화하므로 현재 구조로는 클라우드 저장이 원천적으로 불가능. → 저장 매체를 파일로 바꾸는 것이 클라우드/로컬 양쪽의 선행 조건.
+- **ADR-1 (Auto-Cloud 채택, SDK 미도입)**: Steamworks.NET/Facepunch 등 SDK를 붙여 `ISteamRemoteStorage`를 직접 호출하는 방식 대신, 파트너 사이트 설정만으로 동작하는 **Auto-Cloud**를 택했다. 게임 코드에 Steam 의존성이 0이라 에디터·비Steam 빌드에서도 동일하게 동작하고, 팀원 로컬 테스트에 Steam 클라이언트가 필요 없다.
+- **ADR-2 (슬롯당 파일 1개)**: `Application.persistentDataPath/save_slot{n}.json`. 클라우드 충돌 해결이 파일 단위로 일어나므로 한 슬롯의 충돌이 다른 슬롯을 오염시키지 않는다. Windows에서 이 경로는 `%AppDataLocalLow%/<company>/<product>`라 Auto-Cloud의 `WinAppDataLocalLow` 루트와 그대로 대응된다.
+- **ADR-3 (공개 API 불변)**: `HasSave`/`SaveToSlot`/`TryGetSavedProgress`/`GetSavedMoney`/`GetSavedRoomJson`/`DeleteSave` 시그니처를 그대로 유지해 TimeManager·RoomDecor·MainMenuUI·SaveSlotPanel은 **한 줄도 수정하지 않았다**. 저장 매체 교체가 SaveManager 내부에 격리된다.
+- **ADR-4 (원자적 쓰기)**: `.tmp`에 먼저 쓰고 `File.Replace`로 교체. 저장 도중 강제 종료돼도 기존 세이브가 반쯤 쓰인 파일로 깨지지 않는다. 클라우드는 디스크에 있는 걸 그대로 올리므로 손상 파일이 동기화되면 피해가 기기 전체로 퍼진다.
+- **ADR-5 (읽기 캐시)**: 슬롯 선택 UI가 열릴 때마다 4슬롯 × 2회(HasSave/TryGet) 파일을 읽게 되므로 슬롯당 1회만 읽고 캐시. 플레이 시작 시 `SubsystemRegistration`으로 캐시를 비워 도메인 리로드 미사용 환경의 stale 방지.
+- **ADR-6 (구버전 이관)**: 파일이 없고 PlayerPrefs에 세이브가 있으면 최초 접근 시 1회 파일로 옮기고 구버전 키를 삭제. 팀원들의 기존 진행도가 유실되지 않는다.
+- **ADR-7 (파산 경고 플래그 편입)**: `Bankruptcy_Warned_{slot}`이 SaveManager 밖 PlayerPrefs에 따로 있어 ①클라우드에 안 올라가고 ②`DeleteSave`가 안 지워서 같은 슬롯 새 게임이 경고 상태를 물려받는 문제가 있었다. 슬롯 데이터에 편입해 두 문제를 동시에 해소.
+
+### 🕒 [2026-08-07 16:20] - 세이브 파일 기반 전환 및 PlayerPrefs 이관
+- **변경 목적**: Steam Cloud(Auto-Cloud) 동기화 가능 구조로 전환 + 로컬 저장 견고화
+- **수정/추가된 파일**:
+  - [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (전면 수정 — JSON 파일 저장, 캐시, 원자적 쓰기, 구버전 이관, 파산 플래그 API)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 파산 경고를 PlayerPrefs 대신 세이브 파일에 기록)
+- **세부 변경점**:
+  - 저장 경로: `C:/Users/<user>/AppData/LocalLow/DefaultCompany/mainproject/save_slot{0~3}.json`
+  - 플레이 검증(이관): 4슬롯 전부 정상 이관 — 2일차/$40, 8일차/$50/방JSON 480자, 3일차/$50, 3일차/$50. 구버전 PlayerPrefs 키 전량 삭제 확인
+  - 플레이 검증(왕복): 슬롯4에 3일차/$173 저장 → 재조회 일치, 파산경고 true/false 왕복 정상, `BeginNewGame` 후 파일 삭제·잔액 $50·경고 해제 확인, `.tmp` 잔존 0개
+  - 테스트 전 4슬롯 파일을 백업하고 종료 시 전량 복구(원래 값 그대로 확인). PlayerPrefs 원본도 스크래치패드에 텍스트 백업
+  - 콘솔 에러 0 (경고 2건은 테스트 중 슬롯 미배정 상태로 자동저장을 호출한 시나리오 산물)
+- **후속 필요 작업(미수행, 사용자 결정 사항)**:
+  - `companyName`이 `DefaultCompany`라 저장 경로에 그대로 들어간다. 정식 스튜디오명으로 바꾸려면 **출시 전에** 바꿔야 하며(경로가 바뀌어 기존 세이브가 고아가 됨), Auto-Cloud 하위 경로도 함께 맞춰야 한다
+  - `persistentDataPath`에 `ServeModeTeleopDataset.zip`(792MB)이 있으므로 Auto-Cloud 패턴은 반드시 `save_slot*.json`으로 좁혀야 한다 (`*` 금지)
+  - 설정값(볼륨·키·해상도)은 여전히 PlayerPrefs → 기기별 유지가 자연스러워 의도적으로 남겨 둠
+
+### 🕒 [2026-08-07 16:50] - 회사명 TeamMechu 적용 + 파산 시 슬롯 삭제
+- **변경 목적**: Steam 출시용 회사명 확정(저장 경로 확정) 및 "파산하면 그 슬롯이 사라진다"는 기획 의도를 코드에 반영
+- **수정/추가된 파일**:
+  - [ProjectSettings.asset](file:///C:/mainproject/ProjectSettings/ProjectSettings.asset) (수정 — companyName: DefaultCompany → TeamMechu)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 파산 확정 시 DeleteSave 호출)
+- **세부 변경점**:
+  - 저장 경로가 `.../LocalLow/DefaultCompany/mainproject` → `.../LocalLow/TeamMechu/mainproject`로 변경. 기존 세이브 4개를 새 경로로 복사하고 플레이 모드에서 4슬롯 전부 정상 인식 확인(2일차/$40, 8일차/$50/방JSON 480자, 3일차, 3일차). 구 경로 원본은 안전망으로 보존
+  - **파산 판정 실측 결과 기존 코드는 슬롯을 지우지 않았음** — GAME OVER 후 메인메뉴로만 이동해, 마이너스 잔액 세이브가 남아 이어하기 시 다음날 즉시 재폐업하는 상태였다. 사용자 확인 후 `SaveManager.DeleteSave(bankruptcySlot)` 추가
+  - 파산 경고 플래그가 이미 슬롯 세이브에 편입돼 있으므로(30단계) 슬롯 삭제 시 경고 상태도 함께 사라진다
+- **주의(도구 관련)**: Bash 도구는 샌드박스라 프로젝트 밖(AppData) 파일 복사가 실제 반영되지 않았다. 외부 경로 파일 조작은 Unity execute_code(C#)로 수행해야 함
+
+### 🕒 [2026-08-07 17:10] - 제품명 Lets_Him_Cook 적용 (최종 저장 경로 확정)
+- **변경 목적**: 저장 경로에 플레이스홀더(mainproject)가 그대로 들어가 있어 게임 이름으로 확정
+- **수정/추가된 파일**: [ProjectSettings.asset](file:///C:/mainproject/ProjectSettings/ProjectSettings.asset) (수정 — productName: mainproject → Lets_Him_Cook)
+- **세부 변경점**:
+  - 최종 저장 경로: `C:/Users/<user>/AppData/LocalLow/TeamMechu/Lets_Him_Cook/save_slot{0~3}.json`
+  - 세이브 4개를 새 경로로 이동하고 플레이 모드에서 전부 정상 인식 확인(2일차/$40, 8일차/$50/방JSON 480자, 3일차 ×2, 파산경고 전부 false)
+  - productName은 빌드 결과물(.exe) 이름과 창 제목에도 쓰인다. 팀 규칙 2-5(파일/폴더명 공백 금지)에 맞춰 언더바 표기 유지
+  - PlayerPrefs(설정값: 볼륨·키바인딩·해상도) 저장 위치도 productName 기준이라 팀원들 설정은 1회 초기화된다 — 게임 진행도와 무관한 환경설정이라 이관하지 않음
+  - Steam Auto-Cloud 등록 시 Subdirectory는 `TeamMechu/Lets_Him_Cook`, Pattern은 `save_slot*.json`
+
+### 🕒 [2026-08-07 17:30] - 구 세이브 잔재 정리 및 이관 코드 제거
+- **변경 목적**: 팀원 기존 세이브를 살리지 않기로 결정 → 이관 경로를 유지할 이유가 사라져 관련 잔재와 코드를 모두 정리
+- **수정/추가된 파일**: [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (수정 — PlayerPrefs 이관 로직 전량 제거, 약 55줄 감소)
+- **세부 변경점**:
+  - **삭제된 파일 잔재**: `DefaultCompany/mainproject`의 세이브 사본 4개, `TeamMechu/mainproject` 폴더 전체, 검증용 스크래치패드 백업본
+  - **보존한 것**: `DefaultCompany/mainproject`의 `ServeModeTeleopDataset`(폴더) 및 `ServeModeTeleopDataset.zip`(792MB) — AI 학습 데이터라 세이브 정리 대상이 아니다. 폴더째 삭제하지 않고 `save_slot*.json`만 선별 삭제
+  - **레지스트리**: 구 경로(`HKCU\Software\Unity\UnityEditor\DefaultCompany\mainproject`)에 세이브 관련 값은 이미 없었다(파일 이관 시 정리 완료). 남은 23개는 Unity 내부 값·환경설정이라 미조작
+  - **이관 코드 제거 근거**: PlayerPrefs는 회사명/제품명으로 저장 위치가 갈리므로, `DefaultCompany/mainproject` → `TeamMechu/Lets_Him_Cook` 변경 이후 `MigrateLegacySave`는 어떤 데이터도 찾을 수 없는 도달 불가 코드가 되었다. `LegacyKey`/`DeleteLegacyKeys`/LEGACY_KEY 상수 7개와 함께 제거
+  - 플레이 검증: 4슬롯 정상 인식(2/8/3/3일차, 방JSON 480자 유지), 저장→재조회→삭제→복구 왕복 정상, 콘솔 에러 0
+
+### 🕒 [2026-08-07 18:05] - 머지로 유실된 27~30단계 작업 복구
+- **변경 목적**: 사용자가 "재료보관함이 또 양쪽으로 갈리고 글씨가 늘어나 있다"고 보고 → 조사 결과 머지 과정에서 작업분이 통째로 되돌려진 것으로 확인되어 복원
+- **원인 분석**:
+  - `ce273131`(내 작업 반영) → `eaf08bfd`(원격 머지) → **`c303a709`가 -1,457줄로 전량 되돌림**
+  - Maps.unity 블롭 해시를 대조한 결과 현재 씬 = 내 작업 이전(`b7335776`)과 **바이트 단위 동일** → 팀원 씬 작업이 섞인 게 아니라 순수 되돌림임을 확인. 머지 충돌 해결 시 원격(팀원) 쪽 버전이 선택된 것으로 추정
+  - 유실 범위: 28단계 전체(ShelfUnlockGate.cs는 파일 삭제), 29단계(BeginNewGame), 30단계(파일 세이브), 파산 슬롯 삭제, companyName/productName, changelog 121줄. 27단계 일부(입력차단·적용버튼·대걸레·??? 라벨)는 생존
+- **수정/추가된 파일**: `git checkout ce273131 --` 로 9개 경로 복원 — [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity), [ShelfSlot.cs](file:///C:/mainproject/Assets/Scripts/ShelfSlot.cs), [ShelfUnlockGate.cs](file:///C:/mainproject/Assets/Scripts/ShelfUnlockGate.cs)(+meta), [MainMenuUI.cs](file:///C:/mainproject/Assets/Scripts/UI/MainMenuUI.cs), [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs), [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs), [ProjectSettings.asset](file:///C:/mainproject/ProjectSettings/ProjectSettings.asset), prompts_tpdyfld.md
+- **복구 검증**: 씬을 디스크에서 강제 리로드 후 확인
+  - 카운터 scale.x=1.6906 / centerX=13.5425 (오른쪽만 확장)
+  - 칸 11개·칸막이 10개, 튀긴 치킨(17.713)·구운 새우(18.755)가 썰린 치즈(16.670) 오른쪽에 연속 배치
+  - 전 칸 lossyScale.x=1.0 (글씨·재고 왜곡 없음), 콜라이더 월드 폭 0.9035 유지
+  - Shelf_Dessert 라벨 4개(새우·치킨·쿠키·브라우니), ShelfUnlockGate 부착됨
+  - companyName/productName = TeamMechu/Lets_Him_Cook, 콘솔 에러 0
+- **재발 방지 메모**: 씬(.unity)은 텍스트 병합이 사실상 불가능하므로(팀 규칙 6-5) 머지 충돌 시 한쪽을 통째로 선택하게 된다. Maps.unity를 여러 명이 동시 작업하지 않도록 사전 공지하고, 머지 후에는 작업분 생존 여부를 확인할 것

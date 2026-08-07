@@ -74,7 +74,7 @@ namespace Scripts
         // 정산 도장(경고/폐업)이 착지할 때 나는 도장 찍는 소리
         private const string STAMP_SFX_PATH = "Audio/StampPress";
         private const float COUNTUP_SFX_START = 10f;
-        private const float COUNTUP_SFX_END = 13f;
+        private const float COUNTUP_SFX_END = 12.5f;
         private const float REVENUE_COUNT_SECONDS = COUNTUP_SFX_END - COUNTUP_SFX_START;
 
         private const float MIDNIGHT_ROBBERY_RATIO = 0.15f; // 노숙 중 도둑맞는 보유 현금 비율
@@ -644,28 +644,28 @@ namespace Scripts
             yield return RevealSummaryRoutine();
 
             // 파산 판정 — 정산(일급·일세 차감) 후 잔액이 음수면: 첫날은 경고 도장,
-            // 이틀 연속이면 폐업 도장 후 메인메뉴. 경고 상태는 슬롯별 PlayerPrefs로 기억하며
-            // 흑자로 회복하면 해제된다.
+            // 이틀 연속이면 폐업 도장 후 메인메뉴. 경고 상태는 슬롯 세이브에 함께 저장되며
+            // 흑자로 회복하면 해제된다. (세이브 파일에 담아야 클라우드 동기화·새 게임 초기화에 함께 딸려간다)
             bool isBankruptcyEnding = false;
-            string bankruptcyKey = $"Bankruptcy_Warned_{SaveManager.CurrentSlot}";
+            int bankruptcySlot = SaveManager.CurrentSlot;
             if (MoneyManager.Balance < 0f)
             {
-                if (PlayerPrefs.GetInt(bankruptcyKey, 0) == 0)
+                if (!SaveManager.GetBankruptcyWarned(bankruptcySlot))
                 {
-                    PlayerPrefs.SetInt(bankruptcyKey, 1);
+                    SaveManager.SetBankruptcyWarned(bankruptcySlot, true);
                     yield return StampRoutine("WARNING!", "잔액 마이너스 — 내일도 적자면 폐업합니다");
                 }
                 else
                 {
                     isBankruptcyEnding = true;
-                    PlayerPrefs.DeleteKey(bankruptcyKey); // 재도전이 경고 상태를 물려받지 않게
+                    SaveManager.SetBankruptcyWarned(bankruptcySlot, false); // 재도전이 경고 상태를 물려받지 않게
                     yield return StampRoutine("CLOSING\nDOWN", "이틀 연속 적자 — 은행이 가게를 회수했습니다",
                         new Vector2(430f, 250f), 68);
                 }
             }
             else
             {
-                PlayerPrefs.DeleteKey(bankruptcyKey); // 흑자 — 경고 해제
+                SaveManager.SetBankruptcyWarned(bankruptcySlot, false); // 흑자 — 경고 해제
             }
 
             if (_savingText != null)
@@ -687,9 +687,12 @@ namespace Scripts
                 yield return null;
             }
 
-            // 파산 확정: 정산서가 어둠에 잠기고 GAME OVER가 떠오른 뒤 메인메뉴로 돌아간다.
+            // 파산 확정: 그 슬롯의 세이브를 지우고(폐업 = 이 판은 끝), 정산서가 어둠에 잠기고
+            // GAME OVER가 떠오른 뒤 메인메뉴로 돌아간다. 삭제하지 않으면 마이너스 잔액인 채로
+            // 이어하기가 되어 다음날 곧바로 다시 폐업 판정을 받는 상태가 된다.
             if (isBankruptcyEnding)
             {
+                SaveManager.DeleteSave(bankruptcySlot);
                 yield return GameOverRoutine();
                 yield break;
             }
@@ -1026,7 +1029,7 @@ namespace Scripts
             // 한 프레임 쉬고 시작한다 — 시작하자마자 값이 중간까지 점프해 보이는 문제 방지
             yield return null;
 
-            // 상승음을 10초 지점부터 재생한다 — 카운트업 시간이 구간 길이(5초)와 같게 묶여 있어
+            // 상승음을 10초 지점부터 재생한다 — 카운트업 시간이 구간 길이(2.5초)와 같게 묶여 있어
             // 숫자가 다 오르는 순간 소리도 함께 끝난다
             if (_countUpAudio != null)
             {
@@ -1034,10 +1037,9 @@ namespace Scripts
                 _countUpAudio.Play();
             }
 
-            // 금액에 비례한 카운트업 시간 — 소액($3)은 0.5초로 금방 끝나고,
-            // 고액($100+)은 상승음 구간 전체(3초)를 다 쓴다. 소리는 끝에서 끊기므로
-            // 카운트업 길이가 곧 소리 길이가 된다.
-            float countSeconds = Mathf.Clamp(0.4f + _revenueTarget * 0.026f, 0.5f, REVENUE_COUNT_SECONDS);
+            // 카운트업 시간은 당일 매출과 무관하게 상승음 구간 길이(2.5초)로 고정한다 —
+            // 소리는 끝에서 끊기므로 카운트업 길이가 곧 소리 길이가 된다.
+            float countSeconds = REVENUE_COUNT_SECONDS;
 
             float elapsed = 0f;
             while (elapsed < countSeconds)

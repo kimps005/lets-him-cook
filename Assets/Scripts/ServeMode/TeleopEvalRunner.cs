@@ -165,6 +165,10 @@ namespace Scripts.ServeMode
         [Tooltip("힌트 가시성 판정에 쓸 관측 카메라 — 레코더의 판정 기하와 동일해야 한다.")]
         [SerializeField] private UnityEngine.Camera _hintCamera;
 
+        [Header("X-VLA-FSM 평가")]
+        [Tooltip("지정하면 VISUAL_HINT 대신 TASK_STAGE/VLM_RESULT 지시문을 공급한다 (FSM 모델 전용).")]
+        [SerializeField] private TeleopEvalFsmOracleDriver _fsmDriver;
+
         private bool _wrongServeObserved;
         private string _wrongServeDetail;
 
@@ -316,10 +320,23 @@ namespace Scripts.ServeMode
             }
             result.cookWaitSeconds = Time.time - cookWaitStarted;
 
-            // 지시문은 힌트 접미사를 **반드시** 포함한다 — 학습이 항상 이 템플릿으로 합성했으므로
-            // (train_xvla.compose_task_strings) 접미사 없는 문자열은 학습 분포 밖이다.
-            // 기본은 unavailable(§4.7 기본 출시 경로), oracle 모드는 루프에서 매 프레임 갱신한다.
-            if (!_policy.TrySetInstruction(
+            // 지시문 규약은 모델 계열에 따라 갈린다.
+            //   FSM 모델 : TASK_STAGE/VLM_RESULT — 드라이버가 게임 상태로 단계를 전이시킨다.
+            //   V2  모델 : 힌트 접미사를 **반드시** 포함한다 — 학습이 항상 이 템플릿으로 합성했으므로
+            //             (train_xvla.compose_task_strings) 접미사 없는 문자열은 학습 분포 밖이다.
+            //             기본은 unavailable(§4.7 기본 출시 경로), oracle 모드는 루프에서 매 프레임 갱신한다.
+            // 두 규약은 배타다 — FSM 체크포인트는 hint_keep_prob=0으로 학습돼 VISUAL_HINT 토큰이 없다.
+            if (_fsmDriver != null)
+            {
+                if (!_fsmDriver.TryBeginRollout(target.Number, out string fsmError))
+                {
+                    result.terminationReason = "setup_failed";
+                    result.detail = $"FSM 지시문 초기화 실패 — {fsmError}";
+                    onDone?.Invoke(result);
+                    yield break;
+                }
+            }
+            else if (!_policy.TrySetInstruction(
                     string.Format(HINT_TEMPLATE, target.Number, HINT_UNAVAILABLE)))
             {
                 result.terminationReason = "setup_failed";
@@ -460,6 +477,14 @@ namespace Scripts.ServeMode
                         }
                     }
 
+                    // FSM 단계 갱신 — 손 상태와 타깃 손님이 확정된 뒤라야 판정할 수 있어 여기에 둔다.
+                    if (_fsmDriver != null)
+                    {
+                        _fsmDriver.Tick(
+                            movement != null && IsTargetTray(movement.HeldItem, target.Number),
+                            customer);
+                    }
+
                     if (_wrongServeObserved)
                     {
                         result.wrongServe = true;
@@ -542,6 +567,15 @@ namespace Scripts.ServeMode
             if (_wrongServeHandler == null) { error = "ServeModeWrongServeHandler 미연결"; return false; }
             if (OrderManager.Instance == null) { error = "OrderManager가 씬에 없습니다"; return false; }
             if (_policy.IsRunning) { error = "이미 추론이 구동 중입니다"; return false; }
+
+            // 두 지시문 규약을 동시에 켜면 oracle 힌트가 매 프레임 FSM 지시문을 덮어써
+            // 모든 관측이 서버에서 반려된다. 조용히 어긋나게 두지 않고 여기서 끊는다.
+            if (_fsmDriver != null && _oracleHintEnabled)
+            {
+                error = "FSM 드라이버와 oracle 힌트는 함께 쓸 수 없습니다 (지시문 규약 충돌)";
+                return false;
+            }
+
             error = string.Empty;
             return true;
         }

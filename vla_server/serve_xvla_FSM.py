@@ -33,6 +33,12 @@ MODEL_FAMILY_NAME = "X-VLA-FSM"
 def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
     app = FastAPI(title="X-VLA-FSM Unity Adapter")
 
+    # 추론 직렬화 잠금 — serve_xvla.py의 동일 패치를 이 핸들러에도 적용한다 (2026-08-05
+    # 리허설 중 재발 실측). 이 파일은 legacy의 infer_chunk만 빌려 쓰고 핸들러는 별도라
+    # legacy 쪽 잠금이 여기엔 미치지 않는다. 정책 객체는 스레드 동시 호출 안전이 아니므로,
+    # 클라이언트의 3초 재요청이 동시 추론을 만들면 이후 모든 요청이 무응답으로 굳는다.
+    infer_lock = asyncio.Lock()
+
     @app.get("/health")
     async def health():
         return {
@@ -75,14 +81,16 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                     policy, image_pil, message["state"], instruction
                 )
                 try:
-                    actions = await loop.run_in_executor(
-                        None,
-                        legacy.infer_chunk,
-                        policy,
-                        preprocessor,
-                        postprocessor,
-                        obs,
-                    )
+                    # 잠금으로 접속 간 직렬화 — 한 번에 한 추론만 (위 infer_lock 주석 참조).
+                    async with infer_lock:
+                        actions = await loop.run_in_executor(
+                            None,
+                            legacy.infer_chunk,
+                            policy,
+                            preprocessor,
+                            postprocessor,
+                            obs,
+                        )
                 except ValueError as contract_error:
                     await ws.send_text(
                         json.dumps(

@@ -14,7 +14,6 @@ namespace Scripts
     public class ShelfSlot : MonoBehaviour
     {
         private const float MAX_LABEL_DISTANCE = 0.45f; // 같은 층 판정 최대 거리 (라벨 y 기준 — 실측 최대 이격 0.281에 여유를 둠)
-        private const float SAME_LEVEL_EPSILON = 0.05f; // 한 층에 라벨이 둘 이상일 때의 동일 층 판정 오차 (쿠키/브라우니처럼 좌우로 나눈 칸)
         private const int BUNDLE_SIZE = 5;            // 묶음 진열 재료의 묶음 단위 (썰린 치즈 묶음과 동일)
         private const float BUNDLE_STACK_GAP = 0.002f; // 묶음 조각 사이 세로 간격
         private const float RESCAN_INTERVAL = 0.5f;   // 들려나간/돌아온 아이템 동기화 주기
@@ -28,17 +27,12 @@ namespace Scripts
             { "밑 빵", 0.3f }, { "윗 빵", 0.3f },
             { "패티", 1.2f }, { "치즈", 1.2f }, { "생베이컨", 1.2f },
             { "새우", 1.2f }, { "치킨", 1.5f },
-            { "쿠키", 1.2f }, { "브라우니", 1.5f },
             { "양상추", 0.6f }, { "토마토", 0.6f }, { "양파", 0.6f }, { "피클", 0.6f },
             { "감자", 1.5f }, { "음료", 1.5f },
         };
 
         // 가공 없이 재료통으로 직행하는 재료 — 선반에 5개 묶음 단위로 진열되고 묶음째 운반된다
         private static readonly HashSet<string> BUNDLE_INGREDIENT_NAMES = new HashSet<string> { "양상추", "피클" };
-
-        [Header("해금")]
-        [Tooltip("이 칸의 재료가 창고에 생기는 일차 — 그 전에는 재고·라벨·신청 목록에서 모두 감춘다 (1 = 처음부터 공개)")]
-        [SerializeField] private int _unlockDay = 1;
 
         private static readonly List<ShelfSlot> _allSlots = new List<ShelfSlot>();
 
@@ -80,9 +74,8 @@ namespace Scripts
         private readonly List<Quaternion> _anchorRotations = new List<Quaternion>();
         private readonly List<PickupableItem> _occupants = new List<PickupableItem>(); // 자리표와 1:1, 빈 자리는 null
         private GameObject _template; // 입고 시 복제할 원본 (비활성으로 보관)
-        private readonly List<Vector3> _siblingLabelPositions = new List<Vector3>(); // 같은 선반의 다른 라벨 위치 (최근접 라벨 판정용)
+        private readonly List<float> _siblingLabelYs = new List<float>(); // 같은 선반의 다른 층 라벨 y (최근접 층 판정용)
         private float _rescanTimer;
-        private bool _revealed = true; // 현재 노출(해금) 상태 — OnEnable이 목록에 넣은 직후 기준값
 
         /// <summary>재료명으로 낱개 원가를 조회한다. 미등록 재료는 $0.6 폴백(기준가 $0.2의 3배).</summary>
         public static float GetUnitCost(string ingredientName)
@@ -232,7 +225,7 @@ namespace Scripts
             {
                 if (sibling != transform && sibling.GetComponent<ShelfSlot>() != null)
                 {
-                    _siblingLabelPositions.Add(sibling.localPosition);
+                    _siblingLabelYs.Add(sibling.localPosition.y);
                 }
             }
 
@@ -270,61 +263,14 @@ namespace Scripts
             if (IsBundleSlot)
             {
                 BuildInitialBundles(zoneItems);
-            }
-            else
-            {
-                foreach (PickupableItem item in zoneItems)
-                {
-                    _anchorPositions.Add(item.transform.position);
-                    _anchorRotations.Add(item.transform.rotation);
-                    _occupants.Add(item);
-                }
+                return;
             }
 
-            // 해금 전이면 여기서 감춘다 — 자리표는 위에서 이미 기억했으므로 해금 시 원래 배치 그대로 나타난다
-            ApplyUnlockState();
-        }
-
-        /// <summary>
-        /// 해금 일차에 맞춰 이 칸의 노출을 조정한다 — 재고 실물·라벨·신청 목록(All) 세 곳을 한 번에 처리한다.
-        /// 세이브 이어하기로 일차가 나중에 복원되는 순서에도 흔들리지 않도록 재스캔 주기마다 다시 평가한다.
-        /// </summary>
-        private void ApplyUnlockState()
-        {
-            // 시간 시스템이 없는 씬(ServeMode 등)에서는 항상 공개 — 기존 동작을 그대로 유지한다
-            bool unlocked = _unlockDay <= 1 ||
-                            Gameplay.TimeManager.Instance == null ||
-                            Gameplay.TimeManager.Instance.Day >= _unlockDay;
-
-            if (unlocked != _revealed)
+            foreach (PickupableItem item in zoneItems)
             {
-                _revealed = unlocked;
-
-                // 라벨(TextMesh) 숨기기 — 컴포넌트는 살려 둬야 해금 시점을 계속 감시할 수 있다
-                Renderer labelRenderer = GetComponent<Renderer>();
-                if (labelRenderer != null)
-                {
-                    labelRenderer.enabled = unlocked;
-                }
-
-                foreach (PickupableItem occupant in _occupants)
-                {
-                    if (occupant != null)
-                    {
-                        occupant.gameObject.SetActive(unlocked);
-                    }
-                }
-            }
-
-            // 신청 목록(SupplyKiosk 집계) 등록 상태를 항상 실제 해금 상태와 맞춘다
-            bool listed = _allSlots.Contains(this);
-            if (unlocked && !listed)
-            {
-                _allSlots.Add(this);
-            }
-            else if (!unlocked && listed)
-            {
-                _allSlots.Remove(this);
+                _anchorPositions.Add(item.transform.position);
+                _anchorRotations.Add(item.transform.rotation);
+                _occupants.Add(item);
             }
         }
 
@@ -336,14 +282,6 @@ namespace Scripts
                 return;
             }
             _rescanTimer = RESCAN_INTERVAL;
-
-            ApplyUnlockState();
-
-            // 잠긴 동안에는 재스캔하지 않는다 — 숨겨 둔 재고가 "들려나간 것"으로 오인돼 자리에서 지워지는 것을 막는다
-            if (!_revealed)
-            {
-                return;
-            }
 
             // 들려나간 아이템은 자리에서 지운다 (자리표 자체는 유지 — 입고가 다시 채운다)
             for (int i = 0; i < _occupants.Count; i++)
@@ -611,9 +549,8 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 아이템이 이 칸의 재고인지 판정한다 — 이 라벨이 같은 선반의 라벨 중 가장 가깝고,
+        /// 아이템이 이 칸(층)의 재고인지 판정한다 — 이 라벨이 같은 선반의 라벨 중 가장 가깝고,
         /// 라벨과의 y 거리가 허용 범위 안이어야 한다. (층 경계에 걸친 아이템도 정확히 배정된다)
-        /// 한 층을 좌우로 나눠 쓰는 경우(쿠키/브라우니)는 y가 같으므로 가로 거리로 한 번 더 가른다.
         /// </summary>
         private bool IsInZone(Transform itemTransform)
         {
@@ -623,20 +560,10 @@ namespace Scripts
                 return false;
             }
 
-            for (int i = 0; i < _siblingLabelPositions.Count; i++)
+            // 다른 층 라벨이 더 가까우면 그 층의 재고다
+            for (int i = 0; i < _siblingLabelYs.Count; i++)
             {
-                float siblingDistance = Mathf.Abs(itemTransform.localPosition.y - _siblingLabelPositions[i].y);
-
-                // 다른 층 라벨이 더 가까우면 그 층의 재고다
-                if (siblingDistance < myDistance - SAME_LEVEL_EPSILON)
-                {
-                    return false;
-                }
-
-                // 같은 층에 라벨이 둘 이상 — 가로로 더 가까운 라벨이 그 재고를 가져간다
-                if (Mathf.Abs(siblingDistance - myDistance) <= SAME_LEVEL_EPSILON &&
-                    Mathf.Abs(itemTransform.localPosition.x - _siblingLabelPositions[i].x) <
-                    Mathf.Abs(itemTransform.localPosition.x - transform.localPosition.x))
+                if (Mathf.Abs(itemTransform.localPosition.y - _siblingLabelYs[i]) < myDistance)
                 {
                     return false;
                 }

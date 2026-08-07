@@ -97,16 +97,18 @@ namespace UI
             // (채워진 슬롯은 SaveSlotPanel 이 덮어쓰기 확인을 거친 뒤에만 콜백을 부른다)
             if (saveSlotPanel == null)
             {
-                // 패널 미배선 폴백: 슬롯 배정 없이(-1) 즉시 시작
-                SaveManager.BeginNewGame(-1);
+                // 패널 미배선 폴백: 기존처럼 즉시 시작
+                SaveManager.PendingLoad = false;
+                SaveManager.CurrentSlot = -1;
                 SceneManager.LoadScene(targetSceneName);
                 return;
             }
 
             saveSlotPanel.Open(SaveSlotPanel.PanelMode.NewGame, slot =>
             {
-                // 기존 세이브 제거 + 이전 판에서 이월된 잔액/통계 초기화 + 슬롯 배정
-                SaveManager.BeginNewGame(slot);
+                SaveManager.DeleteSave(slot); // 덮어쓰기 확정: 기존 세이브 제거 (빈 슬롯이면 아무 일 없음)
+                SaveManager.PendingLoad = false;
+                SaveManager.CurrentSlot = slot;
                 Debug.Log($"새 게임(슬롯 {slot + 1}) — Loading Scene: {targetSceneName}");
                 ScreenFader.FadeToScene(targetSceneName);
             });

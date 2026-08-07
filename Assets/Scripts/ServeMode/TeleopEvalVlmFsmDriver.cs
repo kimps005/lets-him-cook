@@ -174,12 +174,33 @@ namespace Scripts.ServeMode
         /// 인자는 로봇 손 센서에 해당하는 보유 상태뿐이다. 트레이/고객/스테이션 Transform은 받지 않는다.
         /// 수거에서는 <paramref name="heldTrayIsEmpty"/>가 true여야 빈 트레이 획득으로 인정한다.
         /// </summary>
+        /// <summary>직전에 찍은 "요청 미발생" 사유 — 매 프레임 같은 줄이 도배되는 것을 막는 진단용 필드다.</summary>
+        private string _lastBlockReason;
+
+        /// <summary>요청이 안 나간 사유를 사유가 바뀔 때만 남긴다(Tick은 매 프레임 호출된다).</summary>
+        private void LogBlock(string reason)
+        {
+            if (reason == _lastBlockReason)
+            {
+                return;
+            }
+            _lastBlockReason = reason;
+            if (reason != null)
+            {
+                Debug.LogWarning($"[VlmFsm] 요청 미발생 — {reason}", this);
+            }
+        }
+
         public void Tick(bool holdingServingTray, bool heldTrayIsEmpty = false)
         {
             if (_task == RuntimeTask.None || _stage == RuntimeStage.None ||
                 _stage == RuntimeStage.Done || _bridge == null || _vlm == null ||
                 _policy == null || !_policy.IsRunning)
             {
+                // 진단(2026-08-07): 이 진입 차단이 조용해서 "요청이 안 나간 것"의 원인이 안 보였다.
+                LogBlock($"Tick 진입 차단 — task={_task}, stage={_stage}, " +
+                         $"bridge={_bridge != null}, vlm={_vlm != null}, " +
+                         $"policy={_policy != null}, policyRunning={_policy != null && _policy.IsRunning}");
                 return;
             }
 
@@ -199,6 +220,7 @@ namespace Scripts.ServeMode
             {
                 if (!holdingServingTray)
                 {
+                    LogBlock("서빙 트레이 미보유 — holdingServingTray=false라 SearchCustomer로 전이 못 함");
                     return;
                 }
                 _bridge.NotifyServingTrayAcquired();
@@ -208,9 +230,20 @@ namespace Scripts.ServeMode
 
             if (!CanRequestVlm())
             {
+                // 주기 대기(0.75초)는 정상이라 안 찍고, 비정상적으로 오래 기다리는 경우만 남긴다.
+                float wait = _nextVlmRequestAt - Time.unscaledTime;
+                if (_vlm.IsRequestInFlight)
+                {
+                    LogBlock("이전 요청이 아직 진행 중 — IsRequestInFlight가 안 풀림");
+                }
+                else if (wait > 3f)
+                {
+                    LogBlock($"요청 주기 대기가 비정상적으로 김 — {wait:F1}초 남음(주기 {_vlm.RequestIntervalSeconds:F2}초)");
+                }
                 return;
             }
 
+            LogBlock(null);   // 요청이 나가는 순간 사유를 비워, 다음 차단이 다시 찍히게 한다
             int generation = _rolloutGeneration;
             VlmServePhase phase =
                 (_stage == RuntimeStage.ApproachCustomer || _stage == RuntimeStage.Serve)
@@ -434,9 +467,20 @@ namespace Scripts.ServeMode
             RuntimeTask expectedTask,
             VlmFsmDecisionResult decision)
         {
-            return generation == _rolloutGeneration && _task == expectedTask &&
+            bool ok = generation == _rolloutGeneration && _task == expectedTask &&
                 _stage != RuntimeStage.None && _stage != RuntimeStage.Done &&
                 decision != null;
+
+            // 진단(2026-08-07): 판정이 도착해도 여기서 조용히 폐기되면 로그가 한 줄도 안 남아
+            // "요청이 안 나간 것"과 구분되지 않았다. 폐기될 때만 사유를 남긴다(빈도가 낮아 도배 위험 없음).
+            if (!ok)
+            {
+                Debug.LogWarning(
+                    $"[VlmFsm] 판정 폐기 — 세대={generation}/{_rolloutGeneration}, " +
+                    $"작업={_task}(기대={expectedTask}), 단계={_stage}, 판정null={decision == null}",
+                    this);
+            }
+            return ok;
         }
 
         private void HandleDecisionFailure(string taskName, VlmFsmDecisionResult decision)

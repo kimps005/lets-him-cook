@@ -86,6 +86,16 @@ namespace Scripts.VLA
             !string.IsNullOrWhiteSpace(_fatalConfigurationError);
         public string FatalConfigurationError => _fatalConfigurationError;
         public bool IsRequestInFlight { get; private set; }
+
+        /// <summary>직전에 찍은 요청 거부 사유 — 같은 사유가 매 프레임 반복 출력되는 것을 막는 진단용 필드다.</summary>
+        private string _lastRefusalReason;
+
+        [Tooltip("VLM에 보낸 관측 프레임을 파일로 남긴다 (진단용). persistentDataPath/vlm_frames/")]
+        // 기본 off — 켜면 실행마다 JPEG이 쌓인다. "VLM이 뭘 보고 있나"를 확인해야 할 때만 켠다.
+        [SerializeField] private bool _debugDumpFrames;
+        [SerializeField] private int _debugDumpFrameLimit = 12;
+        private int _debugDumpCount;
+
         public string ModelName => _resolvedModel;
         public float RequestIntervalSeconds => Mathf.Max(0.25f, _requestIntervalSeconds);
         public int RequestCount { get; private set; }
@@ -181,6 +191,23 @@ namespace Scripts.VLA
         public void ResetSession(bool resetMetrics = false)
         {
             _sessionGeneration++;
+
+            // 버그 수정(2026-08-07): 세대만 올리고 진행 중이던 요청은 그대로 뒀기 때문에, 응답이
+            // 끝내 안 오는 요청이 하나라도 생기면 IsRequestInFlight가 true로 박혀 **이후 모든 요청이
+            // 조용히 거부**됐다(TryStartDecisionRequest의 첫 게이트). 실측: 드라이버 경유 판정 0/12,
+            // 에러 로그도 0회 — FSM이 SEARCH_CUSTOMER+UNCLEAR에서 고정돼 VLA가 발화 0회로 전부 타임아웃.
+            // 이 메서드의 취지가 "이전 롤아웃의 응답 무효화"이므로, 진행 중이던 요청도 여기서 끊는다.
+            // 코루틴은 요청용 하나뿐이라(StartCoroutine 호출 지점 1곳) StopAllCoroutines가 안전하다.
+            if (IsRequestInFlight)
+            {
+                StopAllCoroutines();
+                IsRequestInFlight = false;
+                LastStatus = "이전 요청 취소됨";
+                Debug.LogWarning(
+                    "[QwenVlm] 롤아웃 종료 시점에 응답이 안 온 요청을 취소하고 잠금을 해제했습니다.",
+                    this);
+            }
+
             if (!resetMetrics)
             {
                 return;
@@ -242,8 +269,22 @@ namespace Scripts.VLA
                 {
                     LastStatus = ConfigurationError;
                 }
+
+                // 진단(2026-08-07): 이 거부 경로가 완전히 조용해서, 드라이버 경유 시 판정이 0회인
+                // 원인을 로그만으로 가릴 수 없었다(요청 실패도 아니고 응답 폐기도 아닌 "요청 미발생").
+                // Tick이 매 프레임 부르므로 사유가 바뀔 때만 찍는다 — 안 그러면 콘솔이 잠긴다.
+                string reason = IsRequestInFlight ? "이전 요청이 아직 진행 중(IsRequestInFlight)"
+                    : !IsConfigured ? ("설정 미완료: " + ConfigurationError)
+                    : "관측 카메라 미연결(_observationCamera == null)";
+                if (reason != _lastRefusalReason)
+                {
+                    _lastRefusalReason = reason;
+                    Debug.LogWarning($"[QwenVlm] 요청 거부 — {reason}", this);
+                }
                 return false;
             }
+
+            _lastRefusalReason = null;
 
             int generation = _sessionGeneration;
             IsRequestInFlight = true;
@@ -261,7 +302,18 @@ namespace Scripts.VLA
             int generation,
             Action<VlmFsmDecisionResult> completed)
         {
-            yield return new WaitForEndOfFrame();
+            // 버그 수정(2026-08-07): WaitForEndOfFrame → null.
+            //
+            // WaitForEndOfFrame은 **Game 뷰가 실제로 렌더링될 때만** 재개된다. 에디터에서 Console이나
+            // Scene 탭을 앞에 두면 Game 뷰가 그려지지 않아 이 코루틴이 첫 줄에서 영구히 멈췄고,
+            // IsRequestInFlight가 true로 남아 이후 모든 요청이 조용히 거부됐다(실측: 판정 0/12,
+            // 매 시도 "응답 안 온 요청 취소" 발동). 로그를 보려고 Console을 띄우는 순간 VLM이 멎는,
+            // 재현 조건이 관측 행위와 얽힌 형태였다.
+            //
+            // 이 대기는 애초에 불필요하다 — ObservationFrameCapture.CaptureJpg는 화면 백버퍼가 아니라
+            // camera.Render()로 전용 RenderTexture에 직접 그린 뒤 ReadPixels한다. 프레임 종료를
+            // 기다릴 이유가 없고, 한 프레임 양보(yield return null)면 충분하다.
+            yield return null;
 
             var result = new VlmFsmDecisionResult
             {
@@ -289,6 +341,29 @@ namespace Scripts.VLA
                     generation,
                     completed);
                 yield break;
+            }
+
+            // 진단(2026-08-07): VLM이 "배지 숫자를 못 읽겠다"고 답하는 원인을 눈으로 확인하기 위해
+            // 실제로 보낸 프레임을 그대로 저장한다. 배지가 관측 규격(확대·게이지 링 제거)으로
+            // 그려졌는지, 숫자가 몇 픽셀인지가 이 파일 하나로 결정된다.
+            // 앞의 _debugDumpFrameLimit장만 남긴다 — 판당 수십 장이라 무제한이면 디스크가 찬다.
+            if (_debugDumpFrames && _debugDumpCount < _debugDumpFrameLimit)
+            {
+                try
+                {
+                    string dumpDir = System.IO.Path.Combine(Application.persistentDataPath, "vlm_frames");
+                    System.IO.Directory.CreateDirectory(dumpDir);
+                    string dumpPath = System.IO.Path.Combine(
+                        dumpDir, $"vlm_{_debugDumpCount:D3}_{domain}.jpg");
+                    System.IO.File.WriteAllBytes(dumpPath, jpeg);
+                    _debugDumpCount++;
+                    Debug.Log($"[QwenVlm] 관측 프레임 저장 — {dumpPath} ({jpeg.Length / 1024}KB, " +
+                              $"관측모드={AI.Teleop.ObservationCameraRegistry.IsObservation(_observationCamera)})", this);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogWarning("[QwenVlm] 관측 프레임 저장 실패: " + exception.Message, this);
+                }
             }
 
             string dataUrl = "data:image/jpeg;base64," + Convert.ToBase64String(jpeg);

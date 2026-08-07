@@ -81,6 +81,21 @@ namespace Scripts.VLA
         /// <summary>추론 구동 중 여부.</summary>
         public bool IsRunning { get; private set; }
 
+        /// <summary>
+        /// 켜면 추론·수신은 그대로 돌면서 **행동 적용만 건너뛴다** — 자세가 그대로 유지된다.
+        ///
+        /// 쓰임(2026-08-07): VLM이 첫 판정을 내리는 데 0.86~2.1초가 걸리는데, 그동안 정책은
+        /// `SEARCH_CUSTOMER + TARGET_UNCLEAR`("아직 못 찾았으니 계속 찾아라")를 듣고 움직인다.
+        /// 그 결과 핸드오프가 잡아준 구도(배지가 화면 중앙에 오는 자세)가 판정이 도착하기 전에
+        /// 무너져, VLM은 손님 등 뒤나 벽을 찍은 프레임을 보고 판정하게 된다(관측 프레임 실물 확인).
+        /// 판정이 올 때까지 자세를 얼려두면 VLM이 좋은 프레임을 보고, 정책도 처음부터
+        /// `SERVE + TARGET_CONFIRMED` 상태에서 시작해 학습 분포와 맞는다.
+        ///
+        /// 기본값 false — 켜는 쪽이 명시적으로 책임진다. 기존 호출자의 동작은 바뀌지 않는다.
+        /// 대기 중 쌓인 청크는 지시문이 바뀌는 순간 클라이언트가 폐기하므로 낡은 계획이 새지 않는다.
+        /// </summary>
+        public bool ActionsSuspended { get; set; }
+
         /// <summary>a4(interact)가 상승 에지로 발화한 누적 횟수 — 평가 계측용(§5.4.2).</summary>
         public int InteractFireCount { get; private set; }
 
@@ -380,6 +395,15 @@ namespace Scripts.VLA
         /// <summary>한 제어 틱: Active에서 행동 1개를 적용하고, 필요 시 Next로 스왑한다.</summary>
         private void ApplyTick()
         {
+            // 행동 보류 — 자세를 얼려 VLM 판정을 기다린다(ActionsSuspended 주석 참조).
+            // 청크 수신·버퍼링은 계속 돌아가므로, 해제되는 순간 최신 계획으로 바로 이어진다.
+            // 커서를 진행시키지 않는 이유: 보류 구간을 "소비된 시간"으로 세면 해제 직후
+            // staleness 규칙이 남은 틱을 통째로 버려 정지 상태가 이어진다.
+            if (ActionsSuspended)
+            {
+                return;
+            }
+
             // 도착 즉시 교체 — 낡은 계획을 끝까지 소비하지 않는다 (§2.2 차단항목 #2).
             //
             // 기존 규칙(액티브 소진 후 교체)은 새 청크를 버퍼에 재워두는 동안 그 청크가 늙게 만든다:

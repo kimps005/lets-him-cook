@@ -153,17 +153,25 @@ namespace Editor
             {
                 var bridge = harness.GetComponent<VlaInferenceFSMInstructionBridge>()
                     ?? harness.AddComponent<VlaInferenceFSMInstructionBridge>();
-                var driver = harness.GetComponent<TeleopEvalFsmOracleDriver>()
-                    ?? harness.AddComponent<TeleopEvalFsmOracleDriver>();
+                var vlm = harness.GetComponent<QwenVlmFsmClient>()
+                    ?? harness.AddComponent<QwenVlmFsmClient>();
+                var driver = harness.GetComponent<TeleopEvalVlmFsmDriver>()
+                    ?? harness.AddComponent<TeleopEvalVlmFsmDriver>();
 
-                SetField(driver, "_bridge", bridge);
-                SetField(driver, "_observationCamera", observation);
+                vlm.Configure(observation);
+                driver.Configure(bridge, policy, vlm, observation);
                 SetField(runner, "_fsmDriver", driver);
+                // VLM은 관측 화면 중앙의 목표를 확인한다. 상호작용도 같은 광선 규약을 써야
+                // 확인한 빈 트레이가 아닌 단순 최근접 물체를 집는 판정 불일치가 생기지 않는다.
+                movement.EnableFirstPersonPickupTargeting(observation, 3f, 8f);
                 serverUrl = "ws://127.0.0.1:8766/infer";
             }
             else
             {
                 SetField(runner, "_fsmDriver", null);
+                // 기존 V2 평가는 최근접 픽업 규약을 유지한다. 데모 런처는 Assemble 이후
+                // 별도로 화면 중앙 픽업을 다시 켠다.
+                movement.DisableFirstPersonPickupTargeting();
                 serverUrl = "ws://127.0.0.1:8765/infer";
             }
             SetField(policy, "_serverUrl", serverUrl);

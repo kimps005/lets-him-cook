@@ -20,6 +20,9 @@ namespace Scripts
     [RequireComponent(typeof(PickupableItem))]
     public class ServingTray : MonoBehaviour
     {
+        /// <summary>수거 FSM이 적재 트레이를 빈 트레이로 오인해 반납하지 않도록 쓰는 손 상태.</summary>
+        public bool HasLoadedItems => _loadedItems != null && HasAnyLoadedItem();
+
         /// <summary>재료 조립이 없는 기계 조리 메뉴(감자튀김/콜라)의 주문 ↔ 완성품 이름 매핑 한 쌍.</summary>
         [System.Serializable]
         public struct MachineMenuMapping

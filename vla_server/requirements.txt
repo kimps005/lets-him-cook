@@ -1,9 +1,15 @@
 # X-VLA 추론 서버 (배관 검증용) — 버전은 스모크 확인 후 NFR §14-5에 따라 고정한다
 # 주의: torch는 RTX 5060(Blackwell) 지원을 위해 CUDA 12.8+ 휠 필요 —
 #   pip install torch --index-url https://download.pytorch.org/whl/cu128
-lerobot
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.10.0+cu128
+torchvision==0.25.0+cu128
+lerobot==0.4.4
+transformers==4.57.6
+packaging==25.0
+fsspec==2026.2.0
 fastapi
 uvicorn[standard]
 websockets
 pillow
-numpy
+numpy==2.2.6

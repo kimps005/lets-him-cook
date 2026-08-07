@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using Gameplay;
 using Scripts.Camera;
 using Scripts.VLA;
@@ -16,9 +17,10 @@ namespace Scripts.ServeMode.Demo
     ///   ① 감시     : 배선대(깔개)에 번호 트레이가 오르기를 기다린다 (평가 러너와 같은 신호).
     ///   ② NAVIGATE : NavMesh 경로를 따라 배선대 앞으로 이동 → 트레이 픽업(대본, 확정적)
     ///                → 타깃 손님 좌석 앞 핸드오프 앵커까지 이동. 전 구간 대본이 조종한다.
-    ///   ③ HANDOFF  : 손님 정면 yaw 스냅 + pitch 초기값(의미론적 +10° 아래) + 힌트 합성 지시문 설정.
-    ///   ④ VLA      : 추론 시작, 매 프레임 oracle 힌트 갱신. 성공(주문 Completed)까지 관찰.
-    ///   ⑤ 폴백     : 타임아웃(기본 30초) 시 추론 정지 → 앵커 복귀 → 재시도(기본 1회).
+    ///   ③ HANDOFF  : 손님 정면 yaw 스냅 + pitch 초기값(의미론적 +10° 아래).
+    ///   ④ VLM+VLA  : 실제 카메라를 VLM이 보고 FSM 지시문을 갱신하며, VLA가 행동을 실행한다.
+    ///   ⑤ 수거     : 식사 후 빈 트레이와 반납 랙을 각각 VLM으로 확인해 수거·반납한다.
+    ///   ⑥ 폴백     : 타임아웃 시 추론 정지 → 앵커 복귀 → 재시도.
     ///                재시도 실패 후의 최종 처리는 8/9 리허설 결과로 확정한다(현재는 실패 로그).
     ///
     /// 이동을 NavMeshAgent가 아니라 **경로 계산(NavMesh.CalculatePath) + AI_Movement 공개 API**로
@@ -44,8 +46,6 @@ namespace Scripts.ServeMode.Demo
         //   RECHECK_TARGET : UNCLEAR — 확정했던 타깃을 놓친 프레임은 이 단계로 표현된다.
         // 즉 `SERVE + UNCLEAR`나 `ACQUIRE + CONFIRMED`는 학습에 없는 조합이다.
         private const string STAGE_ACQUIRE_TRAY = "ACQUIRE_SERVING_TRAY";
-        private const string STAGE_SERVE = "SERVE";
-        private const string STAGE_RECHECK_TARGET = "RECHECK_TARGET";
         private const string RESULT_CONFIRMED = "TARGET_CONFIRMED";
         private const string RESULT_UNCLEAR = "TARGET_UNCLEAR";
 
@@ -62,7 +62,10 @@ namespace Scripts.ServeMode.Demo
 
         [SerializeField] private VlaInferenceClient _policy;
 
-        [Tooltip("힌트 가시성 판정용 관측 카메라 — 레코더의 판정 기하와 동일해야 한다. AICameraRig가 붙어 있어야 한다.")]
+        [Tooltip("실제 관측 화면을 VLM에 보내 고객 관련 FSM 전이를 결정한다.")]
+        [SerializeField] private TeleopEvalVlmFsmDriver _fsmDriver;
+
+        [Tooltip("VLM 관측 및 픽업 진단용 카메라 — VLA가 보는 프레임과 같아야 한다. AICameraRig가 붙어 있어야 한다.")]
         [SerializeField] private UnityEngine.Camera _hintCamera;
 
         [Header("핸드오프 (2026-08-03 결정값)")]
@@ -119,6 +122,13 @@ namespace Scripts.ServeMode.Demo
         // 오배달 위험 없이 성공만 구제하는 순이득 옵션이다.
         // 1 → 5 (2026-08-06): 타임아웃 6초와 짝. 총 6번의 짧은 기회 = 종전 30초×2와 비슷한 시간.
         [SerializeField] private int _vlaRetryCount = 5;
+
+        [Header("빈 트레이 VLM 수거")]
+        [Tooltip("빈 트레이 탐색부터 반납까지의 제한 시간(초).")]
+        [SerializeField] private float _collectTimeoutSeconds = 60f;
+
+        [Tooltip("수거용 VLA 서버 연결 대기 시간(초).")]
+        [SerializeField] private float _vlaConnectTimeoutSeconds = 10f;
 
         [Header("대본 주행")]
         [Tooltip("경유점 재계산 주기(초) — 목적지는 정적이므로 막힘 복구용으로만 쓴다.")]
@@ -186,6 +196,10 @@ namespace Scripts.ServeMode.Demo
         // 필드 초기화식에서 만들면 안 된다: NavMeshPath 생성자는 유니티 API라 MonoBehaviour
         // 생성 타이밍에 호출이 금지된다(실측 UnityException). Awake에서 만든다.
         private NavMeshPath _path;
+        private ServeModeSeatGuard _seatGuard;
+        private TrayStation _trayStation;
+        private readonly List<ServingTray> _collectibleTrayBuffer =
+            new List<ServingTray>();
 
         public bool IsDemoRunning => _loop != null;
 
@@ -252,7 +266,7 @@ namespace Scripts.ServeMode.Demo
             }
 
             _loop = StartCoroutine(DemoLoop());
-            Debug.Log("[DemoServeDirector] 데모 시작 — 배선대 감시 중.");
+            Debug.Log("[DemoServeDirector] 데모 시작 — 서빙 트레이와 수거 가능한 빈 트레이 감시 중.");
         }
 
         /// <summary>데모 루프를 정지하고 조종권·추론 상태를 정리한다.</summary>
@@ -270,6 +284,7 @@ namespace Scripts.ServeMode.Demo
             {
                 _policy.StopInference();
             }
+            _fsmDriver?.EndRollout();
 
             if (_movement != null)
             {
@@ -291,14 +306,20 @@ namespace Scripts.ServeMode.Demo
 
             if (_movement == null) { error = "AI_Movement(정책 리그) 미발견"; return false; }
             if (_policy == null) { error = "VlaInferenceClient 미연결"; return false; }
+            if (_fsmDriver == null) { error = "VLM FSM 드라이버 미연결"; return false; }
             if (_policy.IsRunning) { error = "이미 추론이 구동 중입니다"; return false; }
-            if (_hintCamera == null) { error = "힌트 카메라 미연결"; return false; }
+            if (_hintCamera == null) { error = "VLM 관측 카메라 미연결"; return false; }
 
             _cameraRig = _hintCamera.GetComponent<AICameraRig>();
-            if (_cameraRig == null) { error = "힌트 카메라에 AICameraRig 없음 — pitch 초기화 불가"; return false; }
+            if (_cameraRig == null) { error = "VLM 관측 카메라에 AICameraRig 없음 — pitch 초기화 불가"; return false; }
 
             if (OrderManager.Instance == null) { error = "OrderManager가 씬에 없습니다"; return false; }
             if (GameObject.Find(SERVING_MAT_NAME) == null) { error = $"{SERVING_MAT_NAME} 미발견"; return false; }
+
+            _seatGuard = FindFirstObjectByType<ServeModeSeatGuard>(FindObjectsInactive.Include);
+            if (_seatGuard == null) { error = "ServeModeSeatGuard 미발견 — 빈 트레이 후보 판정 불가"; return false; }
+            _trayStation = FindFirstObjectByType<TrayStation>(FindObjectsInactive.Include);
+            if (_trayStation == null) { error = "TrayStation 미발견 — 빈 트레이 반납 불가"; return false; }
 
             error = string.Empty;
             return true;
@@ -597,7 +618,152 @@ namespace Scripts.ServeMode.Demo
         {
             while (true)
             {
-                yield return RunOneCycle(float.PositiveInfinity, null);
+                // 식사를 마친 빈 트레이를 우선 처리한다. 후보 선택은 작업 디스패치용일 뿐,
+                // 좌표·좌석·Transform은 VLM/FSM/VLA에 전달하지 않는다.
+                if (TryGetCollectibleEmptyTray(out ServingTray emptyTray))
+                {
+                    yield return CollectEmptyTrayCycle(emptyTray);
+                    continue;
+                }
+
+                ServingTray readyTray = FindReadyTrayOnMat(out int orderNumber);
+                if (readyTray != null)
+                {
+                    Order order = FindActiveOrder(orderNumber);
+                    if (order != null && TryGetSeatedCustomerSeat(order, out _))
+                    {
+                        yield return ServeCycle(order, readyTray, null);
+                        continue;
+                    }
+                }
+
+                yield return null;
+            }
+        }
+
+        private bool TryGetCollectibleEmptyTray(out ServingTray tray)
+        {
+            tray = null;
+            if (_seatGuard == null)
+            {
+                return false;
+            }
+            _seatGuard.FillCollectibleEmptyTrays(_collectibleTrayBuffer);
+            for (int index = 0; index < _collectibleTrayBuffer.Count; index++)
+            {
+                ServingTray candidate = _collectibleTrayBuffer[index];
+                if (candidate != null && !candidate.HasLoadedItems)
+                {
+                    tray = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 빈 트레이 1개를 수거·반납한다. 후보 집합은 성공/오집기 판정에만 쓰며 VLM과 VLA에는
+        /// 오브젝트 참조나 위치를 넘기지 않는다. 두 모델은 실제 1인칭 화면과 FSM 문자열만 받는다.
+        /// </summary>
+        private IEnumerator CollectEmptyTrayCycle(ServingTray dispatchedTray)
+        {
+            _seatGuard.FillCollectibleEmptyTrays(_collectibleTrayBuffer);
+            var eligibleTrays = new HashSet<ServingTray>(_collectibleTrayBuffer);
+            if (dispatchedTray == null || !eligibleTrays.Contains(dispatchedTray))
+            {
+                yield break;
+            }
+            if (_movement.IsHoldingItem)
+            {
+                Debug.LogWarning("[DemoServeDirector] 빈 트레이 수거 시작 시 손이 차 있어 이번 후보를 건너뜁니다.");
+                yield break;
+            }
+            if (!_fsmDriver.TryBeginCollection(out string fsmError))
+            {
+                Debug.LogWarning("[DemoServeDirector] VLM 트레이 수거 시작 실패: " + fsmError);
+                yield break;
+            }
+
+            _movement.DebugControlSuppressed = true;
+            ServingTray pickedTray = null;
+            string endReason = "timeout";
+            int firesBefore = 0;
+            try
+            {
+                _policy.StartInference();
+                firesBefore = _policy.InteractFireCount;
+                float connectDeadline = Time.unscaledTime + _vlaConnectTimeoutSeconds;
+                while (!_policy.IsRunning && Time.unscaledTime < connectDeadline)
+                {
+                    yield return null;
+                }
+                if (!_policy.IsRunning)
+                {
+                    endReason = "vla_connect_failed";
+                    yield break;
+                }
+
+                float started = Time.unscaledTime;
+                while (Time.unscaledTime - started < _collectTimeoutSeconds)
+                {
+                    PickupableItem heldItem = _movement.HeldItem;
+                    ServingTray heldTray = heldItem != null
+                        ? heldItem.GetComponent<ServingTray>()
+                        : null;
+                    bool heldTrayIsEmpty = heldTray != null && !heldTray.HasLoadedItems;
+
+                    if (heldItem != null && heldTray == null)
+                    {
+                        endReason = "wrong_object";
+                        break;
+                    }
+                    if (heldTray != null &&
+                        (!heldTrayIsEmpty || !eligibleTrays.Contains(heldTray)))
+                    {
+                        endReason = "wrong_or_loaded_tray";
+                        break;
+                    }
+                    if (pickedTray == null && heldTrayIsEmpty)
+                    {
+                        pickedTray = heldTray;
+                        Debug.Log($"[DemoServeDirector] VLM 빈 트레이 픽업 확인 — {pickedTray.name}");
+                    }
+
+                    _fsmDriver.Tick(heldTray != null, heldTrayIsEmpty);
+
+                    if (_fsmDriver.HasFatalVlmError)
+                    {
+                        endReason = "vlm_fatal";
+                        break;
+                    }
+
+                    if (pickedTray != null && _trayStation != null &&
+                        pickedTray.transform.IsChildOf(_trayStation.transform))
+                    {
+                        endReason = "success";
+                        break;
+                    }
+                    yield return null;
+                }
+            }
+            finally
+            {
+                Debug.Log(
+                    $"[DemoServeDirector] VLM 트레이 수거 종료 — 사유={endReason}, " +
+                    $"발화={_policy.InteractFireCount - firesBefore}회, " +
+                    $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
+                    $"VLM=\"{_fsmDriver.LastVlmStatus}\"");
+                _fsmDriver.EndRollout();
+                if (_policy.IsRunning)
+                {
+                    _policy.StopInference();
+                }
+                _movement.SetMoveInput(Vector2.zero);
+                _movement.DebugControlSuppressed = false;
+                if (endReason != "success" && _movement.IsHoldingItem)
+                {
+                    ReturnStaleHeldItem();
+                }
             }
         }
 
@@ -867,29 +1033,11 @@ namespace Scripts.ServeMode.Demo
         }
 
         /// <summary>
-        /// 서빙 단계 지시문 — 타깃이 **보이면** `SERVE + CONFIRMED`, 놓쳤으면 `RECHECK_TARGET + UNCLEAR`.
-        ///
-        /// 학습 라벨러는 확정된 타깃을 놓친 프레임을 RECHECK_TARGET으로 표현했고 SERVE에는 항상
-        /// CONFIRMED가 붙었다. 종전의 `SERVE + UNCLEAR`(2026-08-05~06)는 학습에 없는 조합이었다.
-        /// 판정 기준을 "중앙"이 아니라 "보임(좌/중/우)"으로 둔 것도 라벨러를 따른 것이다 —
-        /// 확정된 타깃은 접근 중 중앙에서 벗어나도 놓치기 전까지 CONFIRMED가 유지됐다.
-        /// </summary>
-        private string BuildServeInstruction(int orderNumber, Transform customerTransform)
-        {
-            string direction = ServeModeOracleHint.ComputeVisibleDirection(
-                _hintCamera, customerTransform, ServeModeOracleHint.CUSTOMER_AIM_HEIGHT);
-
-            return direction == ServeModeOracleHint.NOT_VISIBLE
-                ? BuildFsmInstruction(orderNumber, STAGE_RECHECK_TARGET, RESULT_UNCLEAR)
-                : BuildFsmInstruction(orderNumber, STAGE_SERVE, RESULT_CONFIRMED);
-        }
-
-        /// <summary>
         /// 픽업 오라클 — 학습 라벨러가 ACQUIRE 단계를 **항상 UNCLEAR**로 기록했으므로 그대로 따른다
         /// (2026-08-06 정정: 화면 중앙 기준 CONFIRMED는 학습에 없는 조합이었다).
         /// `_pickupOracleFixedConfirmed`는 "확정 신호를 주면 모델이 집는가"를 보는 진단용 스위치다.
         /// </summary>
-        private string ResolvePickupVlmResult(Transform trayTransform)
+        private string ResolvePickupOracleResult()
         {
             return _pickupOracleFixedConfirmed ? RESULT_CONFIRMED : RESULT_UNCLEAR;
         }
@@ -946,9 +1094,9 @@ namespace Scripts.ServeMode.Demo
 
             // 시작 자세는 ApplyRandomPickupStart가 이미 랜덤화했다 — 여기서 조준해 주지 않는다.
             Transform trayTransform = tray.transform;
-            string vlmResult = ResolvePickupVlmResult(trayTransform);
+            string pickupOracleResult = ResolvePickupOracleResult();
             if (!_policy.TrySetInstruction(
-                    BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, vlmResult)))
+                    BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, pickupOracleResult)))
             {
                 _cameraRig.ExternalPitchControl = false;
                 Debug.LogWarning("[DemoServeDirector] 픽업 지시문 설정 실패 — 대본 폴백으로 넘어갑니다.");
@@ -967,7 +1115,7 @@ namespace Scripts.ServeMode.Demo
             {
                 _policy.StartInference();
 
-                string lastResult = vlmResult;
+                string lastResult = pickupOracleResult;
                 float started = Time.time;
                 while (Time.time - started < _vlaPickupTimeoutSeconds)
                 {
@@ -992,7 +1140,7 @@ namespace Scripts.ServeMode.Demo
                     else if (direction == "right") dirRight++;
                     else dirNotVisible++;
 
-                    string current = ResolvePickupVlmResult(trayTransform);
+                    string current = ResolvePickupOracleResult();
                     if (current == RESULT_CONFIRMED) { confirmedTicks++; } else { unclearTicks++; }
                     if (current != lastResult)
                     {
@@ -1026,7 +1174,7 @@ namespace Scripts.ServeMode.Demo
 
         // ──────────────────────────── HANDOFF + VLA ────────────────────────────
 
-        /// <summary>핸드오프 1회: 자세 스냅 → 힌트 지시문 설정 → 추론 → 성공/타임아웃 관찰.</summary>
+        /// <summary>핸드오프 1회: 자세 스냅 → 실제 VLM-FSM → VLA 추론 → 성공/타임아웃 관찰.</summary>
         private IEnumerator RunVlaAttempt(Order order, Action<bool> onDone)
         {
             Customer customer = order.Customer;
@@ -1042,22 +1190,17 @@ namespace Scripts.ServeMode.Demo
             _cameraRig.ExternalPitchControl = true;   // 마우스가 초기 pitch를 덮어쓰지 않게 선점
             _cameraRig.ApplyPitchDelta(-_handoffPitchDownDegrees - _cameraRig.PitchDegrees);
 
-            // FSM 규약: NavMesh가 탐색·접근을 끝내고 손님 정면 조준 상태에서 넘기므로 단계는 SERVE다.
-            // VLM_RESULT는 **오라클이 매 프레임 판정**한다 (2026-08-05 고정값에서 전환): 고정
-            // TARGET_CONFIRMED는 모델이 타깃을 놓치고 배회하는 동안에도 "확인됐으니 줘라"를
-            // 계속 말하는 셈이라, 눈앞의 엉뚱한 손님에게 서빙하는 오발의 문을 열어둔다.
-            // 방향 힌트(VISUAL_HINT)는 학습에서 제거돼(보존율 0) 쓰지 않는다.
-            string serveInstruction = BuildServeInstruction(order.Number, customer.transform);
-            if (!_policy.TrySetInstruction(serveInstruction))
+            // Unity의 고객 Transform은 초기 연출 자세에만 쓴다. 여기서부터 FSM은 고객 객체·거리·
+            // 가시성 정답을 받지 않고, VLM이 실제 관측 화면에서 번호와 상호작용 준비 상태를 판정한다.
+            if (!_fsmDriver.TryBeginRollout(order.Number, out string fsmError))
             {
                 _cameraRig.ExternalPitchControl = false;
-                Debug.LogWarning("[DemoServeDirector] 지시문 설정 실패.");
+                Debug.LogWarning("[DemoServeDirector] VLM-FSM 시작 실패: " + fsmError);
                 onDone(false);
                 yield break;
             }
 
             bool served = false;
-            int hintLeft = 0, hintCenter = 0, hintRight = 0, hintNotVisible = 0;
             int firesBefore = _policy.InteractFireCount;
             string endReason = "timeout";
             try
@@ -1089,19 +1232,14 @@ namespace Scripts.ServeMode.Demo
                         break;
                     }
 
-                    // 힌트 분포는 "타깃이 화면 어디에 있었나" 진단용으로 계속 집계하고,
-                    // 같은 판정에서 나온 오라클 결과를 값이 바뀔 때만 지시문에 반영한다.
-                    string current = ComputeCustomerHint(order.Customer);
-                    if (current == "left") hintLeft++;
-                    else if (current == "center") hintCenter++;
-                    else if (current == "right") hintRight++;
-                    else hintNotVisible++;
+                    _fsmDriver.Tick(
+                        _movement.HeldItem != null &&
+                        _movement.HeldItem.GetComponent<ServingTray>() != null);
 
-                    string currentInstruction = BuildServeInstruction(order.Number, order.Customer.transform);
-                    if (currentInstruction != serveInstruction)
+                    if (_fsmDriver.HasFatalVlmError)
                     {
-                        _policy.TrySetInstruction(currentInstruction);
-                        serveInstruction = currentInstruction;
+                        endReason = "vlm_fatal";
+                        break;
                     }
 
                     yield return null;
@@ -1109,25 +1247,17 @@ namespace Scripts.ServeMode.Demo
             }
             finally
             {
-                // 진단: 이 시도에서 모델이 실제로 뭘 했는지 — 발화 수·힌트 분포·종료 사유·손 상태.
-                int totalHints = hintLeft + hintCenter + hintRight + hintNotVisible;
+                // 진단: 이 시도에서 VLM이 만든 최종 FSM 지시문과 VLA 발화를 함께 남긴다.
                 Debug.Log($"[DemoServeDirector] VLA 시도 종료 — 사유={endReason}, " +
                           $"발화={_policy.InteractFireCount - firesBefore}회, " +
-                          $"힌트(L/C/R/NV)={hintLeft}/{hintCenter}/{hintRight}/{hintNotVisible} (총 {totalHints}틱), " +
+                          $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
+                          $"VLM=\"{_fsmDriver.LastVlmStatus}\", " +
                           $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
+                _fsmDriver.EndRollout();
                 _policy.StopInference();
             }
 
             onDone(served);
-        }
-
-        /// <summary>서빙 단계 힌트 — 조준 대상은 항상 손님(+2.0m)이다. 픽업은 대본이 끝냈으므로 획득 단계가 없다.</summary>
-        private string ComputeCustomerHint(Customer customer)
-        {
-            return customer == null
-                ? ServeModeOracleHint.NOT_VISIBLE
-                : ServeModeOracleHint.ComputeVisibleDirection(
-                    _hintCamera, customer.transform, ServeModeOracleHint.CUSTOMER_AIM_HEIGHT);
         }
 
         // ──────────────────────────── 대본 주행 (NavMesh 경로 + AI_Movement) ────────────────────────────

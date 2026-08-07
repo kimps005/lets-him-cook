@@ -1,0 +1,755 @@
+using AI.Teleop.Core;
+using System;
+using System.Collections;
+using System.Text;
+using UnityEngine;
+using UnityEngine.Networking;
+
+namespace Scripts.VLA
+{
+    /// <summary>VLM이 판정할 서빙 단계의 문맥.</summary>
+    public enum VlmServePhase
+    {
+        Search = 0,
+        Approach = 1,
+    }
+
+    /// <summary>트레이 수거 작업에서 VLM이 현재 찾아야 하는 대상.</summary>
+    public enum VlmCollectionTarget
+    {
+        EmptyServingTray = 0,
+        TrayReturnStation = 1,
+    }
+
+    /// <summary>검증이 끝난 VLM 판정. 호출자는 이 값으로만 FSM을 전이한다.</summary>
+    public sealed class VlmFsmDecisionResult
+    {
+        public bool Success;
+        public string Decision = FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+        public string ProposedStage = FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET;
+        public bool ReadyToInteract;
+        public float Confidence;
+        public float[] BoundingBox = Array.Empty<float>();
+        public string Reason = string.Empty;
+        public string Error = string.Empty;
+        public float CapturedAtRealtime;
+        public float LatencyMs;
+    }
+
+    /// <summary>
+    /// Qwen3-VL의 OpenAI 호환 API에 실제 AICamera 프레임을 보내 FSM 판정을 받는다.
+    /// API 키는 씬이나 저장소에 직렬화하지 않고 프로세스 환경 변수에서만 읽는다.
+    /// </summary>
+    [DisallowMultipleComponent]
+    public sealed class QwenVlmFsmClient : MonoBehaviour
+    {
+        private enum DecisionDomain
+        {
+            Serve = 0,
+            EmptyServingTray = 1,
+            TrayReturnStation = 2,
+        }
+
+        public const string ApiKeyEnvironmentVariable = "DASHSCOPE_API_KEY";
+        public const string BaseUrlEnvironmentVariable = "QWEN_VLM_BASE_URL";
+        public const string ModelEnvironmentVariable = "QWEN_VLM_MODEL";
+        public const string DefaultBaseUrl =
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+        public const string DefaultModel = "qwen3-vl-flash";
+
+        [Header("Qwen3-VL")]
+        [SerializeField] private string _defaultBaseUrl = DefaultBaseUrl;
+        [SerializeField] private string _defaultModel = DefaultModel;
+        [SerializeField, Min(2)] private int _timeoutSeconds = 20;
+        [SerializeField, Min(0.25f)] private float _requestIntervalSeconds = 0.75f;
+        [SerializeField, Range(0f, 1f)] private float _minimumConfidence = 0.65f;
+
+        [Header("관측")]
+        [SerializeField] private UnityEngine.Camera _observationCamera;
+        [SerializeField] private int _captureWidth = 512;
+        [SerializeField] private int _captureHeight = 288;
+        [SerializeField, Range(1, 100)] private int _jpgQuality = 85;
+        [SerializeField] private bool _showOverlay = true;
+
+        private string _apiKey = string.Empty;
+        private string _endpoint = string.Empty;
+        private string _resolvedModel = DefaultModel;
+        private ObservationFrameCapture _frameCapture;
+        private int _sessionGeneration;
+        private double _latencyTotalMs;
+        private string _configuredBaseUrl = string.Empty;
+        private string _fatalConfigurationError = string.Empty;
+
+        public bool IsConfigured { get; private set; }
+        public string ConfigurationError { get; private set; } = string.Empty;
+        public bool HasFatalConfigurationError =>
+            !string.IsNullOrWhiteSpace(_fatalConfigurationError);
+        public string FatalConfigurationError => _fatalConfigurationError;
+        public bool IsRequestInFlight { get; private set; }
+        public string ModelName => _resolvedModel;
+        public float RequestIntervalSeconds => Mathf.Max(0.25f, _requestIntervalSeconds);
+        public int RequestCount { get; private set; }
+        public int FailureCount { get; private set; }
+        public int ConfirmedCount { get; private set; }
+        public int RejectedCount { get; private set; }
+        public int UnclearCount { get; private set; }
+        public int InputTokens { get; private set; }
+        public int OutputTokens { get; private set; }
+        public int TotalTokens { get; private set; }
+        public float AverageLatencyMs => RequestCount > 0
+            ? (float)(_latencyTotalMs / RequestCount)
+            : 0f;
+        public string LastDecision { get; private set; } =
+            FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+        public string LastStage { get; private set; } =
+            FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET;
+        public string LastStatus { get; private set; } = string.Empty;
+
+        private void Awake()
+        {
+            ReloadConfiguration();
+        }
+
+        public void Configure(UnityEngine.Camera observationCamera)
+        {
+            _observationCamera = observationCamera;
+            ReloadConfiguration();
+        }
+
+        public void ReloadConfiguration()
+        {
+            string apiKey = (Environment.GetEnvironmentVariable(ApiKeyEnvironmentVariable) ??
+                string.Empty).Trim();
+            string baseUrl = (Environment.GetEnvironmentVariable(BaseUrlEnvironmentVariable) ??
+                _defaultBaseUrl ?? string.Empty).Trim();
+            string model = (Environment.GetEnvironmentVariable(ModelEnvironmentVariable) ??
+                _defaultModel ?? DefaultModel).Trim();
+
+            bool settingsChanged = !string.Equals(_apiKey, apiKey, StringComparison.Ordinal) ||
+                !string.Equals(_configuredBaseUrl, baseUrl, StringComparison.Ordinal) ||
+                !string.Equals(_resolvedModel, model, StringComparison.Ordinal);
+            _apiKey = apiKey;
+            _configuredBaseUrl = baseUrl;
+            _resolvedModel = model;
+            if (settingsChanged)
+            {
+                _fatalConfigurationError = string.Empty;
+            }
+
+            IsConfigured = false;
+            ConfigurationError = string.Empty;
+            if (string.IsNullOrWhiteSpace(_apiKey))
+            {
+                ConfigurationError =
+                    "VLM API 키가 없습니다. Tools > VLM > FSM 연결 설정에서 입력하세요.";
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(_resolvedModel))
+            {
+                ConfigurationError = "VLM 모델명이 비어 있습니다.";
+                return;
+            }
+
+            // 401/403은 같은 키·엔드포인트로 즉시 재시도해도 회복되지 않는다. 데모가 매 프레임
+            // 같은 외부 요청을 반복하지 않도록 설정이 바뀌거나 사용자가 명시적으로 재시도할 때까지 막는다.
+            if (HasFatalConfigurationError)
+            {
+                ConfigurationError = _fatalConfigurationError;
+                LastStatus = _fatalConfigurationError;
+                return;
+            }
+
+            _endpoint = NormalizeEndpoint(baseUrl);
+            if (!Uri.TryCreate(_endpoint, UriKind.Absolute, out Uri uri) ||
+                uri.Scheme != Uri.UriSchemeHttps)
+            {
+                ConfigurationError = "VLM Base URL은 유효한 HTTPS 주소여야 합니다.";
+                return;
+            }
+            IsConfigured = true;
+            LastStatus = $"{_resolvedModel} 준비됨";
+        }
+
+        /// <summary>API 키·결제·권한을 외부에서 수정한 뒤 영구 오류 잠금을 풀고 다시 검사한다.</summary>
+        public void RetryConfiguration()
+        {
+            _fatalConfigurationError = string.Empty;
+            ReloadConfiguration();
+        }
+
+        /// <summary>이전 롤아웃의 늦은 응답을 무효화한다.</summary>
+        public void ResetSession(bool resetMetrics = false)
+        {
+            _sessionGeneration++;
+            if (!resetMetrics)
+            {
+                return;
+            }
+            RequestCount = 0;
+            FailureCount = 0;
+            ConfirmedCount = 0;
+            RejectedCount = 0;
+            UnclearCount = 0;
+            InputTokens = 0;
+            OutputTokens = 0;
+            TotalTokens = 0;
+            _latencyTotalMs = 0d;
+            LastDecision = FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+            LastStage = FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET;
+            LastStatus = string.Empty;
+        }
+
+        /// <summary>요청을 시작했다면 true. 중복 요청·미설정 상태에서는 false.</summary>
+        public bool TryRequestServeDecision(
+            int targetOrderNumber,
+            VlmServePhase phase,
+            Action<VlmFsmDecisionResult> completed)
+        {
+            if (targetOrderNumber <= 0)
+            {
+                return false;
+            }
+
+            return TryStartDecisionRequest(
+                BuildServePrompt(targetOrderNumber, phase),
+                DecisionDomain.Serve,
+                completed);
+        }
+
+        /// <summary>빈 트레이 또는 반납 스테이션을 현재 화면에서 판정한다.</summary>
+        public bool TryRequestCollectionDecision(
+            VlmCollectionTarget target,
+            Action<VlmFsmDecisionResult> completed)
+        {
+            DecisionDomain domain = target == VlmCollectionTarget.EmptyServingTray
+                ? DecisionDomain.EmptyServingTray
+                : DecisionDomain.TrayReturnStation;
+            return TryStartDecisionRequest(
+                BuildCollectionPrompt(target),
+                domain,
+                completed);
+        }
+
+        private bool TryStartDecisionRequest(
+            string prompt,
+            DecisionDomain domain,
+            Action<VlmFsmDecisionResult> completed)
+        {
+            ReloadConfiguration();
+            if (IsRequestInFlight || !IsConfigured || _observationCamera == null)
+            {
+                if (!IsConfigured)
+                {
+                    LastStatus = ConfigurationError;
+                }
+                return false;
+            }
+
+            int generation = _sessionGeneration;
+            IsRequestInFlight = true;
+            StartCoroutine(RequestDecision(
+                prompt,
+                domain,
+                generation,
+                completed));
+            return true;
+        }
+
+        private IEnumerator RequestDecision(
+            string prompt,
+            DecisionDomain domain,
+            int generation,
+            Action<VlmFsmDecisionResult> completed)
+        {
+            yield return new WaitForEndOfFrame();
+
+            var result = new VlmFsmDecisionResult
+            {
+                CapturedAtRealtime = Time.realtimeSinceStartup,
+            };
+
+            byte[] jpeg;
+            try
+            {
+                if (_frameCapture == null)
+                {
+                    _frameCapture = new ObservationFrameCapture(
+                        Mathf.Max(64, _captureWidth),
+                        Mathf.Max(64, _captureHeight));
+                }
+                jpeg = _frameCapture.CaptureJpg(
+                    _observationCamera,
+                    Mathf.Clamp(_jpgQuality, 1, 100));
+            }
+            catch (Exception exception)
+            {
+                CompleteFailure(
+                    result,
+                    "VLM 관측 캡처 실패: " + exception.Message,
+                    generation,
+                    completed);
+                yield break;
+            }
+
+            string dataUrl = "data:image/jpeg;base64," + Convert.ToBase64String(jpeg);
+            var body = new QwenRequestBody
+            {
+                model = _resolvedModel,
+                messages = new[]
+                {
+                    new QwenMessage
+                    {
+                        role = "user",
+                        content = new[]
+                        {
+                            QwenContent.CreateImage(dataUrl),
+                            QwenContent.CreateText(prompt),
+                        },
+                    },
+                },
+            };
+
+            byte[] payload = Encoding.UTF8.GetBytes(JsonUtility.ToJson(body));
+            double started = Time.realtimeSinceStartupAsDouble;
+            string responseText;
+            bool succeeded;
+            long responseCode;
+
+            using (var request = new UnityWebRequest(_endpoint, UnityWebRequest.kHttpVerbPOST))
+            {
+                request.uploadHandler = new UploadHandlerRaw(payload);
+                request.downloadHandler = new DownloadHandlerBuffer();
+                request.timeout = Mathf.Max(2, _timeoutSeconds);
+                request.SetRequestHeader("Authorization", "Bearer " + _apiKey);
+                request.SetRequestHeader("Content-Type", "application/json");
+                yield return request.SendWebRequest();
+
+                responseCode = request.responseCode;
+                responseText = request.downloadHandler != null
+                    ? request.downloadHandler.text
+                    : string.Empty;
+                succeeded = request.result == UnityWebRequest.Result.Success;
+            }
+
+            RequestCount++;
+            result.LatencyMs = (float)(
+                (Time.realtimeSinceStartupAsDouble - started) * 1000d);
+            _latencyTotalMs += result.LatencyMs;
+
+            if (!succeeded)
+            {
+                string httpError =
+                    $"VLM HTTP {responseCode}: {Truncate(responseText, 320)}";
+                if (responseCode == 401 || responseCode == 403)
+                {
+                    _fatalConfigurationError = httpError;
+                    IsConfigured = false;
+                    ConfigurationError = httpError;
+                }
+                CompleteFailure(
+                    result,
+                    httpError,
+                    generation,
+                    completed);
+                yield break;
+            }
+
+            if (!TryParseDecision(
+                    responseText,
+                    out VlmFsmDecisionPayload decision,
+                    out QwenUsage usage,
+                    out string parseError))
+            {
+                RegisterUsage(usage);
+                CompleteFailure(result, parseError, generation, completed);
+                yield break;
+            }
+
+            RegisterUsage(usage);
+            NormalizeDecision(decision, domain, result);
+            result.Success = true;
+            LastDecision = result.Decision;
+            LastStage = result.ProposedStage;
+            LastStatus = result.Reason;
+            if (result.Decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED)
+            {
+                ConfirmedCount++;
+            }
+            else if (result.Decision ==
+                     FirstPersonFSMTaskStateMachine.RESULT_NOT_CONFIRMED)
+            {
+                RejectedCount++;
+            }
+            else
+            {
+                UnclearCount++;
+            }
+
+            IsRequestInFlight = false;
+            if (generation == _sessionGeneration)
+            {
+                completed?.Invoke(result);
+            }
+        }
+
+        private void CompleteFailure(
+            VlmFsmDecisionResult result,
+            string error,
+            int generation,
+            Action<VlmFsmDecisionResult> completed)
+        {
+            result.Success = false;
+            result.Error = error ?? "VLM 요청 실패";
+            result.Reason = result.Error;
+            FailureCount++;
+            LastStatus = result.Error;
+            IsRequestInFlight = false;
+            Debug.LogWarning("[QwenVLM] " + result.Error, this);
+            if (generation == _sessionGeneration)
+            {
+                completed?.Invoke(result);
+            }
+        }
+
+        private void NormalizeDecision(
+            VlmFsmDecisionPayload source,
+            DecisionDomain domain,
+            VlmFsmDecisionResult target)
+        {
+            string decision = (source.decision ?? string.Empty).Trim().ToUpperInvariant();
+            bool supported = decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED ||
+                decision == FirstPersonFSMTaskStateMachine.RESULT_NOT_CONFIRMED ||
+                decision == FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+            float confidence = Mathf.Clamp01(source.confidence);
+            bool bboxValid = IsValidBoundingBox(source.bbox);
+
+            if (!supported || confidence < _minimumConfidence ||
+                (decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED && !bboxValid))
+            {
+                decision = FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+            }
+
+            target.Decision = decision;
+            target.Confidence = confidence;
+            target.BoundingBox = bboxValid ? source.bbox : Array.Empty<float>();
+            target.ReadyToInteract =
+                decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED &&
+                source.ready_to_interact;
+            target.ProposedStage = ResolveStage(
+                domain,
+                decision,
+                target.ReadyToInteract,
+                source.proposed_stage);
+            target.Reason = string.IsNullOrWhiteSpace(source.reason)
+                ? $"{decision}, confidence={confidence:F2}"
+                : source.reason.Trim();
+        }
+
+        private static string ResolveStage(
+            DecisionDomain domain,
+            string decision,
+            bool readyToInteract,
+            string proposedStage)
+        {
+            if (domain == DecisionDomain.EmptyServingTray)
+            {
+                return decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED
+                    ? FirstPersonFSMTaskStateMachine.COLLECT_APPROACH_EMPTY_TRAY
+                    : FirstPersonFSMTaskStateMachine.COLLECT_RECHECK_EMPTY_TRAY;
+            }
+            if (domain == DecisionDomain.TrayReturnStation)
+            {
+                return decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED
+                    ? FirstPersonFSMTaskStateMachine.COLLECT_RETURN_TRAY
+                    : FirstPersonFSMTaskStateMachine.COLLECT_RECHECK_STATION;
+            }
+
+            string proposed = (proposedStage ?? string.Empty).Trim().ToUpperInvariant();
+            if (decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED)
+            {
+                if (readyToInteract && proposed == FirstPersonFSMTaskStateMachine.SERVE_INTERACT)
+                {
+                    return FirstPersonFSMTaskStateMachine.SERVE_INTERACT;
+                }
+                return FirstPersonFSMTaskStateMachine.SERVE_APPROACH_CUSTOMER;
+            }
+            return FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET;
+        }
+
+        private static bool TryParseDecision(
+            string responseText,
+            out VlmFsmDecisionPayload decision,
+            out QwenUsage usage,
+            out string error)
+        {
+            decision = null;
+            usage = null;
+            error = string.Empty;
+            QwenResponse response;
+            try
+            {
+                response = JsonUtility.FromJson<QwenResponse>(responseText);
+            }
+            catch (Exception exception)
+            {
+                error = "VLM 응답 JSON 파싱 실패: " + exception.Message;
+                return false;
+            }
+
+            usage = response != null ? response.usage : null;
+            if (response?.choices == null || response.choices.Length == 0 ||
+                response.choices[0]?.message == null ||
+                string.IsNullOrWhiteSpace(response.choices[0].message.content))
+            {
+                error = "VLM 응답에 choices[0].message.content가 없습니다.";
+                return false;
+            }
+
+            string content = StripCodeFence(response.choices[0].message.content.Trim());
+            try
+            {
+                decision = JsonUtility.FromJson<VlmFsmDecisionPayload>(content);
+            }
+            catch (Exception exception)
+            {
+                error = "VLM 판정 JSON 파싱 실패: " + exception.Message;
+                return false;
+            }
+            if (decision == null)
+            {
+                error = "VLM 판정 JSON이 비어 있습니다.";
+                return false;
+            }
+            return true;
+        }
+
+        private void RegisterUsage(QwenUsage usage)
+        {
+            if (usage == null)
+            {
+                return;
+            }
+            InputTokens += Mathf.Max(0, usage.prompt_tokens);
+            OutputTokens += Mathf.Max(0, usage.completion_tokens);
+            int total = Mathf.Max(0, usage.total_tokens);
+            TotalTokens += total > 0
+                ? total
+                : Mathf.Max(0, usage.prompt_tokens) + Mathf.Max(0, usage.completion_tokens);
+        }
+
+        private static string BuildServePrompt(int targetOrderNumber, VlmServePhase phase)
+        {
+            string phaseInstruction = phase == VlmServePhase.Search
+                ? "Find and verify the customer/order badge."
+                : "Verify the tracked customer and judge whether serving interaction is visually ready.";
+            return
+                "You are the vision module of a restaurant robot. This is the unmodified " +
+                "first-person frame used by its action model. The task is to serve customer number " +
+                targetOrderNumber + ". " + phaseInstruction + " " +
+                "TARGET_CONFIRMED only when customer/order badge " + targetOrderNumber +
+                " is clearly readable and belongs to the visible target. " +
+                "TARGET_NOT_CONFIRMED only when a different number is clearly readable on the " +
+                "candidate. Use TARGET_UNCLEAR when the badge, customer, or association is ambiguous. " +
+                "Set ready_to_interact=true only when the confirmed target is centered, visibly close, " +
+                "and reachable for serving now. proposed_stage must be RECHECK_TARGET, " +
+                "APPROACH_CUSTOMER, or SERVE. For confirmed targets include bbox=[x1,y1,x2,y2] " +
+                "in normalized 0..1 image coordinates; otherwise use [0,0,0,0]. " +
+                "Return JSON only: {\"decision\":\"TARGET_CONFIRMED|TARGET_NOT_CONFIRMED|" +
+                "TARGET_UNCLEAR\",\"proposed_stage\":\"RECHECK_TARGET|APPROACH_CUSTOMER|SERVE\"," +
+                "\"ready_to_interact\":false,\"confidence\":0.0," +
+                "\"bbox\":[0.0,0.0,0.0,0.0],\"reason\":\"short visual evidence\"}.";
+        }
+
+        private static string BuildCollectionPrompt(VlmCollectionTarget target)
+        {
+            if (target == VlmCollectionTarget.EmptyServingTray)
+            {
+                return
+                    "You are the vision module of a restaurant robot collecting used trays. " +
+                    "Inspect this unmodified first-person frame. The target is a small portable " +
+                    "tan/brown rectangular serving tray with a raised rim, resting on a dining " +
+                    "table and visibly containing no food. Large colored table tops, counters, " +
+                    "chairs, boxes, loaded trays, and vague flat surfaces are not targets. " +
+                    "TARGET_CONFIRMED only when an empty serving tray is clearly visible and is " +
+                    "the primary centered target. TARGET_NOT_CONFIRMED when a wrong object or a " +
+                    "tray containing food is clearly centered. Use TARGET_UNCLEAR when evidence " +
+                    "is ambiguous. Set ready_to_interact=true only when the empty tray is close " +
+                    "and reachable now. proposed_stage must be APPROACH_EMPTY_TRAY or " +
+                    "RECHECK_EMPTY_TRAY. For confirmed targets include bbox=[x1,y1,x2,y2] in " +
+                    "normalized 0..1 coordinates; otherwise [0,0,0,0]. Return JSON only: " +
+                    "{\"decision\":\"TARGET_CONFIRMED|TARGET_NOT_CONFIRMED|TARGET_UNCLEAR\"," +
+                    "\"proposed_stage\":\"APPROACH_EMPTY_TRAY|RECHECK_EMPTY_TRAY\"," +
+                    "\"ready_to_interact\":false,\"confidence\":0.0," +
+                    "\"bbox\":[0.0,0.0,0.0,0.0],\"reason\":\"short visual evidence\"}.";
+            }
+
+            return
+                "You are the vision module of a restaurant robot returning an empty tray. " +
+                "Inspect this unmodified first-person frame. The target is the gray/black tray " +
+                "return rack at the restaurant service counter, recognizable by its holder or " +
+                "stack of matching serving trays; a text label is not required. Dining tables, " +
+                "chairs, food counter surfaces, and other workstations are not the target. " +
+                "TARGET_CONFIRMED only when the return rack is clearly visible as the primary " +
+                "centered target. TARGET_NOT_CONFIRMED when a different fixture is clearly " +
+                "centered. Use TARGET_UNCLEAR when ambiguous. Set ready_to_interact=true only " +
+                "when the rack is close and reachable now. proposed_stage must be RETURN_TRAY " +
+                "or RECHECK_TRAY_STATION. For confirmed targets include bbox=[x1,y1,x2,y2] " +
+                "in normalized 0..1 coordinates; otherwise [0,0,0,0]. Return JSON only: " +
+                "{\"decision\":\"TARGET_CONFIRMED|TARGET_NOT_CONFIRMED|TARGET_UNCLEAR\"," +
+                "\"proposed_stage\":\"RETURN_TRAY|RECHECK_TRAY_STATION\"," +
+                "\"ready_to_interact\":false,\"confidence\":0.0," +
+                "\"bbox\":[0.0,0.0,0.0,0.0],\"reason\":\"short visual evidence\"}.";
+        }
+
+        private static bool IsValidBoundingBox(float[] bbox)
+        {
+            return bbox != null && bbox.Length == 4 &&
+                bbox[0] >= 0f && bbox[0] <= 1f &&
+                bbox[1] >= 0f && bbox[1] <= 1f &&
+                bbox[2] >= 0f && bbox[2] <= 1f &&
+                bbox[3] >= 0f && bbox[3] <= 1f &&
+                bbox[2] > bbox[0] && bbox[3] > bbox[1];
+        }
+
+        private static string NormalizeEndpoint(string baseUrl)
+        {
+            string value = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
+            return value.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)
+                ? value
+                : value + "/chat/completions";
+        }
+
+        private static string StripCodeFence(string value)
+        {
+            if (!value.StartsWith("```", StringComparison.Ordinal))
+            {
+                return value;
+            }
+            int firstNewline = value.IndexOf('\n');
+            int lastFence = value.LastIndexOf("```", StringComparison.Ordinal);
+            return firstNewline >= 0 && lastFence > firstNewline
+                ? value.Substring(firstNewline + 1, lastFence - firstNewline - 1).Trim()
+                : value;
+        }
+
+        private static string Truncate(string value, int maxLength)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length <= maxLength)
+            {
+                return value ?? string.Empty;
+            }
+            return value.Substring(0, maxLength) + "...";
+        }
+
+        private void OnGUI()
+        {
+            if (!_showOverlay)
+            {
+                return;
+            }
+            GUI.Box(new Rect(16f, 16f, 610f, 112f), string.Empty);
+            GUI.Label(new Rect(28f, 22f, 586f, 22f),
+                $"VLM {_resolvedModel} — {(IsConfigured ? (IsRequestInFlight ? "요청 중" : "준비") : "미설정")}");
+            GUI.Label(new Rect(28f, 48f, 586f, 22f),
+                $"판정={LastDecision}  단계={LastStage}  C/R/U={ConfirmedCount}/{RejectedCount}/{UnclearCount}");
+            GUI.Label(new Rect(28f, 74f, 586f, 44f),
+                Truncate(IsConfigured ? LastStatus : ConfigurationError, 100));
+        }
+
+        private void OnDestroy()
+        {
+            _frameCapture?.Dispose();
+            _frameCapture = null;
+        }
+
+        [Serializable]
+        private sealed class QwenRequestBody
+        {
+            public string model;
+            public QwenMessage[] messages;
+            public QwenResponseFormat response_format = new QwenResponseFormat();
+            public bool enable_thinking = false;
+            public float temperature = 0f;
+            public int max_tokens = 160;
+        }
+
+        [Serializable]
+        private sealed class QwenResponseFormat
+        {
+            public string type = "json_object";
+        }
+
+        [Serializable]
+        private sealed class QwenMessage
+        {
+            public string role;
+            public QwenContent[] content;
+        }
+
+        [Serializable]
+        private sealed class QwenContent
+        {
+            public string type;
+            public string text;
+            public QwenImageUrl image_url;
+
+            public static QwenContent CreateText(string value)
+            {
+                return new QwenContent { type = "text", text = value };
+            }
+
+            public static QwenContent CreateImage(string value)
+            {
+                return new QwenContent
+                {
+                    type = "image_url",
+                    image_url = new QwenImageUrl { url = value },
+                };
+            }
+        }
+
+        [Serializable]
+        private sealed class QwenImageUrl
+        {
+            public string url;
+        }
+
+        [Serializable]
+        private sealed class QwenResponse
+        {
+            public QwenChoice[] choices;
+            public QwenUsage usage;
+        }
+
+        [Serializable]
+        private sealed class QwenChoice
+        {
+            public QwenResponseMessage message;
+        }
+
+        [Serializable]
+        private sealed class QwenResponseMessage
+        {
+            public string content;
+        }
+
+        [Serializable]
+        private sealed class QwenUsage
+        {
+            public int prompt_tokens;
+            public int completion_tokens;
+            public int total_tokens;
+        }
+
+        [Serializable]
+        private sealed class VlmFsmDecisionPayload
+        {
+            public string decision;
+            public string proposed_stage;
+            public bool ready_to_interact;
+            public float confidence;
+            public float[] bbox;
+            public string reason;
+        }
+    }
+}

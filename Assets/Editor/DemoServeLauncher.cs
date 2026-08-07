@@ -1,4 +1,5 @@
 ﻿using System.Reflection;
+using Scripts;
 using Scripts.ServeMode;
 using Scripts.ServeMode.Demo;
 using Scripts.VLA;
@@ -90,10 +91,8 @@ namespace Editor
                 return null;
             }
 
-            // fsm=false로 부른다: 서버 8765 + FSM 오라클 드라이버 **미부착**.
-            // 데모는 serve_xvla_FSM.py를 8765로 띄우고 지시문(TASK_STAGE/VLM_RESULT)도
-            // DemoServeDirector가 매 프레임 직접 만든다. fsm=true는 포트를 8766으로 바꾸고
-            // TeleopEvalFsmOracleDriver를 붙이므로 포트가 어긋나고 지시문 주인이 둘이 된다.
+            // fsm=false로 부른다: 데모의 VLA 서버는 기존 8765를 쓰고, FSM 상태의 주인은
+            // DemoServeDirector 하나로 유지한다. 실제 화면 판정은 아래 QwenVlmFsmClient가 담당한다.
             object[] args = { false, null, null };
             if (!(bool)assemble.Invoke(null, args))
             {
@@ -108,10 +107,31 @@ namespace Editor
             var policy = harness.GetComponent<VlaInferenceClient>();
             var hintCamera = ServeModeReflection.GetField<UnityEngine.Camera>(runner, "_hintCamera");
             var policyRig = ServeModeReflection.GetField<Transform>(runner, "_policyRig");
+            var movement = policyRig != null
+                ? policyRig.GetComponentInChildren<AI_Movement>(true)
+                : null;
+            if (movement == null || hintCamera == null)
+            {
+                Debug.LogError("[DemoLauncher] VLM 조준 픽업에 필요한 AI_Movement 또는 관측 카메라가 없습니다.");
+                return null;
+            }
+
+            // 서빙 트레이와 빈 트레이 수거 모두 VLM이 화면 중앙을 기준으로 확인한다.
+            // 실제 a4 상호작용도 텔레옵 학습과 같은 화면 중앙 광선으로 대상을 고른다.
+            movement.EnableFirstPersonPickupTargeting(hintCamera, 3f, 8f);
+            var bridge = harness.GetComponent<VlaInferenceFSMInstructionBridge>()
+                ?? harness.AddComponent<VlaInferenceFSMInstructionBridge>();
+            var vlm = harness.GetComponent<QwenVlmFsmClient>()
+                ?? harness.AddComponent<QwenVlmFsmClient>();
+            vlm.Configure(hintCamera);
+            var fsmDriver = harness.GetComponent<TeleopEvalVlmFsmDriver>()
+                ?? harness.AddComponent<TeleopEvalVlmFsmDriver>();
+            fsmDriver.Configure(bridge, policy, vlm, hintCamera);
 
             var director = harness.GetComponent<DemoServeDirector>()
                 ?? harness.AddComponent<DemoServeDirector>();
             SetField(director, "_policy", policy);
+            SetField(director, "_fsmDriver", fsmDriver);
             SetField(director, "_hintCamera", hintCamera);
             SetField(director, "_policyRig", policyRig);
             return director;

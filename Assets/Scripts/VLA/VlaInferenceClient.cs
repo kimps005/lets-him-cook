@@ -104,7 +104,25 @@ namespace Scripts.VLA
                 return false;
             }
 
-            _instruction = instruction.Trim();
+            string normalized = instruction.Trim();
+            if (string.Equals(_instruction, normalized, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            _instruction = normalized;
+            if (IsRunning)
+            {
+                // FSM 단계가 바뀌었는데 이전 단계에서 받은 행동을 계속 실행하면 VLM의 결정이
+                // 실제 제어에 반영되기 전에 낡은 접근/상호작용이 발화한다. 이미 보낸 요청은
+                // 취소할 수 없으므로 그 obs_id까지 폐기하고, 새 지시문의 관측부터 다시 채운다.
+                _minimumAcceptedObsId = _nextObsId;
+                _activeChunk = null;
+                _activeCursor = 0;
+                _nextChunk = null;
+                _prevInteractFiring = false;
+                _movement?.SetMoveInput(Vector2.zero);
+            }
             return true;
         }
 
@@ -114,6 +132,8 @@ namespace Scripts.VLA
         private readonly ConcurrentQueue<string> _receivedMessages = new ConcurrentQueue<string>();
         private bool _requestInFlight;
         private int _nextObsId;
+        private int _inFlightObsId = -1;
+        private int _minimumAcceptedObsId;
 
         // ─── 이중 버퍼 ───
         private ChunkMessage _activeChunk;
@@ -129,6 +149,7 @@ namespace Scripts.VLA
         // ─── 캐싱된 참조 (Update에서 GetComponent 금지 — 팀 룰 3-1) ───
         private AICameraRig _cameraRig;
         private CharacterController _characterController;
+        private VlaInferenceFSMInstructionBridge _fsmBridge;
 
         /// <summary>in-flight 요청을 방치로 판정하는 시간(초). 로컬 실측 RTT 0.7~1.0초의 3배 여유값이다.</summary>
         private const float REQUEST_TIMEOUT_SECONDS = 3f;
@@ -173,6 +194,7 @@ namespace Scripts.VLA
 
         private void Start()
         {
+            _fsmBridge = GetComponent<VlaInferenceFSMInstructionBridge>();
             if (_movement == null || _observationCamera == null)
             {
                 Debug.LogError("[VlaInferenceClient] AI_Movement/관측 카메라 배선이 비어 있어 비활성화합니다.", this);
@@ -298,6 +320,9 @@ namespace Scripts.VLA
             _activeCursor = 0;
             _nextChunk = null;
             _requestInFlight = false;
+            _inFlightObsId = -1;
+            _minimumAcceptedObsId = _nextObsId;
+            while (_receivedMessages.TryDequeue(out _)) { }
             _lastRequestSentTime = -1f;
             _timedOutRequests = 0;
             _chunksSinceLastLog = 0;
@@ -426,7 +451,14 @@ namespace Scripts.VLA
             Debug.LogWarning(
                 $"[VlaInferenceClient] 요청 응답이 {REQUEST_TIMEOUT_SECONDS}초 넘게 없어 재요청을 허용합니다 " +
                 $"(RTT 최근값 {_lastRoundTripMs:F0}ms, 언더플로 누적 {_underflowTicks}틱).");
+            if (_inFlightObsId >= 0)
+            {
+                _minimumAcceptedObsId = Mathf.Max(
+                    _minimumAcceptedObsId,
+                    _inFlightObsId + 1);
+            }
             _requestInFlight = false;
+            _inFlightObsId = -1;
             _timedOutRequests++;
         }
 
@@ -468,10 +500,62 @@ namespace Scripts.VLA
             bool firing = action.interact >= 0.5f;
             if (firing && !_prevInteractFiring)
             {
-                _movement.TryInteract();
+                ExecuteFsmAwareInteraction();
                 InteractFireCount++;
             }
             _prevInteractFiring = firing;
+        }
+
+        /// <summary>
+        /// 수거 FSM에서 빈 트레이를 든 동안에는 일반 서빙 분기를 차단하고, VLM이 반납 랙을
+        /// 확정한 RETURN_TRAY 단계에서만 본편 TrayStation 반납 API를 호출한다.
+        /// </summary>
+        private ActionResult ExecuteFsmAwareInteraction()
+        {
+            if (_fsmBridge == null)
+            {
+                _fsmBridge = GetComponent<VlaInferenceFSMInstructionBridge>();
+            }
+
+            if (_fsmBridge == null || _fsmBridge.CurrentTask !=
+                FirstPersonFSMTaskStateMachine.TaskKind.CollectAndReturnTray)
+            {
+                return _movement.TryInteract();
+            }
+
+            PickupableItem held = _movement.HeldItem;
+            ServingTray heldTray = held != null ? held.GetComponent<ServingTray>() : null;
+            if (heldTray == null)
+            {
+                // 탐색 중 우발적인 줍기를 막고, VLM이 빈 트레이를 확정한 접근 단계에서만 허용한다.
+                return _fsmBridge.CurrentStage ==
+                        FirstPersonFSMTaskStateMachine.COLLECT_APPROACH_EMPTY_TRAY
+                    ? _movement.TryInteract()
+                    : ActionResult.Fail(
+                        ActionResult.REASON_UNKNOWN_ACTION,
+                        "VLM 빈 트레이 확정 전 interact 차단");
+            }
+
+            if (_fsmBridge.CurrentStage !=
+                FirstPersonFSMTaskStateMachine.COLLECT_RETURN_TRAY)
+            {
+                return ActionResult.Fail(
+                    ActionResult.REASON_UNKNOWN_ACTION,
+                    "VLM 반납 스테이션 확정 전 interact 차단");
+            }
+            if (heldTray.HasLoadedItems)
+            {
+                return ActionResult.Fail(
+                    ActionResult.REASON_WRONG_ITEM,
+                    "음식이 남은 트레이는 수거 반납할 수 없음");
+            }
+
+            AIActor actor = _movement.GetComponent<AIActor>();
+            return actor != null && InteractionSystem.Instance != null
+                ? InteractionSystem.Instance.ReturnTray(actor)
+                : ActionResult.Fail(
+                    ActionResult.REASON_NOT_FOUND,
+                    "AIActor 또는 InteractionSystem 없음");
         }
 
         // ─────────────────────── 관측 전송/수신 ───────────────────────
@@ -538,11 +622,12 @@ namespace Scripts.VLA
             };
 
             _requestInFlight = true;
+            _inFlightObsId = message.obs_id;
             _lastRequestSentTime = Time.time;   // 방치 감지 기준점 (WatchdogRequestInFlight)
-            _ = SendAsync(JsonUtility.ToJson(message));
+            _ = SendAsync(JsonUtility.ToJson(message), message.obs_id);
         }
 
-        private async Task SendAsync(string json)
+        private async Task SendAsync(string json, int obsId)
         {
             try
             {
@@ -555,7 +640,11 @@ namespace Scripts.VLA
                 {
                     Debug.LogError($"[VlaInferenceClient] 전송 실패: {ex.Message}");
                 }
-                _requestInFlight = false;
+                if (_inFlightObsId == obsId)
+                {
+                    _requestInFlight = false;
+                    _inFlightObsId = -1;
+                }
             }
         }
 
@@ -616,6 +705,27 @@ namespace Scripts.VLA
                     continue;
                 }
 
+                if (chunk.obs_id < _minimumAcceptedObsId)
+                {
+                    if (chunk.obs_id == _inFlightObsId)
+                    {
+                        _requestInFlight = false;
+                        _inFlightObsId = -1;
+                    }
+                    Debug.Log(
+                        $"[VlaInferenceClient] 이전 FSM 지시문의 청크 obs_id={chunk.obs_id} 폐기 " +
+                        $"(최소 허용={_minimumAcceptedObsId}).");
+                    continue;
+                }
+
+                if (_inFlightObsId >= 0 && chunk.obs_id != _inFlightObsId)
+                {
+                    Debug.LogWarning(
+                        $"[VlaInferenceClient] 현재 요청({_inFlightObsId})과 다른 청크 " +
+                        $"obs_id={chunk.obs_id} 수신 (폐기).");
+                    continue;
+                }
+
                 // 5채널 계약 위반은 부분 수용하지 않고 청크 전체를 버린다 —
                 // 길이가 5의 배수가 아니면 pitch/interact가 밀려 해석될 수 있다
                 if (!TeleopActionChunk.TryValidate(
@@ -630,7 +740,11 @@ namespace Scripts.VLA
 
                 _lastRoundTripMs = (Time.time - chunk.capture_time) * 1000f;
                 _nextChunk = chunk;
+                _minimumAcceptedObsId = Mathf.Max(
+                    _minimumAcceptedObsId,
+                    chunk.obs_id + 1);
                 _requestInFlight = false;
+                _inFlightObsId = -1;
                 _chunksSinceLastLog++;   // 정지 구간 판정용 (LogStatsPeriodically)
             }
         }

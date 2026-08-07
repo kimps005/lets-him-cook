@@ -10,7 +10,7 @@ conda create -n vla python=3.11 -y
 conda activate vla
 
 # 2) torch — 50 시리즈(Blackwell) GPU는 CUDA 12.8 휠 필요
-pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install torch==2.10.0+cu128 torchvision==0.25.0+cu128 --index-url https://download.pytorch.org/whl/cu128
 
 # 3) 나머지
 pip install -r requirements.txt

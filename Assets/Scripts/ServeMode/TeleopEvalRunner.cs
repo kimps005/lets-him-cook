@@ -166,8 +166,8 @@ namespace Scripts.ServeMode
         [SerializeField] private UnityEngine.Camera _hintCamera;
 
         [Header("X-VLA-FSM 평가")]
-        [Tooltip("지정하면 VISUAL_HINT 대신 TASK_STAGE/VLM_RESULT 지시문을 공급한다 (FSM 모델 전용).")]
-        [SerializeField] private TeleopEvalFsmOracleDriver _fsmDriver;
+        [Tooltip("지정하면 실제 VLM 화면 판정으로 TASK_STAGE/VLM_RESULT 지시문을 공급한다 (FSM 모델 전용).")]
+        [SerializeField] private TeleopEvalVlmFsmDriver _fsmDriver;
 
         private bool _wrongServeObserved;
         private string _wrongServeDetail;
@@ -321,7 +321,7 @@ namespace Scripts.ServeMode
             result.cookWaitSeconds = Time.time - cookWaitStarted;
 
             // 지시문 규약은 모델 계열에 따라 갈린다.
-            //   FSM 모델 : TASK_STAGE/VLM_RESULT — 드라이버가 게임 상태로 단계를 전이시킨다.
+            //   FSM 모델 : TASK_STAGE/VLM_RESULT — 손 상태 이벤트 + 실제 VLM 화면 판정으로 전이한다.
             //   V2  모델 : 힌트 접미사를 **반드시** 포함한다 — 학습이 항상 이 템플릿으로 합성했으므로
             //             (train_xvla.compose_task_strings) 접미사 없는 문자열은 학습 분포 밖이다.
             //             기본은 unavailable(§4.7 기본 출시 경로), oracle 모드는 루프에서 매 프레임 갱신한다.
@@ -477,12 +477,14 @@ namespace Scripts.ServeMode
                         }
                     }
 
-                    // FSM 단계 갱신 — 손 상태와 타깃 손님이 확정된 뒤라야 판정할 수 있어 여기에 둔다.
+                    // FSM 단계 갱신 — Unity 정답은 넘기지 않는다. 손의 ServingTray 여부만
+                    // proprioception으로 쓰고, 고객 번호/가시성/준비 상태는 VLM이 화면에서 판정한다.
                     if (_fsmDriver != null)
                     {
                         _fsmDriver.Tick(
-                            movement != null && IsTargetTray(movement.HeldItem, target.Number),
-                            customer);
+                            movement != null &&
+                            movement.HeldItem != null &&
+                            movement.HeldItem.GetComponent<ServingTray>() != null);
                     }
 
                     if (_wrongServeObserved)
@@ -519,6 +521,7 @@ namespace Scripts.ServeMode
             }
             finally
             {
+                _fsmDriver?.EndRollout();
                 result.interactFires = _policy.InteractFireCount;   // 정지 전에 읽어야 0으로 초기화되지 않는다
                 result.fireLog = fireLog.ToString();
                 _wrongServeHandler.WrongServeConfirmed -= HandleWrongServe;
@@ -548,6 +551,7 @@ namespace Scripts.ServeMode
         /// </summary>
         public void AbortRollout()
         {
+            _fsmDriver?.EndRollout();
             if (_wrongServeHandler != null)
             {
                 _wrongServeHandler.WrongServeConfirmed -= HandleWrongServe;

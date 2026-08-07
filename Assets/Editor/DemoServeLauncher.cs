@@ -79,13 +79,28 @@ namespace Editor
                 return null;
             }
 
-            object[] args = { null, null };
+            // 인자 개수 사전 검증 — 리플렉션 호출은 시그니처가 바뀌어도 **컴파일러가 못 잡는다**.
+            // 실제로 2026-08-07 pull에서 `fsm` 인자가 앞에 추가돼 런타임 예외로 죽었다.
+            // 조용한 파손 대신 원인이 적힌 에러로 끊는다.
+            ParameterInfo[] parameters = assemble.GetParameters();
+            if (parameters.Length != 3)
+            {
+                Debug.LogError($"[DemoLauncher] TeleopEvalLauncher.Assemble의 인자가 {parameters.Length}개입니다(기대 3개) — " +
+                               "시그니처가 바뀌었습니다. DemoServeLauncher의 호출 규약을 맞추십시오.");
+                return null;
+            }
+
+            // fsm=false로 부른다: 서버 8765 + FSM 오라클 드라이버 **미부착**.
+            // 데모는 serve_xvla_FSM.py를 8765로 띄우고 지시문(TASK_STAGE/VLM_RESULT)도
+            // DemoServeDirector가 매 프레임 직접 만든다. fsm=true는 포트를 8766으로 바꾸고
+            // TeleopEvalFsmOracleDriver를 붙이므로 포트가 어긋나고 지시문 주인이 둘이 된다.
+            object[] args = { false, null, null };
             if (!(bool)assemble.Invoke(null, args))
             {
                 return null;   // 실패 사유는 Assemble이 이미 콘솔에 남겼다
             }
 
-            runner = (TeleopEvalRunner)args[0];
+            runner = (TeleopEvalRunner)args[1];
 
             // ② 조립 결과에서 데모가 쓸 참조를 그대로 물려받는다 — 같은 카메라·같은 리그여야
             //    힌트 판정 기하가 모델이 보는 프레임과 일치한다(러너 주석과 동일한 이유).

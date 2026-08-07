@@ -795,3 +795,13 @@
   - `NavigateTo()` — 출발점 순간이동 복구 블록 삭제, 진단 경고로 대체.
   - 베이크 로그에 베이크 범위·저비용 홀 범위·영역 비용을 함께 출력해 Scene 뷰 확인 없이도 볼륨 부족을 진단할 수 있게 했다.
   - 검증: Unity Roslyn(`csc`)으로 프로젝트 어셈블리 참조 하에 단독 컴파일 — 에러 0. 리허설 실측은 사용자 실행 대기.
+
+### 🕒 [2026-08-07 10:05] - 팀 main 병합 후 리플렉션 계약 복구
+- **변경 목적**: 팀원 커밋(750d2612 이진영, 1589533f 전세연) 병합 시 `TeleopEvalLauncher.Assemble`에 `fsm` 인자가 추가됐다. 데모 런처는 이 메서드를 **리플렉션으로** 호출하므로 컴파일러가 못 잡고 실행 시점에 `TargetParameterCountException`으로 죽는 상태였다.
+- **수정/추가된 파일**: [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+- **세부 변경점**:
+  - `Assemble` 호출을 `{ false, null, null }`로, out 수신을 `args[1]`로 교정.
+  - `fsm=false` 선택 근거: 원격 구현에서 `fsm=true`는 서버를 8766으로 바꾸고 `TeleopEvalFsmOracleDriver`를 부착한다. 데모는 `serve_xvla_FSM.py`를 **8765**로 띄우고 지시문(TASK_STAGE/VLM_RESULT)도 `DemoServeDirector`가 매 프레임 직접 만들므로, true를 쓰면 포트가 어긋나고 지시문 주인이 둘이 된다. false가 종전 동작과 정확히 일치한다.
+  - `GetParameters().Length` 사전 검증 추가 — 다음에 시그니처가 또 바뀌면 조용한 런타임 파손 대신 원인이 적힌 콘솔 에러로 끊는다.
+  - 부수 확인: 원격이 `SetField(policy, "_serverUrl", ...)`를 Assemble에 추가해, 종전에 코드 기본값으로만 결정되던 서버 주소에 주입 지점이 생겼다(팀 공유용 오버라이드 구현이 쉬워짐).
+- **병합 검증**: 파일 겹침 0건, `ServeMode.unity` 무변경(양쪽 모두), 데모 리플렉션 대상 4종·팀원 수정 파일의 공개 API 4종 전부 생존 확인, 변경 2파일 Roslyn 단독 컴파일 에러 0.

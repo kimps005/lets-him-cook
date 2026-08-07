@@ -36,6 +36,17 @@ namespace Scripts.VLA
         public float LatencyMs;
     }
 
+    /// <summary>V2 힌트용 방향 판정 결과 — 어휘는 left/center/right/not_visible뿐이다.</summary>
+    public sealed class VlmDirectionResult
+    {
+        public bool Success;
+        public string Direction = "not_visible";
+        public float Confidence;
+        public string Reason = string.Empty;
+        public string Error = string.Empty;
+        public float LatencyMs;
+    }
+
     /// <summary>
     /// Qwen3-VL의 OpenAI 호환 API에 실제 AICamera 프레임을 보내 FSM 판정을 받는다.
     /// API 키는 씬이나 저장소에 직렬화하지 않고 프로세스 환경 변수에서만 읽는다.
@@ -257,10 +268,54 @@ namespace Scripts.VLA
                 completed);
         }
 
+        /// <summary>
+        /// V2 힌트용 방향 판정을 요청한다 — "배지 번호가 확인된 손님이 화면 어느 쪽인가".
+        /// FSM 판정과 같은 요청 슬롯·세션 무효화·치명 오류 잠금을 공유한다.
+        /// </summary>
+        public bool TryRequestDirectionDecision(
+            int targetOrderNumber,
+            Action<VlmDirectionResult> completed)
+        {
+            if (targetOrderNumber <= 0)
+            {
+                return false;
+            }
+            if (!TryAcquireRequestSlot())
+            {
+                return false;
+            }
+
+            int generation = _sessionGeneration;
+            IsRequestInFlight = true;
+            StartCoroutine(RequestDirection(
+                BuildDirectionPrompt(targetOrderNumber),
+                generation,
+                completed));
+            return true;
+        }
+
         private bool TryStartDecisionRequest(
             string prompt,
             DecisionDomain domain,
             Action<VlmFsmDecisionResult> completed)
+        {
+            if (!TryAcquireRequestSlot())
+            {
+                return false;
+            }
+
+            int generation = _sessionGeneration;
+            IsRequestInFlight = true;
+            StartCoroutine(RequestDecision(
+                prompt,
+                domain,
+                generation,
+                completed));
+            return true;
+        }
+
+        /// <summary>요청 시작 가능 여부를 검사한다 — FSM 판정과 방향 판정이 공유하는 단일 게이트.</summary>
+        private bool TryAcquireRequestSlot()
         {
             ReloadConfiguration();
             if (IsRequestInFlight || !IsConfigured || _observationCamera == null)
@@ -285,41 +340,28 @@ namespace Scripts.VLA
             }
 
             _lastRefusalReason = null;
-
-            int generation = _sessionGeneration;
-            IsRequestInFlight = true;
-            StartCoroutine(RequestDecision(
-                prompt,
-                domain,
-                generation,
-                completed));
             return true;
         }
 
-        private IEnumerator RequestDecision(
-            string prompt,
-            DecisionDomain domain,
-            int generation,
-            Action<VlmFsmDecisionResult> completed)
+        /// <summary>캡처→HTTP 1회 왕복의 공용 결과 — FSM 판정과 방향 판정 코루틴이 공유한다.</summary>
+        private sealed class VlmExchange
         {
-            // 버그 수정(2026-08-07): WaitForEndOfFrame → null.
-            //
-            // WaitForEndOfFrame은 **Game 뷰가 실제로 렌더링될 때만** 재개된다. 에디터에서 Console이나
-            // Scene 탭을 앞에 두면 Game 뷰가 그려지지 않아 이 코루틴이 첫 줄에서 영구히 멈췄고,
-            // IsRequestInFlight가 true로 남아 이후 모든 요청이 조용히 거부됐다(실측: 판정 0/12,
-            // 매 시도 "응답 안 온 요청 취소" 발동). 로그를 보려고 Console을 띄우는 순간 VLM이 멎는,
-            // 재현 조건이 관측 행위와 얽힌 형태였다.
-            //
-            // 이 대기는 애초에 불필요하다 — ObservationFrameCapture.CaptureJpg는 화면 백버퍼가 아니라
-            // camera.Render()로 전용 RenderTexture에 직접 그린 뒤 ReadPixels한다. 프레임 종료를
-            // 기다릴 이유가 없고, 한 프레임 양보(yield return null)면 충분하다.
-            yield return null;
+            public bool Succeeded;
+            public string ResponseText = string.Empty;
+            /// <summary>캡처·HTTP 단계의 실패 사유. 성공 시 빈 문자열.</summary>
+            public string Error = string.Empty;
+            public float LatencyMs;
+        }
 
-            var result = new VlmFsmDecisionResult
-            {
-                CapturedAtRealtime = Time.realtimeSinceStartup,
-            };
-
+        /// <summary>
+        /// 관측 캡처 → 프레임 덤프 → HTTP 왕복까지의 공용 구간. 요청 수·지연 누적과
+        /// 401/403 치명 오류 잠금도 여기서 처리한다 — 판정 스키마 해석만 호출자 몫이다.
+        /// </summary>
+        private IEnumerator ExecuteVisionExchange(
+            string prompt,
+            string dumpLabel,
+            VlmExchange exchange)
+        {
             byte[] jpeg;
             try
             {
@@ -335,11 +377,7 @@ namespace Scripts.VLA
             }
             catch (Exception exception)
             {
-                CompleteFailure(
-                    result,
-                    "VLM 관측 캡처 실패: " + exception.Message,
-                    generation,
-                    completed);
+                exchange.Error = "VLM 관측 캡처 실패: " + exception.Message;
                 yield break;
             }
 
@@ -354,7 +392,7 @@ namespace Scripts.VLA
                     string dumpDir = System.IO.Path.Combine(Application.persistentDataPath, "vlm_frames");
                     System.IO.Directory.CreateDirectory(dumpDir);
                     string dumpPath = System.IO.Path.Combine(
-                        dumpDir, $"vlm_{_debugDumpCount:D3}_{domain}.jpg");
+                        dumpDir, $"vlm_{_debugDumpCount:D3}_{dumpLabel}.jpg");
                     System.IO.File.WriteAllBytes(dumpPath, jpeg);
                     _debugDumpCount++;
                     Debug.Log($"[QwenVlm] 관측 프레임 저장 — {dumpPath} ({jpeg.Length / 1024}KB, " +
@@ -407,9 +445,9 @@ namespace Scripts.VLA
             }
 
             RequestCount++;
-            result.LatencyMs = (float)(
+            exchange.LatencyMs = (float)(
                 (Time.realtimeSinceStartupAsDouble - started) * 1000d);
-            _latencyTotalMs += result.LatencyMs;
+            _latencyTotalMs += exchange.LatencyMs;
 
             if (!succeeded)
             {
@@ -421,16 +459,50 @@ namespace Scripts.VLA
                     IsConfigured = false;
                     ConfigurationError = httpError;
                 }
-                CompleteFailure(
-                    result,
-                    httpError,
-                    generation,
-                    completed);
+                exchange.Error = httpError;
+                yield break;
+            }
+
+            exchange.Succeeded = true;
+            exchange.ResponseText = responseText;
+        }
+
+        private IEnumerator RequestDecision(
+            string prompt,
+            DecisionDomain domain,
+            int generation,
+            Action<VlmFsmDecisionResult> completed)
+        {
+            // 버그 수정(2026-08-07): WaitForEndOfFrame → null.
+            //
+            // WaitForEndOfFrame은 **Game 뷰가 실제로 렌더링될 때만** 재개된다. 에디터에서 Console이나
+            // Scene 탭을 앞에 두면 Game 뷰가 그려지지 않아 이 코루틴이 첫 줄에서 영구히 멈췄고,
+            // IsRequestInFlight가 true로 남아 이후 모든 요청이 조용히 거부됐다(실측: 판정 0/12,
+            // 매 시도 "응답 안 온 요청 취소" 발동). 로그를 보려고 Console을 띄우는 순간 VLM이 멎는,
+            // 재현 조건이 관측 행위와 얽힌 형태였다.
+            //
+            // 이 대기는 애초에 불필요하다 — ObservationFrameCapture.CaptureJpg는 화면 백버퍼가 아니라
+            // camera.Render()로 전용 RenderTexture에 직접 그린 뒤 ReadPixels한다. 프레임 종료를
+            // 기다릴 이유가 없고, 한 프레임 양보(yield return null)면 충분하다.
+            yield return null;
+
+            var result = new VlmFsmDecisionResult
+            {
+                CapturedAtRealtime = Time.realtimeSinceStartup,
+            };
+
+            var exchange = new VlmExchange();
+            yield return ExecuteVisionExchange(prompt, domain.ToString(), exchange);
+            result.LatencyMs = exchange.LatencyMs;
+
+            if (!exchange.Succeeded)
+            {
+                CompleteFailure(result, exchange.Error, generation, completed);
                 yield break;
             }
 
             if (!TryParseDecision(
-                    responseText,
+                    exchange.ResponseText,
                     out VlmFsmDecisionPayload decision,
                     out QwenUsage usage,
                     out string parseError))
@@ -465,6 +537,111 @@ namespace Scripts.VLA
             {
                 completed?.Invoke(result);
             }
+        }
+
+        private IEnumerator RequestDirection(
+            string prompt,
+            int generation,
+            Action<VlmDirectionResult> completed)
+        {
+            yield return null;   // RequestDecision과 같은 이유 — WaitForEndOfFrame 금지(위 주석 참조)
+
+            var result = new VlmDirectionResult();
+            var exchange = new VlmExchange();
+            yield return ExecuteVisionExchange(prompt, "Direction", exchange);
+            result.LatencyMs = exchange.LatencyMs;
+
+            if (!exchange.Succeeded)
+            {
+                CompleteDirectionFailure(result, exchange.Error, generation, completed);
+                yield break;
+            }
+
+            if (!TryParseEnvelope(
+                    exchange.ResponseText,
+                    out string content,
+                    out QwenUsage usage,
+                    out string envelopeError))
+            {
+                RegisterUsage(usage);
+                CompleteDirectionFailure(result, envelopeError, generation, completed);
+                yield break;
+            }
+            RegisterUsage(usage);
+
+            VlmDirectionPayload payload;
+            try
+            {
+                payload = JsonUtility.FromJson<VlmDirectionPayload>(content);
+            }
+            catch (Exception exception)
+            {
+                CompleteDirectionFailure(
+                    result,
+                    "VLM 방향 JSON 파싱 실패: " + exception.Message,
+                    generation,
+                    completed);
+                yield break;
+            }
+            if (payload == null)
+            {
+                CompleteDirectionFailure(
+                    result, "VLM 방향 JSON이 비어 있습니다.", generation, completed);
+                yield break;
+            }
+
+            NormalizeDirection(payload, result);
+            result.Success = true;
+            LastStatus = $"direction={result.Direction}, conf={result.Confidence:F2}";
+            IsRequestInFlight = false;
+            if (generation == _sessionGeneration)
+            {
+                completed?.Invoke(result);
+            }
+        }
+
+        private void CompleteDirectionFailure(
+            VlmDirectionResult result,
+            string error,
+            int generation,
+            Action<VlmDirectionResult> completed)
+        {
+            result.Success = false;
+            result.Error = error ?? "VLM 요청 실패";
+            result.Reason = result.Error;
+            FailureCount++;
+            LastStatus = result.Error;
+            IsRequestInFlight = false;
+            Debug.LogWarning("[QwenVLM] " + result.Error, this);
+            if (generation == _sessionGeneration)
+            {
+                completed?.Invoke(result);
+            }
+        }
+
+        /// <summary>
+        /// 방향 응답 정규화 — 어휘 밖·저신뢰 방향은 not_visible로 강제한다.
+        /// not_visible은 V2 학습에 존재하는 정상 입력이라 FSM의 UNCLEAR 교착 같은 문제가 없다(plan §3.3).
+        /// 어휘 문자열은 convert_to_lerobot.py의 힌트 어휘(unavailable 제외)와 한 글자도 다르면 안 된다.
+        /// </summary>
+        private void NormalizeDirection(VlmDirectionPayload source, VlmDirectionResult target)
+        {
+            string direction = (source.direction ?? string.Empty).Trim().ToLowerInvariant();
+            bool supported = direction == "left" || direction == "center" ||
+                direction == "right" || direction == "not_visible";
+            float confidence = Mathf.Clamp01(source.confidence);
+
+            if (!supported ||
+                (direction != "not_visible" && confidence < _minimumConfidence))
+            {
+                direction = "not_visible";
+            }
+
+            target.Direction = direction;
+            target.Confidence = confidence;
+            target.Reason = string.IsNullOrWhiteSpace(source.reason)
+                ? $"{direction}, confidence={confidence:F2}"
+                : source.reason.Trim();
         }
 
         private void CompleteFailure(
@@ -558,6 +735,36 @@ namespace Scripts.VLA
             out string error)
         {
             decision = null;
+            if (!TryParseEnvelope(responseText, out string content, out usage, out error))
+            {
+                return false;
+            }
+
+            try
+            {
+                decision = JsonUtility.FromJson<VlmFsmDecisionPayload>(content);
+            }
+            catch (Exception exception)
+            {
+                error = "VLM 판정 JSON 파싱 실패: " + exception.Message;
+                return false;
+            }
+            if (decision == null)
+            {
+                error = "VLM 판정 JSON이 비어 있습니다.";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>OpenAI 호환 응답 봉투에서 content 문자열과 usage를 꺼낸다 — 판정 스키마 해석 전 공용 단계.</summary>
+        private static bool TryParseEnvelope(
+            string responseText,
+            out string content,
+            out QwenUsage usage,
+            out string error)
+        {
+            content = string.Empty;
             usage = null;
             error = string.Empty;
             QwenResponse response;
@@ -580,21 +787,7 @@ namespace Scripts.VLA
                 return false;
             }
 
-            string content = StripCodeFence(response.choices[0].message.content.Trim());
-            try
-            {
-                decision = JsonUtility.FromJson<VlmFsmDecisionPayload>(content);
-            }
-            catch (Exception exception)
-            {
-                error = "VLM 판정 JSON 파싱 실패: " + exception.Message;
-                return false;
-            }
-            if (decision == null)
-            {
-                error = "VLM 판정 JSON이 비어 있습니다.";
-                return false;
-            }
+            content = StripCodeFence(response.choices[0].message.content.Trim());
             return true;
         }
 
@@ -633,6 +826,28 @@ namespace Scripts.VLA
                 "TARGET_UNCLEAR\",\"proposed_stage\":\"RECHECK_TARGET|APPROACH_CUSTOMER|SERVE\"," +
                 "\"ready_to_interact\":false,\"confidence\":0.0," +
                 "\"bbox\":[0.0,0.0,0.0,0.0],\"reason\":\"short visual evidence\"}.";
+        }
+
+        /// <summary>
+        /// V2 힌트용 방향 프롬프트 — 출력을 4어휘로 강제한다. 화면 가로 3분할 기준은
+        /// oracle(뷰포트 x 0.4/0.6, ServeModeOracleHint)과 정렬돼 있어 일치율 비교가 성립한다.
+        /// 배지 번호가 확인된 손님에게만 방향을 답하게 한다 — 못 읽은 손님의 방향을 추측하면
+        /// 다른 손님 쪽으로 유도해 오배달로 이어질 수 있다(oracle 의미론과 동일한 보수성).
+        /// </summary>
+        private static string BuildDirectionPrompt(int targetOrderNumber)
+        {
+            return
+                "You are the vision module of a restaurant serving robot. This is the unmodified " +
+                "first-person frame of its camera. The robot is carrying a food tray to the customer " +
+                "whose overhead badge shows the number " + targetOrderNumber + ". " +
+                "Report where that customer is in this frame using the horizontal thirds of the " +
+                "image: 'left' if the customer is mostly in the left third, 'center' if around the " +
+                "horizontal middle, 'right' if mostly in the right third. " +
+                "Answer 'not_visible' when no customer whose badge reads " + targetOrderNumber +
+                " can be identified — including when badges are unreadable, cut off, or show other " +
+                "numbers. Never guess a direction for a customer whose badge number you cannot read. " +
+                "Return JSON only: {\"direction\":\"left|center|right|not_visible\"," +
+                "\"confidence\":0.0,\"reason\":\"short visual evidence\"}.";
         }
 
         private static string BuildCollectionPrompt(VlmCollectionTarget target)
@@ -824,6 +1039,14 @@ namespace Scripts.VLA
             public bool ready_to_interact;
             public float confidence;
             public float[] bbox;
+            public string reason;
+        }
+
+        [Serializable]
+        private sealed class VlmDirectionPayload
+        {
+            public string direction;
+            public float confidence;
             public string reason;
         }
     }

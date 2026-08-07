@@ -1,4 +1,4 @@
-# 프롬프트 & Changelog 기록 (작업자: 2-70)
+﻿# 프롬프트 & Changelog 기록 (작업자: 2-70)
 
 ## 📌 1단계: 일차별 손님 스폰 규칙 (데모 3일차 페이싱)
 
@@ -2884,3 +2884,116 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 서빙 0% 불변은 사전 예측대로. 발화의 **질**은 개선(타깃 보유 중 발화 68%→94%)됐으나 눌러야 할 순간에는 여전히 미발화 → `interact`가 독립 결함임을 재확인
   - **다음 판단**: n=100(2.7시간) 투입은 근거가 약하다 — 서빙률이 어차피 0에 가까워 게이트 판정 용도로 가치가 낮다. 남은 레버는 **학습 쪽 두 채널 수정**(pitch 손실 가중·interact 캘리브레이션)이며, 두 채널 모두 학습 데이터에서조차 맞지 않으므로 평가 하네스를 더 손봐서 해결될 문제가 아니다
   - 클램프는 **런타임 전용**이라 플레이 모드 종료 시 소멸. 소스 반영 여부는 n=100 검증 후 판단 보류
+
+---
+
+## 📌 46단계: V2 트랙 착수 — 오라클 + V2 기준선 측정 배관 (평가 러너·데모 조건)
+
+### 사용자 지시 프롬프트
+
+> v2로 지금 평가러너 다시 해볼려는데 plan_v2_track.md 파일보고 해보자
+>
+> (중간 확인) 잠시만 우리 지금 이거 fsm이랑 내비메쉬 들어가 있는거야?
+>
+> 진행하고 스모크 10번만 돌려
+>
+> 지금 멈춰봐 내비메쉬가 맵 전체로 되어 있는데 지금 이거 홀에만 돌아다니게 해줘 주방이랑 식당 밖은 못가게 해줘
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**① 오라클 + V2 풀 태스크 스모크 (기존 배관 재사용, 코드 무수정)**
+
+- V2 서버: `serve_xvla.py --checkpoint kimps005/xvla-unity-serve-v2 --port 8765` (FSM 8766과 포트 분리, plan §3.2)
+- 기존 `Tools/VLA 평가/스모크 10회 (oracle 힌트)` 경로가 V2 힌트 규약을 이미 지원 — 서빙 성공 2/10, 오배달 0/10, 트레이 미획득 4/10. 게이트 ③(성공 1회 이상) 통과
+- 단, 이 측정은 **풀 태스크(60초 단일 창) 프로토콜**이라 데모 조건 92%(6초×6창)와 직접 비교 불가 — 사용자 지적으로 중단하고 데모 조건 측정으로 전환
+
+**② DemoServeDirector에 V2 힌트 지시문 모드 신설 (plan §5.3 "오라클 + V2" 기준선)**
+
+- FSM/VLM 드라이버 없이 `ServeModeOracleHint.ComputeVisibleDirection`(판정 기하 단일 출처)으로 매 프레임 oracle 방향을 계산해 `serve customer {N} VISUAL_HINT={방향}` 지시문을 갱신하는 `_v2OracleHintMode` 플래그 추가
+- 두 지시문 규약(FSM vs V2 힌트)은 배타 — 검증에서 V2 모드 + 모델 픽업(FSM 계약 전용 지시문) 조합을 차단, 빈 트레이 수거(VLM 전용)는 V2 모드에서 건너뜀
+- oracle은 지연 0이라 plan §4.3의 자세 고정(ActionsSuspended) 대기는 불필요 — VLM 전환 시에만 필요
+- 런처에 `리허설 스모크 10회 (V2 oracle)` 메뉴 추가. 하네스가 플레이 세션 동안 살아남으므로 모드·판수를 **매번 명시 설정** (기존 oracle 플래그와 같은 원칙)
+
+**③ NavMesh 홀 전용 베이크 회귀 (사용자 요구)**
+
+- 8/7의 "전역 베이크 + 홀 밖 고비용 영역(비용 100배)" 방식은 주방·매장 밖에 메시가 깔리는 것 자체가 요구사항 위반 → 홀 박스(절단면 포함)만 굽는 방식으로 회귀
+- 트레이드오프 명시: 리그가 VLA 창에 홀 밖으로 나가면 경로 계산이 실패하나, 배치의 `RecoverActorToHome`이 한 판 손실로 복구. NavMesh는 대본 주행만 제약하며 VLA 창 동안의 물리적 이동은 콜라이더가 담당
+
+### 🕒 [2026-08-07 16:30] - V2 oracle 데모 조건 스모크 10판 완료
+
+- **변경 목적**: plan_v2_track §5.3 미측정 기준선 "오라클 + V2"를 데모 조건(NavMesh 앵커 + 6초×6창)에서 측정할 배관 구축 + NavMesh를 홀 전용으로 제한
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정 — `_v2OracleHintMode` 플래그·`ComputeCustomerHint`·`RunVlaAttempt` 분기·홀 전용 베이크 회귀)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정 — `AssembleDirector(v2Oracle)` 매개변수화·`StartRehearsalCore` 공통화·V2 스모크 메뉴)
+- **세부 변경점**:
+  - `RunVlaAttempt`: V2 모드에서 FSM 드라이버 호출 대신 oracle 방향을 VISUAL_HINT로 합성(값 변경 시에만 재조립), 종료 로그에 힌트 분포(L/C/R/NV 틱) 기록
+  - `EnsureNavMeshBaked`: 베이크 볼륨 = 홀 박스만. `OUTSIDE_BAKE_MARGIN`·`COSTLY_AREA`·`CreateCostVolumes`·`SetAreaCost` 제거. 베이크 실측 x[1.6..28.4] z[1.0..13.6] — 주방(z>14)·매장 밖(z<1) 메시 없음
+- **측정 결과 (스모크 10판, 오라클 + V2, Frontal, 손님 3명)**:
+  - 서빙 성공 **6/10**, 오배달 **0/10**, 실패 4판 전부 vla_timeout_exhausted (6창 소진)
+  - 창당 성공 ≈ 6/36+ 시도 — 타임아웃 창 다수에서 발화 0회 + not_visible 틱 다량 (창 중 타깃 이탈)
+  - ⚠ n=10 스모크라 §2.5 원칙(조건 비교는 50판 이상)상 92%(FSM)와의 우열 결론은 보류. 본 측정 50판 필요
+
+---
+
+## 📌 47단계: V2 모델 픽업 — 트레이 획득을 VLA에게 (V2 힌트 지시문으로)
+
+### 사용자 지시 프롬프트
+
+> 트레이 획득을 vla가 하게 하고 싶은데 이렇게 바꿔서 다시 스모크 10번 돌려보면 안되나
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 기존 모델 픽업 경로(`_modelPickup`)는 지시문이 FSM 계약(`TASK_STAGE=ACQUIRE_SERVING_TRAY`) 전용이라 V2 모드에서 차단돼 있었다. `RunVlaPickupAttempt`에 V2 분기를 추가해 **트레이 방향 oracle을 `VISUAL_HINT`로 공급** — 학습 라벨러가 획득 단계의 힌트 조준 대상을 트레이로 삼았으므로(러너 `ComputeOracleHint`와 동일 규약) 분포 안 지시문이다. 차단 검증은 제거.
+- 진단용으로 이미 매 프레임 계산하던 트레이 방향(`ComputeVisibleDirection`)을 지시문에 배선만 했다 — 판정 기하 추가 없음.
+- 런처에 `리허설 스모크 10회 (V2 oracle + 모델 픽업)` 메뉴 추가. `_modelPickup`은 조립 시 false로 명시 초기화하고 리허설 시작 절차만 켠다 (하네스 생존에 따른 조건 오염 방지).
+- 측정 구조는 기존 그대로: 시작 위치 랜덤(배선대 앞 2~5m + 랜덤 yaw, 수집 분포), 30초 상한, 실패 시 대본 폴백 → 서빙 성공률과 분리 집계(pickupMode).
+
+### 🕒 [2026-08-07 16:56] - V2 모델 픽업 스모크 10판 완료
+
+- **변경 목적**: 트레이 획득 단계를 V2 모델에게 맡기는 측정 경로 구축 (플랜 §2.1 "모델 픽업" 수치의 V2 버전)
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정 — `RunVlaPickupAttempt` V2 분기, V2+모델픽업 차단 제거)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정 — `StartRehearsalCore`에 modelPickup 매개변수, 모델 픽업 스모크 메뉴, 조립 시 `_modelPickup=false` 명시 초기화)
+- **측정 결과 (스모크 10판, V2 oracle + 모델 픽업, 랜덤 시작 2~5m)**:
+  - **모델 픽업 3/10** (FSM 모델의 랜덤 시작 2/30 대비 개선 경향이나 n=10이라 미확정)
+  - 픽업 실패 7판의 공통 패턴: 트레이 방향 not_visible 틱이 지배적(1400~2400/약 3300틱) — 원거리에서 트레이를 화면에 잡지 못하고 배회. V2 거리 사다리 실측(4.5m=1/10)과 일관된 양상
+  - 서빙 성공 4/10, 오배달 0/10 (픽업 폴백 덕에 서빙 측정은 유지. 모델 픽업 성공 3판은 공교롭게 모두 서빙 실패 — n=3이라 해석 보류)
+  - ⚠ 스모크 판수 원칙(§2.5): 조건 비교·결론은 50판 이상에서
+
+---
+
+## 📌 48단계: VLM + V2 — 최종 목표 구성의 배관 구축과 첫 스모크
+
+### 사용자 지시 프롬프트
+
+> 오라클이 아니라 vlm을 넣어서 해보고 싶어
+>
+> (중간 확인) 근데 우리 v2에는 fsm을 생각해서 학습을 안시켰는데 fsm은 빼고 돌려야지
+>
+> 키 넣었어 다시 돌려봐 / 다시 넣었어 테스트부터 해봐
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**plan_v2_track §4.2의 신규 작업 — FSM 없이, V2 계약 그대로**
+
+- `QwenVlmFsmClient`에 방향 판정 경로 신설: 캡처+HTTP 왕복을 `ExecuteVisionExchange` 공용 코루틴으로 추출(FSM 판정 경로 동작 무변경), 응답 봉투 파싱을 `TryParseEnvelope`로 분리, `TryRequestDirectionDecision` + 방향 프롬프트(4어휘 강제, 화면 3분할=oracle 뷰포트 0.4/0.6 정렬, 배지 번호 확인된 손님만 방향 답변 — 오배달 방지 보수성) 추가. 어휘 밖·저신뢰는 not_visible로 정규화(학습 분포 내 정상 입력, §3.3).
+- `V2VlmHintDriver` 신규 — 상태 기계 없음: 주기 질의(0.75초, in-flight 스킵) → 마지막 답 캐시. **게이트 ②**: 요청 발사 순간의 oracle 방향을 스냅샷해 응답과 비교, 일치율 집계.
+- `DemoServeDirector`: `_v2VlmDriver` 연결 시 힌트 출처 = VLM 캐시(미연결 시 oracle 유지). 자세 고정(plan §4.3) — 핸드오프 후 `ActionsSuspended=true`로 첫 판정(상한 4초)까지 얼리고, 창 타이머는 해제 후 시작. 첫 판정 전 지시문은 `VISUAL_HINT=unavailable`.
+- 런처 메뉴 `리허설 스모크 10회 (V2 VLM)` — 픽업은 대본 유지(변수 1개 원칙). FSM 드라이버는 미배선.
+- 모델이 받는 지시문은 끝까지 `serve customer N VISUAL_HINT={...}` — TASK_STAGE/VLM_RESULT 등 FSM 토큰 없음 (사용자 확인 질문에 답변).
+- 장애 2건: ① 이 PC Unity에 DashScope 키 부재 → 사용자 직접 입력 안내 ② 첫 키 401(invalid_api_key) → 리전 불일치/오타 안내 후 재입력, API 스모크 테스트 15/15 통과 확인 뒤 배치 시작.
+
+### 🕒 [2026-08-07 17:44] - VLM + V2 스모크 10판 완료 (게이트 ② 일치율 확보)
+
+- **변경 목적**: 플랜 최종 목표 구성(VLM + V2)의 배관 구축 및 첫 측정
+- **수정/추가된 파일**:
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (수정 — 공용 왕복 추출·방향 판정 경로·프롬프트)
+  - [V2VlmHintDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/V2VlmHintDriver.cs) (신규)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정 — VLM 힌트 출처·자세 고정·일치율 로그)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정 — V2 VLM 조립·메뉴)
+- **측정 결과 (스모크 10판, VLM + V2, 대본 픽업, 14.4분)**:
+  - 서빙 성공 **2/10**, 오배달 0/10, 실패 8판 전부 vla_timeout_exhausted — 오라클+V2(6/10) 대비 하락, 원인은 모델이 아니라 **VLM 힌트** (§5.3 변수 분리 원칙이 작동)
+  - 게이트 ② 일치율: 시도별 약 70~85% (예: 4/7, 6/7, 5/7, 6/6). **불일치의 지배 유형 = "oracle center ↔ VLM not_visible"** — 배지가 프레임 상단에서 잘려 번호 판독 실패로 추정 (§2.3 pitch 10° 문제와 동일 시그니처, 미확정)
+  - 성공 2판의 공통점: VLM이 초반에 center를 답하자 즉시 발화 — 방향이 오면 모델은 서빙할 수 있다
+  - VLM 왕복 평균 1,141ms, 총 321요청 / 토큰 124,511 (판당 약 1.2만)
+- **다음 후보**: ① `_debugDumpFrames`로 VLM 수신 프레임 실물 확인(§2.5 원칙) ② 핸드오프 pitch 0° 스모크(§8-4)

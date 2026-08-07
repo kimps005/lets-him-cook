@@ -65,6 +65,14 @@ namespace Scripts.ServeMode.Demo
         [Tooltip("실제 관측 화면을 VLM에 보내 고객 관련 FSM 전이를 결정한다.")]
         [SerializeField] private TeleopEvalVlmFsmDriver _fsmDriver;
 
+        [Tooltip("V2 힌트 지시문 모드 — FSM/VLM 대신 oracle 방향을 VISUAL_HINT로 공급한다 " +
+                 "(plan_v2_track §5.3 '오라클 + V2' 기준선 측정용). 켜면 FSM 드라이버 없이 동작한다.")]
+        [SerializeField] private bool _v2OracleHintMode;
+
+        [Tooltip("V2 힌트 모드의 힌트 출처를 VLM으로 바꾼다 — 연결하면 서빙 시도에서 oracle 대신 " +
+                 "VLM 방향 판정을 쓴다 (plan §4.2, 최종 목표 구성). 비우면 oracle 유지.")]
+        [SerializeField] private V2VlmHintDriver _v2VlmDriver;
+
         [Tooltip("VLM 관측 및 픽업 진단용 카메라 — VLA가 보는 프레임과 같아야 한다. AICameraRig가 붙어 있어야 한다.")]
         [SerializeField] private UnityEngine.Camera _hintCamera;
 
@@ -280,11 +288,16 @@ namespace Scripts.ServeMode.Demo
 
             // StopCoroutine은 finally를 실행하지 않으므로(러너 AbortRollout과 같은 이유)
             // 남은 소유권을 여기서 직접 정리한다 — 추론·이동 입력·디버그 조작 억제.
-            if (_policy != null && _policy.IsRunning)
+            if (_policy != null)
             {
-                _policy.StopInference();
+                _policy.ActionsSuspended = false;
+                if (_policy.IsRunning)
+                {
+                    _policy.StopInference();
+                }
             }
             _fsmDriver?.EndRollout();
+            _v2VlmDriver?.EndRollout();
 
             if (_movement != null)
             {
@@ -306,7 +319,7 @@ namespace Scripts.ServeMode.Demo
 
             if (_movement == null) { error = "AI_Movement(정책 리그) 미발견"; return false; }
             if (_policy == null) { error = "VlaInferenceClient 미연결"; return false; }
-            if (_fsmDriver == null) { error = "VLM FSM 드라이버 미연결"; return false; }
+            if (!_v2OracleHintMode && _fsmDriver == null) { error = "VLM FSM 드라이버 미연결"; return false; }
             if (_policy.IsRunning) { error = "이미 추론이 구동 중입니다"; return false; }
             if (_hintCamera == null) { error = "VLM 관측 카메라 미연결"; return false; }
 
@@ -327,9 +340,10 @@ namespace Scripts.ServeMode.Demo
 
         // ──────────────────────────── NavMesh ────────────────────────────
 
-        // ⚠️ 아래 세 상수가 정의하는 "홀 박스"는 2026-08-07 영역 비용 전환 이후
-        // **베이크 경계가 아니라 저비용(정상 통행) 영역의 경계**다. 산출식은 그대로 두고
-        // 역할만 바뀌었다 — 박스 바깥도 굽되 고비용 영역으로 칠한다(EnsureNavMeshBaked 참조).
+        // 아래 세 상수가 정의하는 "홀 박스"가 곧 **베이크 경계**다 (2026-08-07 홀 전용 회귀).
+        // 한때 전역 베이크 + 홀 밖 고비용 영역 방식을 썼으나(주방 진입 시 복구 경로 확보 목적),
+        // 주방·매장 밖에 메시가 깔리는 것 자체가 요구사항 위반이라 홀 전용으로 되돌렸다.
+        // 리그가 VLA 창에 홀 밖으로 나가면 대본 이동이 실패하며, 배치의 RecoverActorToHome이 복구한다.
 
         /// <summary>홀 박스의 XZ 여유(미터) — 벽은 물리 콜라이더가 막아주므로 박스가 벽을 넘어도
         /// 무해하고, 실제 누출구는 주방·출입문 방향뿐이라 그 두 면만 절단면이 책임진다.
@@ -344,30 +358,8 @@ namespace Scripts.ServeMode.Demo
         /// 절단면이 z≈0.5로 전면 벽(z=0) 안쪽·출입문 문턱(z=1.2) 직전이라 길로는 안 샌다.</summary>
         private const float ENTRANCE_CUT_SLACK = 3.5f;
 
-        // ── 영역 비용 방식 (2026-08-07) ──
-
-        /// <summary>홀 박스 바깥으로 더 굽는 여유(미터). 주방(리그 시작점 z≈23.3)과 매장 앞
-        /// 인도를 삼킬 만큼 잡는다 — 모델이 걸어 들어갈 수 있는 곳은 전부 걷기 영역이어야
-        /// "출발점이 메시 밖"이 원천 소멸한다.</summary>
-        private const float OUTSIDE_BAKE_MARGIN = 15f;
-
-        /// <summary>고비용 영역 인덱스 — NavMeshAreas.asset의 미사용 슬롯(3~31) 중 첫 칸.
-        /// 이름은 비어 있지만 인덱스로 쓰는 데는 지장이 없다. 비용은 런타임에만 부여하므로
-        /// (NavMesh.SetAreaCost) 프로젝트 설정 에셋은 건드리지 않는다.</summary>
-        private const int COSTLY_AREA = 3;
-
-        /// <summary>고비용 영역의 통행 비용 배수. 홀 최장 동선(~25m)보다 이 영역 1m 횡단이
-        /// 비싸면 A*가 지름길로 고를 일이 없다 — 100이면 충분하고도 남는다.</summary>
-        private const float COSTLY_AREA_COST = 100f;
-
-        /// <summary>고비용 볼륨의 높이(미터) — 베이크 볼륨 높이 1m를 여유 있게 감싼다.</summary>
-        private const float COST_VOLUME_HEIGHT = 4f;
-
-        /// <summary>정상 통행(홀) 영역만 인정하는 마스크 — **목적지·후보 지점** 샘플링에 쓴다.
-        /// 전역 베이크 이후 AllAreas로 샘플링하면 벽 너머·주방·테이블 뒤에 스냅될 수 있어,
-        /// 종전 "홀 밖은 볼륨 밖이라 자연히 걸러진다"는 성질을 이 마스크가 대신 보장한다.
-        /// 반대로 **출발점** 샘플링은 AllAreas여야 한다 — 고비용 영역에 서 있어도 걸어 나올
-        /// 경로가 나와야 하기 때문이다.</summary>
+        /// <summary>홀(걷기 기본) 영역 마스크 — 목적지·후보 지점 샘플링에 쓴다. 홀 전용 베이크에서는
+        /// 모든 메시가 이 영역이라 AllAreas와 사실상 같지만, 호출 규약을 흔들지 않으려 유지한다.</summary>
         private const int HALL_AREA_MASK = 1 << 0;
 
         /// <summary>길 방향 판별용 가로등 프랍 접두사 — DayNightVisuals의 자동 탐색 규약과 동일.</summary>
@@ -377,18 +369,15 @@ namespace Scripts.ServeMode.Demo
         /// 런타임 베이크 — 물리 콜라이더 기준. 손님이 스폰되기 전(데모 시작 시점)에
         /// 한 번만 굽는다: 움직이는 손님 콜라이더가 베이크에 섞이면 그 자리가 영구 구멍이 된다.
         ///
-        /// **영역 비용 방식** (2026-08-07 전환). 종전에는 홀 박스만 굽고 주방·매장 밖은
-        /// 아예 안 깔았는데, 그러면 모델이 서빙 중 주방으로 걸어 들어간 순간 "출발점이 걷기
-        /// 영역 밖"이 되어 경로 계산이 죽고 순간이동으로 복구할 수밖에 없었다. 지금은
-        ///   ① 홀 박스보다 넓게(주방·매장 앞까지) 굽고,
-        ///   ② 홀 박스 **바깥 전체**를 고비용 영역(COSTLY_AREA)으로 칠한다.
-        /// 결과: 평소 경로는 비용 때문에 홀을 벗어나지 않고(문틀 끼임 방지 성질 유지),
-        /// 어쩌다 밖에 있어도 걸어서 돌아올 경로가 항상 존재한다.
+        /// **홀 전용 베이크** (2026-08-07 회귀). 볼륨 = 홀 박스(좌석 + 대기 지점 + 여유)에서
+        /// 주방·출입문 방향을 절단면으로 자른 범위. 주방·매장 밖에는 메시를 아예 깔지 않는다 —
+        /// 리그가 홀 밖에 서면 경로 계산이 실패하지만, 그 복구는 배치의 RecoverActorToHome이 맡는다.
+        /// (한때 전역 베이크 + 고비용 영역 방식으로 이 실패를 없앴으나, 홀 밖 메시 자체가
+        /// 요구사항 위반이라 되돌렸다 — 클래스 상단 홀 박스 상수 주석 참조.)
         ///
         /// 볼륨 **높이 1m는 그대로 유지**한다 — 이건 절약이 아니라 테이블 상판(~0.75m)·
         /// 배선대 상판(~0.9m)을 걷기 영역에서 빼는 장치다. 씬 전역(CollectObjects.All)으로
         /// 바꾸면 천장고가 충분한 실내에서 상판이 걷기 섬(island)이 되어 경로가 상판을 탄다.
-        /// 그래서 확장은 **XZ 방향으로만** 한다.
         /// </summary>
         private void EnsureNavMeshBaked()
         {
@@ -492,75 +481,23 @@ namespace Scripts.ServeMode.Demo
                 Debug.LogWarning("[DemoServeDirector] 베이크 진단 — Seat을 하나도 찾지 못해 절단 없이 굽습니다.");
             }
 
-            // 실제 베이크 범위 = 홀 박스 + 바깥 여유. XZ만 넓히고 높이는 손대지 않는다.
-            Bounds bake = hall;
-            bake.Expand(new Vector3(OUTSIDE_BAKE_MARGIN * 2f, 0f, OUTSIDE_BAKE_MARGIN * 2f));
-
             // 바닥 기준 y — 볼륨 높이 1m(±0.5m)로 바닥은 포함하되 상판류는 상단 밖으로 밀어낸다.
             float floorY = _movement.transform.position.y;
 
-            // 고비용 영역 칠하기는 **베이크 전에** 끝나야 한다 — NavMeshModifierVolume은
-            // BuildNavMesh 시점에 수집되므로(AppendModifierVolumes) 순서가 뒤집히면 무효다.
-            CreateCostVolumes(hall, bake, floorY);
-            NavMesh.SetAreaCost(COSTLY_AREA, COSTLY_AREA_COST);
-
             var surfaceObject = new GameObject("DemoNavMeshSurface");
-            surfaceObject.transform.position = new Vector3(bake.center.x, floorY, bake.center.z);
+            surfaceObject.transform.position = new Vector3(hall.center.x, floorY, hall.center.z);
 
             _surface = surfaceObject.AddComponent<NavMeshSurface>();
             _surface.collectObjects = CollectObjects.Volume;
             _surface.center = Vector3.zero;
-            _surface.size = new Vector3(bake.size.x, 1f, bake.size.z);
+            _surface.size = new Vector3(hall.size.x, 1f, hall.size.z);
             _surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
 
             float started = Time.realtimeSinceStartup;
             _surface.BuildNavMesh();
-            Debug.Log($"[DemoServeDirector] NavMesh 영역 비용 베이크 완료 ({Time.realtimeSinceStartup - started:F2}초) — " +
-                      $"베이크 x[{bake.min.x:F1}..{bake.max.x:F1}] z[{bake.min.z:F1}..{bake.max.z:F1}], " +
-                      $"저비용 홀 x[{hall.min.x:F1}..{hall.max.x:F1}] z[{hall.min.z:F1}..{hall.max.z:F1}], " +
-                      $"바깥은 area {COSTLY_AREA} 비용 {COSTLY_AREA_COST:F0}배. " +
-                      "기대값: 주방(z>14)·길(z<0)이 베이크 범위 안에 들어오되 고비용으로 칠해졌을 것.");
-        }
-
-        /// <summary>
-        /// 홀 박스 **바깥**(= 베이크 볼륨 − 홀 박스)을 고비용 영역으로 칠한다.
-        ///
-        /// 축정렬 박스끼리의 차집합이므로 슬래브 4장(−x / +x / −z / +z)으로 빈틈없이 덮인다.
-        /// 반대 설계(surface.defaultArea를 고비용으로 두고 홀만 Walkable 볼륨으로 되돌리기)를
-        /// 쓰지 않은 이유: NavMeshModifierVolume이 문서로 보장하는 우선순위는 "값이 큰 area가
-        /// 이긴다"뿐이라 area 0 볼륨이 기본값을 덮어쓴다는 보장이 없다. 3 > 0 방향만 안전하다.
-        /// </summary>
-        private static void CreateCostVolumes(Bounds hall, Bounds bake, float floorY)
-        {
-            var root = new GameObject("DemoNavMeshCostVolumes");
-
-            // 좌우 슬래브가 z 전 구간을 맡고, 앞뒤 슬래브는 홀의 x 구간만 맡는다 (모서리 중복 방지).
-            AddCostVolume(root.transform, floorY, bake.min.x, hall.min.x, bake.min.z, bake.max.z);
-            AddCostVolume(root.transform, floorY, hall.max.x, bake.max.x, bake.min.z, bake.max.z);
-            AddCostVolume(root.transform, floorY, hall.min.x, hall.max.x, bake.min.z, hall.min.z);
-            AddCostVolume(root.transform, floorY, hall.min.x, hall.max.x, hall.max.z, bake.max.z);
-        }
-
-        /// <summary>XZ 사각형 하나를 고비용 영역 볼륨으로 세운다. 두께가 없으면 만들지 않는다.</summary>
-        private static void AddCostVolume(Transform parent, float floorY,
-            float minX, float maxX, float minZ, float maxZ)
-        {
-            float sizeX = maxX - minX;
-            float sizeZ = maxZ - minZ;
-            if (sizeX <= 0.01f || sizeZ <= 0.01f)
-            {
-                return;   // 홀 박스가 베이크 볼륨 면에 붙어 있는 경우 — 칠할 것이 없다
-            }
-
-            var volumeObject = new GameObject("CostVolume");
-            volumeObject.transform.SetParent(parent, false);
-            volumeObject.transform.position = new Vector3(
-                (minX + maxX) * 0.5f, floorY, (minZ + maxZ) * 0.5f);
-
-            var volume = volumeObject.AddComponent<NavMeshModifierVolume>();
-            volume.center = Vector3.zero;
-            volume.size = new Vector3(sizeX, COST_VOLUME_HEIGHT, sizeZ);
-            volume.area = COSTLY_AREA;
+            Debug.Log($"[DemoServeDirector] NavMesh 홀 전용 베이크 완료 ({Time.realtimeSinceStartup - started:F2}초) — " +
+                      $"x[{hall.min.x:F1}..{hall.max.x:F1}] z[{hall.min.z:F1}..{hall.max.z:F1}]. " +
+                      "기대값: 주방(절단면 뒤)·매장 밖에는 메시가 없어야 한다.");
         }
 
         /// <summary>
@@ -620,7 +557,8 @@ namespace Scripts.ServeMode.Demo
             {
                 // 식사를 마친 빈 트레이를 우선 처리한다. 후보 선택은 작업 디스패치용일 뿐,
                 // 좌표·좌석·Transform은 VLM/FSM/VLA에 전달하지 않는다.
-                if (TryGetCollectibleEmptyTray(out ServingTray emptyTray))
+                // V2 힌트 모드에서는 건너뛴다 — 수거 지시문(COLLECT 계열)이 FSM/VLM 전용이다.
+                if (!_v2OracleHintMode && TryGetCollectibleEmptyTray(out ServingTray emptyTray))
                 {
                     yield return CollectEmptyTrayCycle(emptyTray);
                     continue;
@@ -1059,8 +997,7 @@ namespace Scripts.ServeMode.Demo
                     matStand.y,
                     matStand.z + Mathf.Sin(angle) * radius);
 
-                // 홀 NavMesh 위의 지점만 채택한다 — 벽 너머·주방은 고비용 영역이라 마스크가 거른다
-                // (영역 비용 전환 전에는 "볼륨 밖"이라는 성질이 같은 역할을 했다).
+                // 홀 NavMesh 위의 지점만 채택한다 — 홀 전용 베이크라 벽 너머·주방은 메시가 없어 걸러진다.
                 if (NavMesh.SamplePosition(candidate, out NavMeshHit hit, 0.6f, HALL_AREA_MASK))
                 {
                     start = hit.position;
@@ -1093,10 +1030,29 @@ namespace Scripts.ServeMode.Demo
             }
 
             // 시작 자세는 ApplyRandomPickupStart가 이미 랜덤화했다 — 여기서 조준해 주지 않는다.
+            //
+            // 지시문 규약은 서빙 시도(RunVlaAttempt)와 동일하게 갈린다:
+            //   FSM 모드 : TASK_STAGE=ACQUIRE_SERVING_TRAY + 오라클 결과(라벨러 규약상 항상 UNCLEAR).
+            //   V2  모드 : 트레이 방향 oracle을 VISUAL_HINT로 — 학습 라벨러가 획득 단계의 힌트
+            //             조준 대상을 트레이로 삼았으므로(러너 ComputeOracleHint와 동일) 분포 안이다.
             Transform trayTransform = tray.transform;
             string pickupOracleResult = ResolvePickupOracleResult();
-            if (!_policy.TrySetInstruction(
-                    BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, pickupOracleResult)))
+            string lastHint = null;
+            string initialInstruction;
+            if (_v2OracleHintMode)
+            {
+                lastHint = ServeModeOracleHint.ComputeVisibleDirection(
+                    _hintCamera, trayTransform, TRAY_AIM_HEIGHT);
+                initialInstruction = string.Format(
+                    ServeModeOracleHint.TEMPLATE, order.Number, lastHint);
+            }
+            else
+            {
+                initialInstruction = BuildFsmInstruction(
+                    order.Number, STAGE_ACQUIRE_TRAY, pickupOracleResult);
+            }
+
+            if (!_policy.TrySetInstruction(initialInstruction))
             {
                 _cameraRig.ExternalPitchControl = false;
                 Debug.LogWarning("[DemoServeDirector] 픽업 지시문 설정 실패 — 대본 폴백으로 넘어갑니다.");
@@ -1140,13 +1096,25 @@ namespace Scripts.ServeMode.Demo
                     else if (direction == "right") dirRight++;
                     else dirNotVisible++;
 
-                    string current = ResolvePickupOracleResult();
-                    if (current == RESULT_CONFIRMED) { confirmedTicks++; } else { unclearTicks++; }
-                    if (current != lastResult)
+                    if (_v2OracleHintMode)
                     {
-                        _policy.TrySetInstruction(
-                            BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, current));
-                        lastResult = current;
+                        if (direction != lastHint)
+                        {
+                            _policy.TrySetInstruction(
+                                string.Format(ServeModeOracleHint.TEMPLATE, order.Number, direction));
+                            lastHint = direction;
+                        }
+                    }
+                    else
+                    {
+                        string current = ResolvePickupOracleResult();
+                        if (current == RESULT_CONFIRMED) { confirmedTicks++; } else { unclearTicks++; }
+                        if (current != lastResult)
+                        {
+                            _policy.TrySetInstruction(
+                                BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, current));
+                            lastResult = current;
+                        }
                     }
 
                     yield return null;
@@ -1156,8 +1124,10 @@ namespace Scripts.ServeMode.Demo
             {
                 Debug.Log($"[DemoServeDirector] 픽업 시도 종료 — 사유={endReason}, " +
                           $"발화={_policy.InteractFireCount - firesBefore}회, " +
-                          $"오라클(확정/미확정)={confirmedTicks}/{unclearTicks}틱" +
-                          $"{(_pickupOracleFixedConfirmed ? "(고정 확정)" : "")}, " +
+                          (_v2OracleHintMode
+                              ? $"힌트=VISUAL_HINT={lastHint}, "
+                              : $"오라클(확정/미확정)={confirmedTicks}/{unclearTicks}틱" +
+                                $"{(_pickupOracleFixedConfirmed ? "(고정 확정)" : "")}, ") +
                           $"트레이 방향(L/C/R/NV)={dirLeft}/{dirCenter}/{dirRight}/{dirNotVisible}, " +
                           $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
                 _policy.StopInference();   // ExternalPitchControl은 StopInference가 반환한다
@@ -1190,9 +1160,46 @@ namespace Scripts.ServeMode.Demo
             _cameraRig.ExternalPitchControl = true;   // 마우스가 초기 pitch를 덮어쓰지 않게 선점
             _cameraRig.ApplyPitchDelta(-_handoffPitchDownDegrees - _cameraRig.PitchDegrees);
 
-            // Unity의 고객 Transform은 초기 연출 자세에만 쓴다. 여기서부터 FSM은 고객 객체·거리·
-            // 가시성 정답을 받지 않고, VLM이 실제 관측 화면에서 번호와 상호작용 준비 상태를 판정한다.
-            if (!_fsmDriver.TryBeginRollout(order.Number, out string fsmError))
+            // 지시문 공급 시작 — 두 규약은 배타다 (러너와 동일한 이유: 서로 덮어쓰면 전 관측이 반려된다).
+            //   FSM 모드      : VLM 드라이버가 실제 관측 화면에서 번호·준비 상태를 판정해 지시문을 만든다.
+            //   V2 oracle 모드: oracle 방향을 VISUAL_HINT로 합성한다 — 지연 0이라 자세 고정 대기가 불필요하다.
+            //   V2 VLM  모드  : V2VlmHintDriver가 VLM 방향 판정을 캐시하고, 여기서 지시문에 합성한다.
+            //                  첫 판정 전에는 unavailable — "힌트 부재"의 학습 분포 내 표현이다(§4.7).
+            string lastHint = null;
+            bool v2VlmHint = _v2OracleHintMode && _v2VlmDriver != null;
+            if (_v2OracleHintMode)
+            {
+                if (v2VlmHint)
+                {
+                    // 일치율(게이트 ②)의 기준 oracle은 요청 발사 순간의 화면 기하다.
+                    if (!_v2VlmDriver.TryBeginRollout(
+                            order.Number,
+                            () => ComputeCustomerHint(order.Customer),
+                            out string vlmError))
+                    {
+                        _cameraRig.ExternalPitchControl = false;
+                        Debug.LogWarning("[DemoServeDirector] V2 VLM 힌트 시작 실패: " + vlmError);
+                        onDone(false);
+                        yield break;
+                    }
+                    lastHint = ServeModeOracleHint.UNAVAILABLE;
+                }
+                else
+                {
+                    lastHint = ComputeCustomerHint(customer);
+                }
+
+                if (!_policy.TrySetInstruction(
+                        string.Format(ServeModeOracleHint.TEMPLATE, order.Number, lastHint)))
+                {
+                    _v2VlmDriver?.EndRollout();
+                    _cameraRig.ExternalPitchControl = false;
+                    Debug.LogWarning("[DemoServeDirector] V2 힌트 지시문 설정 실패.");
+                    onDone(false);
+                    yield break;
+                }
+            }
+            else if (!_fsmDriver.TryBeginRollout(order.Number, out string fsmError))
             {
                 _cameraRig.ExternalPitchControl = false;
                 Debug.LogWarning("[DemoServeDirector] VLM-FSM 시작 실패: " + fsmError);
@@ -1202,10 +1209,31 @@ namespace Scripts.ServeMode.Demo
 
             bool served = false;
             int firesBefore = _policy.InteractFireCount;
+            // 힌트 분포 집계 (V2 모드 진단) — 러너의 hintStats와 같은 취지로, 타임아웃 판에서
+            // "타깃이 화면에 있긴 했는가"를 가른다.
+            int hintLeft = 0, hintCenter = 0, hintRight = 0, hintNotVisible = 0;
             string endReason = "timeout";
             try
             {
                 _policy.StartInference();
+
+                // 자세 고정 (plan §4.3) — 첫 VLM 판정이 올 때까지 행동 적용만 보류한다(상한 4초).
+                // VLM 왕복 1~2초 동안 모델이 움직이면 핸드오프가 잡아준 구도가 무너져, VLM이
+                // 손님 등 뒤나 벽을 찍은 프레임을 판정하게 된다(FSM 트랙 실물 확인).
+                // 창 타이머는 해제 **후** 시작한다 — 대기를 창 시간에서 빼지 않는다.
+                if (v2VlmHint)
+                {
+                    _policy.ActionsSuspended = true;
+                    float freezeDeadline = Time.unscaledTime + 4f;
+                    while (!_v2VlmDriver.HasDirection &&
+                           !_v2VlmDriver.HasFatalVlmError &&
+                           Time.unscaledTime < freezeDeadline)
+                    {
+                        _v2VlmDriver.Tick();
+                        yield return null;
+                    }
+                    _policy.ActionsSuspended = false;
+                }
 
                 float started = Time.time;
                 while (Time.time - started < _vlaTimeoutSeconds)
@@ -1232,14 +1260,53 @@ namespace Scripts.ServeMode.Demo
                         break;
                     }
 
-                    _fsmDriver.Tick(
-                        _movement.HeldItem != null &&
-                        _movement.HeldItem.GetComponent<ServingTray>() != null);
-
-                    if (_fsmDriver.HasFatalVlmError)
+                    if (_v2OracleHintMode)
                     {
-                        endReason = "vlm_fatal";
-                        break;
+                        // 분포 집계는 힌트 출처와 무관하게 **oracle 기준**으로 남긴다 —
+                        // "타깃이 화면에 있긴 했는가"의 진단이고, VLM 지표는 드라이버가 따로 센다.
+                        string oracleNow = ComputeCustomerHint(order.Customer);
+                        if (oracleNow == "left") hintLeft++;
+                        else if (oracleNow == "center") hintCenter++;
+                        else if (oracleNow == "right") hintRight++;
+                        else hintNotVisible++;
+
+                        string hint;
+                        if (v2VlmHint)
+                        {
+                            _v2VlmDriver.Tick();
+                            if (_v2VlmDriver.HasFatalVlmError)
+                            {
+                                endReason = "vlm_fatal";
+                                break;
+                            }
+                            hint = _v2VlmDriver.HasDirection
+                                ? _v2VlmDriver.LastDirection
+                                : ServeModeOracleHint.UNAVAILABLE;
+                        }
+                        else
+                        {
+                            hint = oracleNow;
+                        }
+
+                        // 값이 바뀔 때만 지시문을 재조립한다(러너와 동일 패턴).
+                        if (hint != lastHint)
+                        {
+                            _policy.TrySetInstruction(
+                                string.Format(ServeModeOracleHint.TEMPLATE, order.Number, hint));
+                            lastHint = hint;
+                        }
+                    }
+                    else
+                    {
+                        _fsmDriver.Tick(
+                            _movement.HeldItem != null &&
+                            _movement.HeldItem.GetComponent<ServingTray>() != null);
+
+                        if (_fsmDriver.HasFatalVlmError)
+                        {
+                            endReason = "vlm_fatal";
+                            break;
+                        }
                     }
 
                     yield return null;
@@ -1247,17 +1314,54 @@ namespace Scripts.ServeMode.Demo
             }
             finally
             {
-                // 진단: 이 시도에서 VLM이 만든 최종 FSM 지시문과 VLA 발화를 함께 남긴다.
-                Debug.Log($"[DemoServeDirector] VLA 시도 종료 — 사유={endReason}, " +
-                          $"발화={_policy.InteractFireCount - firesBefore}회, " +
-                          $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
-                          $"VLM=\"{_fsmDriver.LastVlmStatus}\", " +
-                          $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
-                _fsmDriver.EndRollout();
+                // 자세 고정이 예외·중단으로 안 풀린 채 남으면 다음 시도가 통째로 정지한다.
+                _policy.ActionsSuspended = false;
+
+                // 진단: 이 시도의 최종 지시문 상태와 VLA 발화를 함께 남긴다.
+                if (_v2OracleHintMode)
+                {
+                    // 게이트 ②(§5.1): VLM 판정과 oracle의 일치율. 낮으면 프롬프트를 고쳐야 한다.
+                    string vlmSummary = v2VlmHint
+                        ? $"VLM 판정={_v2VlmDriver.JudgedCount}회(실패 {_v2VlmDriver.FailureCount}), " +
+                          $"오라클 일치={_v2VlmDriver.AgreedCount}/{_v2VlmDriver.JudgedCount}, " +
+                          $"평균지연={_v2VlmDriver.Vlm.AverageLatencyMs:F0}ms, " +
+                          $"누적토큰={_v2VlmDriver.Vlm.TotalTokens}, "
+                        : string.Empty;
+                    Debug.Log($"[DemoServeDirector] VLA 시도 종료 — 사유={endReason}, " +
+                              $"발화={_policy.InteractFireCount - firesBefore}회, " +
+                              $"힌트=VISUAL_HINT={lastHint}, {vlmSummary}" +
+                              $"오라클분포(L/C/R/NV)={hintLeft}/{hintCenter}/{hintRight}/{hintNotVisible}틱, " +
+                              $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
+                    if (v2VlmHint)
+                    {
+                        _v2VlmDriver.EndRollout();
+                    }
+                }
+                else
+                {
+                    Debug.Log($"[DemoServeDirector] VLA 시도 종료 — 사유={endReason}, " +
+                              $"발화={_policy.InteractFireCount - firesBefore}회, " +
+                              $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
+                              $"VLM=\"{_fsmDriver.LastVlmStatus}\", " +
+                              $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
+                    _fsmDriver.EndRollout();
+                }
                 _policy.StopInference();
             }
 
             onDone(served);
+        }
+
+        /// <summary>
+        /// V2 힌트 — 손님 조준 oracle 방향. 판정 기하는 러너·레코더와 단일 출처
+        /// (<see cref="ServeModeOracleHint"/>)를 공유해야 학습 때의 힌트 의미와 같다.
+        /// </summary>
+        private string ComputeCustomerHint(Customer customer)
+        {
+            return customer != null
+                ? ServeModeOracleHint.ComputeVisibleDirection(
+                    _hintCamera, customer.transform, ServeModeOracleHint.CUSTOMER_AIM_HEIGHT)
+                : ServeModeOracleHint.NOT_VISIBLE;
         }
 
         // ──────────────────────────── 대본 주행 (NavMesh 경로 + AI_Movement) ────────────────────────────
@@ -1270,18 +1374,16 @@ namespace Scripts.ServeMode.Demo
         {
             Transform rig = _movement.transform;
 
-            // 출발점 점검 — 영역 비용 전환(2026-08-07) 이후 주방·매장 밖까지 걷기 영역이라
-            // "출발점이 메시 밖"은 원칙적으로 나오지 않는다. 종전의 순간이동 복구는 제거했다:
-            // 고비용 영역에 서 있어도 CalculatePath(AllAreas)가 걸어 나올 경로를 돌려주기 때문이다.
-            // 이 경고가 찍힌다면 베이크 볼륨이 모자란 것이므로 진단 신호로만 남긴다.
+            // 출발점 점검 — 홀 전용 베이크라 리그가 홀 밖(주방 등)에 서 있으면 메시 밖이다.
+            // 그 경우 아래 경로 계산이 실패해 onDone(false)로 끝나고, 복구(시작점 순간이동)는
+            // 배치의 RecoverActorToHome이 맡는다. 여기서는 진단 경고만 남긴다.
             if (!NavMesh.SamplePosition(rig.position, out _, 1f, NavMesh.AllAreas))
             {
                 Debug.LogWarning($"[DemoServeDirector] 출발점이 NavMesh 밖 ({rig.position:F1}) — " +
-                                 "OUTSIDE_BAKE_MARGIN 확대 검토 필요.");
+                                 "리그가 홀 밖에 있습니다. 경로 실패 시 배치가 시작점으로 복구합니다.");
             }
 
-            // 목적지는 **홀 영역만** 인정한다 — 전역 베이크 이후로는 AllAreas로 스냅하면
-            // 벽 너머·주방에 붙을 수 있어, 종전 "볼륨 밖이라 자연히 걸러진다"를 마스크가 대신한다.
+            // 목적지를 홀 메시 위로 스냅한다 — 홀 전용 베이크라 홀 밖 목적지는 여기서 걸러진다.
             if (!TrySampleOnNavMesh(destination, out Vector3 goal, HALL_AREA_MASK))
             {
                 Debug.LogWarning($"[DemoServeDirector] 목적지 {destination:F1} 근처에 NavMesh가 없습니다.");
@@ -1309,7 +1411,7 @@ namespace Scripts.ServeMode.Demo
                 if (Time.time - lastRepath > _repathIntervalSeconds)
                 {
                     lastRepath = Time.time;
-                    // 출발점만은 AllAreas — 고비용 영역에 서 있어도 경로가 나와야 한다.
+                    // 출발점은 AllAreas로 스냅한다 (홀 전용 베이크에서는 HALL_AREA_MASK와 사실상 동일).
                     if (!TrySampleOnNavMesh(rig.position, out Vector3 from, NavMesh.AllAreas) ||
                         !NavMesh.CalculatePath(from, goal, NavMesh.AllAreas, _path) ||
                         _path.status == NavMeshPathStatus.PathInvalid ||

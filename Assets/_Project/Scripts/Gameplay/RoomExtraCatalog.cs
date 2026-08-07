@@ -369,8 +369,10 @@ namespace Gameplay
         private static void BuildPetBed()
         {
             GameObject bed = NewTemplate("Pet_Bed");
-            AddPart(bed, PrimitiveType.Cylinder, new Vector3(0f, 0.06f, 0f), new Vector3(0.62f, 0.06f, 0.62f), new Color(0.42f, 0.38f, 0.48f)); // 테두리
-            AddPart(bed, PrimitiveType.Cylinder, new Vector3(0f, 0.1f, 0f), new Vector3(0.5f, 0.03f, 0.5f), new Color(0.68f, 0.64f, 0.74f));    // 쿠션
+            // 펫 몸 전장(코기 기준 월드 ~1.17m)이 쿠션 안에 들어오도록 지름을 잡는다 —
+            // 작으면 옆으로 누운 몸이 침대 밖으로 삐져나와 "침대 옆에서 자는" 것처럼 보인다
+            AddPart(bed, PrimitiveType.Cylinder, new Vector3(0f, 0.06f, 0f), new Vector3(0.85f, 0.06f, 0.85f), new Color(0.42f, 0.38f, 0.48f)); // 테두리
+            AddPart(bed, PrimitiveType.Cylinder, new Vector3(0f, 0.1f, 0f), new Vector3(0.72f, 0.03f, 0.72f), new Color(0.68f, 0.64f, 0.74f));   // 쿠션
         }
 
         /// <summary>창문 키트 (손에 드는 자재) — 실제 시공은 RoomDecor가 벽을 뚫어 수행한다.</summary>

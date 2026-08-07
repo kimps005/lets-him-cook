@@ -118,7 +118,7 @@ namespace Scripts
 
             // 빈손 F(완성된 버거/트레이/맨 위 층 줍기)는 Player_ItemPickup의 에임 줍기가 담당한다
             // 레시피 북이 펼쳐진 동안에는 F 상호작용을 받지 않는다
-            if (_itemPickup == null || !_itemPickup.IsHoldingItem || !Input.GetKeyDown(_interactKey) ||
+            if (_itemPickup == null || !_itemPickup.IsHoldingItem || !Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) ||
                 Gameplay.RecipeBookUI.IsBookOpen)
             {
                 return;

@@ -161,7 +161,8 @@ namespace Scripts
             //  - 레시피 북이 펼쳐져 있을 때
             //  - 방에서 가구를 배치 중일 때 — F는 배치 몫이다
             //  - 이번 프레임의 F를 이미 방 꾸미기가 소비했을 때 — 방금 놓은 가구를 도로 집는 것을 막는다
-            if (Input.GetKeyDown(_pickupKey) &&
+            if (Input.GetKeyDown(KeyBindings.ResolveInteract(_pickupKey)) &&
+                !Player_Sitting.ConsumedThisFrame &&
                 !Gameplay.RecipeBookUI.IsBookOpen &&
                 !Gameplay.RoomDecor.IsPlacingFurniture &&
                 !Gameplay.RoomDecor.InteractConsumedThisFrame)
@@ -187,7 +188,7 @@ namespace Scripts
                 return;
             }
 
-            if (Input.GetKeyDown(_dropKey))
+            if (Input.GetKeyDown(KeyBindings.ResolveDrop(_dropKey)))
             {
                 DropHeldItem();
                 return;
@@ -231,6 +232,12 @@ namespace Scripts
         private void UpdatePickupCandidate()
         {
             _pickupCandidate = FindAimedItem();
+
+            // 배치형 가구·펫은 가구 키(B)로만 회수한다 — F 줍기 후보에서 제외 (RoomDecor 규약)
+            if (_pickupCandidate != null && Gameplay.RoomDecor.IsGhostPlaceable(_pickupCandidate.name))
+            {
+                _pickupCandidate = null;
+            }
 
             if (_heldSlotIndex < 0)
             {
@@ -341,7 +348,7 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 화면 중앙 레이가 급식 대상(사료 그릇 또는 펫)을 조준 중인지 판정한다.
+        /// 화면 중앙 레이가 급식 대상(사료 그릇)을 조준 중인지 판정한다.
         /// 사료를 든 F를 급식 처리(RoomDecor)에 양보할지 정하는 기준이다.
         /// </summary>
         private bool IsAimingAtFeedTarget()
@@ -357,10 +364,6 @@ namespace Scripts
                 return false;
             }
 
-            if (hit.collider.GetComponentInParent<Gameplay.Pet>() != null)
-            {
-                return true;
-            }
             PickupableItem aimedItem = hit.collider.GetComponentInParent<PickupableItem>();
             return aimedItem != null && aimedItem.name.StartsWith(Gameplay.RoomDecor.FOOD_BOWL_PREFIX);
         }

@@ -28,6 +28,10 @@ namespace Scripts.Camera
         [Header("수동 시점 전환")]
         [SerializeField] private KeyCode _toggleKey = KeyCode.B;
 
+        [Header("부감 시점 (침대 눕기 전용)")]
+        [Tooltip("누운 몸 위 몇 m에서 내려다볼지")]
+        [SerializeField] private float _overheadHeight = 5f;
+
         [Header("3인칭 오비탈 피치 설정")]
         [Tooltip("3인칭에서 상하 시점 회전의 중심이 되는 피벗 높이(플레이어 기준). 대략 어깨~머리 높이.")]
         [SerializeField] private float _thirdPersonPivotHeight = 1.6f;
@@ -45,14 +49,51 @@ namespace Scripts.Camera
         private Vector3 _emotionForwardCache;
         private float _pitch;
 
+        private bool _overheadView;          // 침대에 누운 동안의 부감 시점
+        private Vector3 _overheadFocus;      // 내려다볼 지점 (누운 몸 중심)
+        private Vector3 _overheadHeadDirection; // 머리가 향한 수평 방향 — 화면에서 몸이 세로로 서 보이게 하는 기준
+
         /// <summary>
-        /// 현재 1인칭 시점이 활성화된 상태인지 여부. (수동 3인칭도 아니고 감정표현 관찰 시점도 아닐 때)
+        /// 현재 1인칭 시점이 활성화된 상태인지 여부. (수동 3인칭도, 부감 시점도, 감정표현 관찰 시점도 아닐 때)
         /// 1인칭 전용 연출(들고 있는 손 표시 등)을 하는 외부 시스템이 구독한다.
         /// </summary>
-        public bool IsFirstPersonActive => !_manualThirdPerson && (_playerMovement == null || !_playerMovement.IsPerformingEmotion);
+        public bool IsFirstPersonActive => !_manualThirdPerson && !_overheadView
+            && (_playerMovement == null || !_playerMovement.IsPerformingEmotion);
+
+        /// <summary>
+        /// 침대에 누운 동안 쓰는 부감(위에서 내려다보기) 시점을 켜고 끈다.
+        /// 누우면 플레이어의 정면이 천장을 향하므로, 등 뒤를 따라가는 3인칭 앵커로는
+        /// 시점이 뒤집힌 것처럼 보인다 — 몸 위에서 수직으로 내려다보는 전용 포즈를 쓴다.
+        /// </summary>
+        /// <param name="enabled">켜기/끄기</param>
+        /// <param name="focusPoint">내려다볼 중심 지점 (보통 침대 위 몸 중심)</param>
+        /// <param name="headDirection">머리가 향한 수평 방향 — 화면 위쪽이 이 방향이 된다</param>
+        public void SetOverheadView(bool enabled, Vector3 focusPoint = default, Vector3 headDirection = default)
+        {
+            _overheadView = enabled;
+            if (!enabled)
+            {
+                return;
+            }
+
+            _overheadFocus = focusPoint;
+            Vector3 flat = headDirection;
+            flat.y = 0f;
+            // 머리 방향이 수직에 가까우면(정보 없음) 화면 기준 기본 축으로 대체한다
+            _overheadHeadDirection = flat.sqrMagnitude < 0.0001f ? Vector3.forward : flat.normalized;
+        }
 
         /// <summary>현재 플레이 카메라에 적용된 상하 회전각이다.</summary>
         public float PitchDegrees => _pitch;
+
+        /// <summary>
+        /// 외부 연출(침대 눕기 등)이 수동 3인칭 시점을 켜고 끈다 — B 토글과 같은 상태를 공유하므로
+        /// 몸 표시(Player_BodyVisibility)도 함께 전환된다.
+        /// </summary>
+        public void SetManualThirdPerson(bool enabled)
+        {
+            _manualThirdPerson = enabled;
+        }
 
         /// <summary>플레이 카메라가 허용하는 최소 상하 회전각이다.</summary>
         public float MinPitchDegrees => _minPitch;
@@ -110,6 +151,15 @@ namespace Scripts.Camera
         {
             if (_camera == null || _firstPersonAnchor == null || _manualThirdPersonAnchor == null || _playerMovement == null)
             {
+                return;
+            }
+
+            // 부감 시점(침대)은 마우스 피치·앵커와 무관하게 몸 바로 위에서 수직으로 내려다본다
+            if (_overheadView)
+            {
+                Vector3 overheadPosition = _overheadFocus + Vector3.up * _overheadHeight;
+                _camera.transform.SetPositionAndRotation(
+                    overheadPosition, Quaternion.LookRotation(Vector3.down, _overheadHeadDirection));
                 return;
             }
 

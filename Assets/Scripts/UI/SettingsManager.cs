@@ -275,11 +275,54 @@ namespace UI
 
         private void ApplyRebind(string action, KeyCode code)
         {
+            // 고정 조작 키(달리기 Shift, 점프 Space, 레시피북 Tab, 감정표현 G)와의 충돌도 거부한다
+            // (ESC는 리바인딩 취소 키라 여기까지 오지 않는다)
+            if (code == KeyCode.LeftShift || code == KeyCode.Space ||
+                code == KeyCode.Tab || code == KeyCode.G)
+            {
+                UpdateButtonText(action, PlayerPrefs.GetString("Key_" + action, GetDefaultKeyName(action)));
+                isRebinding = false;
+                currentRebindAction = null;
+                return;
+            }
+
+            // 중복 방지: 다른 액션에 이미 배정된 키면 거부하고 이전 키 표시로 되돌린다
+            for (int i = 0; i < KEY_ACTIONS.Length; i++)
+            {
+                if (KEY_ACTIONS[i] == action)
+                {
+                    continue;
+                }
+                string assigned = PlayerPrefs.GetString("Key_" + KEY_ACTIONS[i], KEY_DEFAULTS[i]);
+                if (assigned == code.ToString())
+                {
+                    UpdateButtonText(action, PlayerPrefs.GetString("Key_" + action, GetDefaultKeyName(action)));
+                    isRebinding = false;
+                    currentRebindAction = null;
+                    return;
+                }
+            }
+
             PlayerPrefs.SetString("Key_" + action, code.ToString());
             PlayerPrefs.Save();
+            // 게임플레이 입력부가 캐싱한 키를 즉시 갱신한다
+            Scripts.KeyBindings.Reload();
             UpdateButtonText(action, code.ToString());
             isRebinding = false;
             currentRebindAction = null;
+        }
+
+        /// <summary>액션명에 대응하는 기본 키 이름을 돌려준다 (KEY_ACTIONS/KEY_DEFAULTS 인덱스 짝).</summary>
+        private static string GetDefaultKeyName(string action)
+        {
+            for (int i = 0; i < KEY_ACTIONS.Length; i++)
+            {
+                if (KEY_ACTIONS[i] == action)
+                {
+                    return KEY_DEFAULTS[i];
+                }
+            }
+            return "";
         }
 
         private void UpdateButtonText(string action, string text)
@@ -592,6 +635,7 @@ namespace UI
                 UpdateButtonText(KEY_ACTIONS[i], KEY_DEFAULTS[i]);
             }
             PlayerPrefs.Save();
+            Scripts.KeyBindings.Reload();
         }
     }
 }

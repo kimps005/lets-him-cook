@@ -27,6 +27,10 @@ namespace Gameplay
             // 펫 전용 상태 — 펫이 아닌 가구는 0/false로 저장된다 (구 세이브도 기본값으로 안전)
             public int petHungryDays;
             public bool petFedToday;
+
+            // 구매 시 고른 색 (펫 침대/사료 그릇 등). 알파 0 = 색을 고르지 않음(기본색) —
+            // 이 필드가 없던 구 세이브도 기본값(알파 0)으로 안전하게 읽힌다
+            public Color tint = new Color(0f, 0f, 0f, 0f);
         }
 
         /// <summary>벽에 시공된 창문 하나의 상태 (세이브 포함).</summary>
@@ -39,6 +43,18 @@ namespace Gameplay
             public Color curtainColor = Color.white;
         }
 
+        /// <summary>
+        /// 태블릿 보관함에 사 둔 물건 하나 (아직 방에 놓지 않은 재고).
+        /// 실물 GameObject 없이 "무엇을 몇 개 샀는지"만 기록하고, 꺼낼 때 템플릿에서 복제한다.
+        /// </summary>
+        [System.Serializable]
+        public class StoredItem
+        {
+            public string prefabName;
+            // a <= 0 이면 색을 고르지 않은 품목 (PlacedFurniture.tint와 같은 규약)
+            public Color tint = new Color(0f, 0f, 0f, 0f);
+        }
+
         /// <summary>방 전체 저장 정보 (JsonUtility 직렬화 대상).</summary>
         [System.Serializable]
         public class RoomSaveData
@@ -46,6 +62,7 @@ namespace Gameplay
             public List<Color> wallColors = new List<Color>();
             public List<PlacedFurniture> furniture = new List<PlacedFurniture>();
             public List<WindowData> windows = new List<WindowData>();
+            public List<StoredItem> storage = new List<StoredItem>();
             public int expandLevel;                  // 방 확장 단계 (0 = 기본 크기)
 
             // 시공한 바닥재 색. 알파 0 = "저장된 적 없음"(구 세이브)이라는 뜻으로 쓴다 —
@@ -79,16 +96,28 @@ namespace Gameplay
 
         // ── 창문 치수 (월드 단위, 벽 높이 8.1m 기준) ──────────────────────────
         private const float WINDOW_WIDTH = 2.6f;
-        private const float WINDOW_HEIGHT = 2.4f;
-        private const float WINDOW_SILL = 2.0f;    // 바닥에서 창 아래 프레임까지 높이
+        private const float WINDOW_HEIGHT = 3.4f;  // 세로로 시원하게 (기존 2.4에서 확대)
+        private const float WINDOW_SILL = 1.8f;    // 바닥에서 창 아래 프레임까지 높이
         private const float WINDOW_FRAME = 0.16f;  // 프레임 바 두께
         private const float WINDOW_EDGE_MARGIN = 1.0f; // 벽 끝(모서리)에서 창문까지 최소 여백
+
+        /// <summary>벽 하나에 낼 수 있는 최대 창문 수 (중앙 1개 → 양옆 2개).</summary>
+        private const int MAX_WINDOWS_PER_WALL = 2;
+
+        /// <summary>한 벽에 창문이 2개일 때 중앙에서 벌어지는 좌우 오프셋.</summary>
+        private const float WINDOW_PAIR_OFFSET = 2.3f;
+
+        /// <summary>창문이 자동으로 배정되는 벽 순서 — 문이 있는 남쪽(Wall_S)은 제외한다.</summary>
+        private static readonly string[] WINDOW_WALL_ORDER = { "Wall_N", "Wall_E", "Wall_W" };
 
         [Header("복원에 사용할 가구 프리팹 (이름으로 매칭)")]
         [SerializeField] private GameObject[] _furniturePrefabs;
 
         [Header("상호작용")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
+
+        [Tooltip("가구 키 — 빈손 E로 배치 가구 회수(위치 변경), 가설치 고스트 상태에서 E로 설치 확정")]
+        [SerializeField] private KeyCode _furnitureKey = KeyCode.E;
         [SerializeField] private float _aimDistance = 6f;
 
         /// <summary>
@@ -155,11 +184,74 @@ namespace Gameplay
 
         // 시공된 창문 목록과, 창문이 있는 벽의 분할 지오메트리 컨테이너 (_walls 인덱스 대응)
         private readonly List<WindowData> _windows = new List<WindowData>();
+        private readonly List<StoredItem> _storage = new List<StoredItem>(); // 태블릿 보관함 재고
         private GameObject[] _windowContainers;
         private Material _glassMaterial;
+        private Color _wallDefaultColor = new Color(0.95f, 0.95f, 0.94f); // 벽 원본 기본색 (Start에서 실측)
 
         /// <summary>현재 방 확장 단계. 상점 UI가 표시/구매 가능 여부에 쓴다.</summary>
         public int ExpandLevel { get { return _expandLevel; } }
+
+        /// <summary>태블릿 보관함에 사 둔 물건 목록 (구매 순). 상점 UI가 보관함 탭을 그릴 때 읽는다.</summary>
+        public IReadOnlyList<StoredItem> Storage { get { return _storage; } }
+
+        /// <summary>
+        /// 구매한 물건을 보관함에 담는다 (실물은 만들지 않는다).
+        /// 방 세이브에 함께 저장되므로 다음 날에도 남아 있다.
+        /// </summary>
+        public void AddToStorage(string prefabName, Color tint)
+        {
+            _storage.Add(new StoredItem { prefabName = prefabName, tint = tint });
+        }
+
+        /// <summary>
+        /// 보관함의 물건을 꺼내 손에 들려준다. 성공하면 보관함에서 제거한다.
+        /// 손이 가득 차거나 템플릿을 찾지 못하면 보관함에 그대로 두고 false를 돌려준다 —
+        /// 꺼내다 실패해서 재고가 증발하는 일이 없어야 한다.
+        /// </summary>
+        public bool TryTakeFromStorage(int index, out string failReason)
+        {
+            failReason = string.Empty;
+            if (index < 0 || index >= _storage.Count)
+            {
+                failReason = "보관함에 없는 항목입니다";
+                return false;
+            }
+
+            StoredItem stored = _storage[index];
+            GameObject template = FindPrefab(stored.prefabName);
+            if (template == null)
+            {
+                failReason = "물건의 원본을 찾지 못했습니다";
+                return false;
+            }
+
+            GameObject item = Instantiate(template, _itemPickup.transform.position + Vector3.up, Quaternion.identity);
+            item.name = stored.prefabName; // "(Clone)" 접미사 제거 — 이름 규약 유지
+            item.SetActive(true);          // 카탈로그 템플릿은 비활성이라 복제본을 깨운다
+
+            if (stored.tint.a > 0f)
+            {
+                ApplyItemTint(item, stored.tint);
+            }
+
+            PickupableItem pickupable = item.GetComponent<PickupableItem>();
+            if (pickupable == null)
+            {
+                pickupable = item.AddComponent<PickupableItem>();
+            }
+            pickupable.OriginReturnEnabled = false;
+
+            if (!_itemPickup.TryGiveItem(pickupable))
+            {
+                Destroy(item);
+                failReason = "인벤토리가 가득 찼습니다";
+                return false;
+            }
+
+            _storage.RemoveAt(index);
+            return true;
+        }
 
         /// <summary>현재 벽 안쪽 면까지의 거리(로컬 기준) — 확장 단계에 따라 늘어난다. 펫(Pet)의 배회 경계로도 쓰인다.</summary>
         public float RoomHalf
@@ -187,6 +279,12 @@ namespace Gameplay
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규약에 따라 1회 캐싱
             _home = FindFirstObjectByType<Home_Entrance>();
 
+            // 앉기/눕기 상호작용을 플레이어에 런타임 부착한다 (프리팹 무수정 규약 — PlayerActor와 동일)
+            if (_itemPickup != null && _itemPickup.GetComponent<Scripts.Player_Sitting>() == null)
+            {
+                _itemPickup.gameObject.AddComponent<Scripts.Player_Sitting>();
+            }
+
             // 벽 렌더러를 모아 두고, 공유 머티리얼 대신 인스턴스 머티리얼로 갈아끼운다 —
             // 공유 머티리얼(.mat 에셋)의 색을 바꾸면 플레이를 꺼도 원본 파일이 오염된 채로 남는다
             foreach (string wallName in WALL_NAMES)
@@ -198,7 +296,9 @@ namespace Gameplay
                     Debug.LogWarning($"[RoomDecor] 벽 '{wallName}'을 찾지 못했습니다.", this);
                     continue;
                 }
-                renderer.material = MakeMatteInstance(renderer.sharedMaterial);
+                // 인스턴스로 갈아끼우기 "전"의 원본 기본색 — 세이브 복원 시 "벽지를 안 바른 벽" 판정 기준
+                _wallDefaultColor = renderer.sharedMaterial.color;
+                renderer.material = MakeMatteInstance(renderer.sharedMaterial, WALL_TONE);
                 _walls.Add(renderer);
             }
             _windowContainers = new GameObject[_walls.Count];
@@ -219,7 +319,7 @@ namespace Gameplay
             Renderer ceilingRenderer = _ceiling != null ? _ceiling.GetComponent<Renderer>() : null;
             if (ceilingRenderer != null)
             {
-                ceilingRenderer.material = MakeMatteInstance(ceilingRenderer.sharedMaterial);
+                ceilingRenderer.material = MakeMatteInstance(ceilingRenderer.sharedMaterial, WALL_TONE);
             }
             _door = transform.Find("Door");
 
@@ -228,15 +328,24 @@ namespace Gameplay
         }
 
         /// <summary>
+        /// 벽/천장 기본색 톤다운 배율. 원본(0.95 근처의 흰색)은 스카이박스 주변광을 그대로
+        /// 반사해 먼 벽이 하얗게 클리핑("안개처럼 밝은 벽")되므로 한 단계 눌러준다.
+        /// </summary>
+        private const float WALL_TONE = 0.8f;
+
+        /// <summary>
         /// 공유 머티리얼의 무광 인스턴스를 만든다 (원본 .mat 오염 방지).
         /// Smoothness 0.5의 기본값은 비스듬히 본 먼 벽에 하늘 반사(프레넬)가 뿌옇게 끼는
         /// "안개 낀 벽" 현상을 만들므로, 방 표면은 전부 무광으로 통일한다.
+        /// tone은 기본색 밝기 배율 — 벽/천장은 WALL_TONE으로 눌러 주변광 클리핑을 막는다.
         /// </summary>
-        private static Material MakeMatteInstance(Material source)
+        private static Material MakeMatteInstance(Material source, float tone = 1f)
         {
             var instance = new Material(source);
             instance.SetFloat("_Glossiness", 0f);
             instance.SetFloat("_Metallic", 0f);
+            Color color = instance.color;
+            instance.color = new Color(color.r * tone, color.g * tone, color.b * tone, color.a);
             return instance;
         }
 
@@ -244,14 +353,17 @@ namespace Gameplay
         /// 고스트 배치 대상 여부 — 가구·펫은 놓고, 시공 자재(벽지/바닥재/창문/커튼)와
         /// 소모품(펫 사료)은 "바르기/먹이기" 규약이라 제외한다.
         /// </summary>
-        private static bool IsGhostPlaceable(string itemName)
+        public static bool IsGhostPlaceable(string itemName)
         {
+            // 주의: "Pet_FoodBowl"(그릇, 배치 대상)이 "Pet_Food"(사료, 소모품) 접두사에 걸리므로
+            // 사료 제외는 그릇이 아닐 때만 적용한다
+            bool isPetFood = itemName.StartsWith(PET_FOOD_NAME) && !itemName.StartsWith(FOOD_BOWL_PREFIX);
             return (itemName.StartsWith(FURNITURE_PREFIX) || itemName.StartsWith(PET_PREFIX))
                    && !itemName.StartsWith(WALLPAPER_NAME)
                    && !itemName.StartsWith(FLOOR_ROLL_NAME)
                    && !itemName.StartsWith(WINDOW_ITEM_NAME)
                    && !itemName.StartsWith(CURTAIN_PREFIX)
-                   && !itemName.StartsWith(PET_FOOD_NAME);
+                   && !isPetFood;
         }
 
         private void Update()
@@ -265,7 +377,8 @@ namespace Gameplay
             bool isFurniture = held != null && IsGhostPlaceable(held.name);
             bool inRoom = _home == null || _home.IsInRoom;
 
-            // 방 안에서 가구를 들고 있는 동안에는 손 대신 조준 지점에 고스트를 세운다
+            // 방 안에서 가구를 들고 있는 동안(구매 직후 포함)은 곧바로 가설치 상태다 —
+            // 손 실물 대신 조준 지점에 고스트만 세워 시야를 가리지 않는다
             if (isFurniture && inRoom)
             {
                 UpdateGhost(held);
@@ -275,7 +388,15 @@ namespace Gameplay
                 ClearGhost();
             }
 
-            if (!Input.GetKeyDown(_interactKey))
+            HandleFurnitureKey(held, isFurniture, inRoom);
+
+            if (!Input.GetKeyDown(Scripts.KeyBindings.ResolveInteract(_interactKey)))
+            {
+                return;
+            }
+
+            // 같은 프레임의 F를 앉기/일어나기(Player_Sitting)가 소비했으면 시공/급식으로 새지 않는다
+            if (Scripts.Player_Sitting.ConsumedThisFrame)
             {
                 return;
             }
@@ -318,13 +439,6 @@ namespace Gameplay
                 return;
             }
 
-            // 창문 키트: 벽을 조준하고 F → 그 벽에 구멍을 내고 창문을 시공한다 (벽당 1개)
-            if (held.name.StartsWith(WINDOW_ITEM_NAME))
-            {
-                HandleWindowInstall(held);
-                return;
-            }
-
             // 커튼 키트: 설치된 창문을 조준하고 F → 그 창문에 커튼을 단다 (색 교체 가능)
             if (held.name.StartsWith(CURTAIN_PREFIX))
             {
@@ -332,19 +446,145 @@ namespace Gameplay
                 return;
             }
 
-            // 펫 사료: 사료 그릇(채우기) 또는 펫(직접 먹이기)을 조준하고 F → 밥 주기
-            if (held.name.StartsWith(PET_FOOD_NAME))
+            // 펫 사료: 사료 그릇을 조준하고 F → 밥 담기.
+            // 그릇(Pet_FoodBowl)도 같은 접두사로 시작하므로 제외해야 그릇의 F 바닥 배치가 산다
+            if (held.name.StartsWith(PET_FOOD_NAME) && !held.name.StartsWith(FOOD_BOWL_PREFIX))
             {
                 HandleFeeding(held);
                 return;
             }
 
-            // 그 밖의 가구는 고스트가 서 있는 자리에 확정 배치한다
-            if (isFurniture && _ghost != null && _ghostPlaceable)
+            // (가구 확정 배치는 F가 아니라 가구 키(B)의 몫이다 — HandleFurnitureKey 참고)
+        }
+
+        /// <summary>
+        /// 가구 키(E) 처리 — 가구를 들고 있으면(구매 직후 포함, 가설치 고스트 표시 중) 설치 확정,
+        /// 빈손이면 조준한 배치 가구/펫을 회수해 다시 가설치 상태로 만든다(위치 변경).
+        /// F는 앉기 등 가구 상호작용 몫으로 비워 둔다. 빈손 한정 회수라 트레이 번호 수정 E와도 겹치지 않는다.
+        /// </summary>
+        private void HandleFurnitureKey(PickupableItem held, bool isFurniture, bool inRoom)
+        {
+            if (!Input.GetKeyDown(_furnitureKey))
             {
-                _interactConsumedFrame = Time.frameCount;
-                PlaceFurnitureAtGhost(held);
+                return;
             }
+
+            // 앉아 있는 동안에는 가구를 회수/설치하지 않는다 — 깔고 앉은 가구가 뽑히는 것 방지
+            if (Scripts.Player_Sitting.IsSeated)
+            {
+                return;
+            }
+
+            if (isFurniture)
+            {
+                if (!inRoom)
+                {
+                    ScreenToast.Show("가구는 방 안에서만 배치할 수 있습니다");
+                    return;
+                }
+
+                if (_ghost != null && _ghostPlaceable)
+                {
+                    _interactConsumedFrame = Time.frameCount;
+                    PlaceFurnitureAtGhost(held); // 가설치 고스트 자리에 설치 확정
+                }
+                return;
+            }
+
+            // 빈손 E: 조준한 배치 가구/펫을 회수한다 — 곧바로 가설치 상태가 되어 위치를 바꿀 수 있다
+            if (held != null)
+            {
+                return;
+            }
+
+            // 설치된 커튼을 조준한 빈손 E → 커튼을 걷고 같은 색 키트를 손에 돌려준다.
+            // 커튼은 창문 어셈블리의 일부(PickupableItem이 아님)라 아래 가구 회수 경로에 걸리지 않으므로
+            // 먼저 확인한다.
+            WindowData curtained = TryGetAimedWindow();
+            if (curtained != null && curtained.hasCurtain)
+            {
+                RemoveCurtain(curtained);
+                return;
+            }
+
+            PickupableItem aimed = GetAimedPlaceableItem();
+            if (aimed == null)
+            {
+                return;
+            }
+
+            if (_itemPickup.TryGiveItem(aimed))
+            {
+                aimed.OriginReturnEnabled = false;
+            }
+            else
+            {
+                ScreenToast.Show("인벤토리가 가득 찼습니다");
+            }
+        }
+
+        /// <summary>화면 중앙 레이가 가리키는, 회수 가능한 배치 가구/펫을 찾는다. 없으면 null.</summary>
+        private PickupableItem GetAimedPlaceableItem()
+        {
+            if (_camera == null)
+            {
+                return null;
+            }
+
+            Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, AimDistance, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return null;
+            }
+
+            PickupableItem aimed = hit.collider.GetComponentInParent<PickupableItem>();
+            if (aimed == null)
+            {
+                return null;
+            }
+
+            // 커튼 키트는 고스트 배치 대상이 아니지만(창문에 F로 다는 시공 자재), 바닥에 내려둔
+            // 키트는 다른 가구와 똑같이 E로 집을 수 있어야 한다 — 줍기만 F로 달라지면 헷갈린다
+            return IsGhostPlaceable(aimed.name) || aimed.name.StartsWith(CURTAIN_PREFIX) ? aimed : null;
+        }
+
+        /// <summary>
+        /// 설치된 커튼을 걷어 같은 색 키트를 손에 돌려준다 (가구 회수와 같은 규약).
+        /// 색은 창문에 기록된 천 색으로 팔레트를 역조회해 되찾는다.
+        /// </summary>
+        private void RemoveCurtain(WindowData window)
+        {
+            string kitName = RoomExtraCatalog.FindCurtainTemplateName(window.curtainColor);
+            GameObject template = FindPrefab(kitName);
+            if (template == null)
+            {
+                ScreenToast.Show("커튼 키트를 찾지 못했습니다");
+                return;
+            }
+
+            GameObject kit = Instantiate(template, _itemPickup.transform.position + Vector3.up, Quaternion.identity);
+            kit.name = kitName;   // "(Clone)" 접미사 제거 — 이름 규약 유지
+            kit.SetActive(true);  // 카탈로그 템플릿은 비활성 상태라 복제본을 깨워야 한다
+
+            PickupableItem pickupable = kit.GetComponent<PickupableItem>();
+            if (pickupable == null)
+            {
+                pickupable = kit.AddComponent<PickupableItem>();
+            }
+            pickupable.OriginReturnEnabled = false;
+
+            // 손이 가득 차면 커튼을 그대로 둔다 — 창문에서 떼어놓고 키트를 잃어버리면 안 된다
+            if (!_itemPickup.TryGiveItem(pickupable))
+            {
+                Destroy(kit);
+                ScreenToast.Show("인벤토리가 가득 찼습니다");
+                return;
+            }
+
+            _interactConsumedFrame = Time.frameCount;
+            window.hasCurtain = false;
+            RebuildWindowWall(window.wallIndex);
+            ScreenToast.Show("커튼을 걷었습니다");
         }
 
         // ─────────────────────── 배치 미리보기(고스트) ───────────────────────
@@ -419,9 +659,28 @@ namespace Gameplay
                 return;
             }
 
+            // 벽·가구 옆면(수직면)을 맞힌 경우: 그 지점을 그대로 쓰면 고스트가 벽 쪽으로
+            // 확 딸려가므로, 맞은 지점 바로 앞을 바닥으로 내려 투영해 배치점으로 삼는다
+            Vector3 anchor = surface.point;
+            if (surface.normal.y < 0.5f)
+            {
+                Vector3 probe = surface.point + surface.normal * 0.06f + Vector3.up * 0.05f;
+                if (Physics.Raycast(probe, Vector3.down, out RaycastHit floorHit, 6f, ~0, QueryTriggerInteraction.Ignore)
+                    && IsPlaceableSpot(floorHit.point))
+                {
+                    anchor = floorHit.point;
+                }
+                else
+                {
+                    _ghostPlaceable = false;
+                    _ghost.SetActive(false);
+                    return;
+                }
+            }
+
             _ghost.transform.rotation = Quaternion.Euler(0f, _ghostYaw, 0f);
-            _ghost.transform.position = surface.point;
-            AlignBottomTo(_ghost.transform, surface.point.y);
+            _ghost.transform.position = anchor;
+            AlignBottomTo(_ghost.transform, anchor.y);
             SnapAgainstWalls(_ghost.transform);
         }
 
@@ -573,7 +832,25 @@ namespace Gameplay
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
             return Physics.Raycast(aimRay, out hit, AimDistance, ~0, QueryTriggerInteraction.Ignore)
-                && IsInsideRoom(hit.point);
+                && IsPlaceableSpot(hit.point);
+        }
+
+        /// <summary>
+        /// 가구를 놓을 수 있는 지점인지 — 벽 안쪽 면 기준의 엄격한 판정.
+        /// 저장용 IsInsideRoom은 여유를 2m나 두는데(넓힌 방에서 가구가 저장에서 누락되지 않게),
+        /// 그 판정을 배치에 그대로 쓰면 문틈·창 너머의 벽 바깥 지점까지 앵커로 통과한다.
+        /// 그러면 이어지는 SnapAgainstWalls가 그 지점을 방 안으로 끌어당기면서
+        /// 고스트가 조준한 곳이 아니라 옆으로 훌쩍 이동한 것처럼 보였다 (가장자리 조준 시 튐).
+        /// 여기서 미리 걸러 두면 방 밖을 조준했을 때는 고스트가 뜨지 않고 그대로 사라진다.
+        /// </summary>
+        private bool IsPlaceableSpot(Vector3 worldPosition)
+        {
+            // 벽 안쪽 면에 정확히 붙은 바닥 지점이 부동소수 오차로 튕겨 나가지 않게 아주 얇은 여유만 둔다
+            const float EDGE_EPSILON = 0.05f;
+            Vector3 local = transform.InverseTransformPoint(worldPosition);
+            return Mathf.Abs(local.x) <= RoomHalf + EDGE_EPSILON
+                && Mathf.Abs(local.z) <= RoomHalf + EDGE_EPSILON
+                && local.y > -2f && local.y < WALL_HEIGHT + 2f;
         }
 
         /// <summary>
@@ -699,35 +976,53 @@ namespace Gameplay
 
         // ─────────────────────── 창문/커튼 시공 ───────────────────────
 
-        /// <summary>창문 키트 시공 처리 — 벽을 조준한 F에서 호출된다.</summary>
-        private void HandleWindowInstall(PickupableItem held)
+        /// <summary>
+        /// 창문 구매 시 자동 시공 (상점이 결제 후 호출한다).
+        /// 배정 규칙: 빈 벽(북→동→서 순) 중앙에 먼저 하나씩 → 모든 벽에 1개씩 차면
+        /// 다시 첫 벽부터 중앙 창을 양옆 2개로 벌린다. 문이 있는 남쪽 벽은 제외.
+        /// 자리가 없으면 false와 사유를 돌려준다 (상점이 환불한다).
+        /// </summary>
+        public bool TryBuyWindow(out string failReason)
         {
-            if (!TryGetAimedWall(out _, out int wallIndex, out RaycastHit hit))
+            failReason = null;
+            var order = new List<int>();
+            foreach (string wallName in WINDOW_WALL_ORDER)
             {
-                return; // 벽을 조준하지 않았다 — F를 소비하지 않는다
+                for (int i = 0; i < _walls.Count; i++)
+                {
+                    if (_walls[i].name == wallName)
+                    {
+                        order.Add(i);
+                    }
+                }
             }
 
-            _interactConsumedFrame = Time.frameCount;
-
-            if (FindWindow(wallIndex) != null)
+            // 1차: 창문이 없는 벽의 중앙
+            foreach (int wallIndex in order)
             {
-                ScreenToast.Show("이 벽에는 이미 창문이 있습니다");
-                return;
+                if (FindWindows(wallIndex).Count == 0)
+                {
+                    _windows.Add(new WindowData { wallIndex = wallIndex, offset = 0f });
+                    RebuildWindowWall(wallIndex);
+                    return true;
+                }
             }
 
-            // 조준 지점을 벽 길이 방향 오프셋으로 환산한다 (실제 한계 보정은 RebuildWindowWall이 맡는다)
-            Vector3 local = transform.InverseTransformPoint(hit.point);
-            bool runsAlongX = _walls[wallIndex].transform.localScale.x > _walls[wallIndex].transform.localScale.z;
-            var window = new WindowData
+            // 2차: 창문이 1개인 벽 — 기존 중앙 창(커튼 상태 유지)을 왼쪽으로 밀고 오른쪽에 하나 추가
+            foreach (int wallIndex in order)
             {
-                wallIndex = wallIndex,
-                offset = runsAlongX ? local.x : local.z,
-            };
-            _windows.Add(window);
-            RebuildWindowWall(wallIndex);
+                List<WindowData> existing = FindWindows(wallIndex);
+                if (existing.Count == 1)
+                {
+                    existing[0].offset = -WINDOW_PAIR_OFFSET;
+                    _windows.Add(new WindowData { wallIndex = wallIndex, offset = WINDOW_PAIR_OFFSET });
+                    RebuildWindowWall(wallIndex);
+                    return true;
+                }
+            }
 
-            ConsumeHeldItem();
-            ScreenToast.Show("창문을 설치했습니다 — 바깥이 보이고 빛이 들어옵니다");
+            failReason = "모든 벽에 창문이 가득 찼습니다";
+            return false;
         }
 
         /// <summary>커튼 키트 장착 처리 — 설치된 창문(프레임/유리)을 조준한 F에서 호출된다.</summary>
@@ -742,8 +1037,10 @@ namespace Gameplay
 
             _interactConsumedFrame = Time.frameCount;
 
-            // 커튼 색은 키트의 천(첫 렌더러) 색을 그대로 쓴다 — 색상별 품목이 같은 코드로 동작한다
-            Renderer fabric = held.GetComponentInChildren<Renderer>();
+            // 커튼 색은 키트의 천("Fabric" 파츠) 색을 그대로 쓴다 — 색상별 품목이 같은 코드로 동작한다.
+            // 첫 렌더러를 읽으면 봉(갈색)이 걸릴 수 있어 반드시 이름으로 찾는다.
+            Transform fabricPart = held.transform.Find("Fabric");
+            Renderer fabric = fabricPart != null ? fabricPart.GetComponent<Renderer>() : held.GetComponentInChildren<Renderer>();
             window.hasCurtain = true;
             window.curtainColor = fabric != null ? fabric.sharedMaterial.color : Color.white;
             RebuildWindowWall(window.wallIndex);
@@ -772,26 +1069,33 @@ namespace Gameplay
                 {
                     continue;
                 }
-                Transform hole = _windowContainers[i].transform.Find("Hole");
-                if (hole != null && hit.collider.transform.IsChildOf(hole))
+                // 구멍 노드는 "Hole_n"으로 만들어지며, n은 오프셋 오름차순 창문 목록과 1:1이다
+                List<WindowData> wallWindows = FindWindows(i);
+                for (int n = 0; n < wallWindows.Count; n++)
                 {
-                    return FindWindow(i);
+                    Transform hole = _windowContainers[i].transform.Find("Hole_" + n);
+                    if (hole != null && hit.collider.transform.IsChildOf(hole))
+                    {
+                        return wallWindows[n];
+                    }
                 }
             }
             return null;
         }
 
-        /// <summary>지정한 벽의 창문 데이터를 찾는다. 없으면 null (벽당 최대 1개).</summary>
-        private WindowData FindWindow(int wallIndex)
+        /// <summary>지정한 벽의 창문 목록을 오프셋 오름차순으로 돌려준다 (벽당 최대 2개).</summary>
+        private List<WindowData> FindWindows(int wallIndex)
         {
+            var result = new List<WindowData>();
             foreach (WindowData window in _windows)
             {
                 if (window.wallIndex == wallIndex)
                 {
-                    return window;
+                    result.Add(window);
                 }
             }
-            return null;
+            result.Sort((a, b) => a.offset.CompareTo(b.offset));
+            return result;
         }
 
         /// <summary>손에 든 시공 자재/소모품을 꺼내 파괴한다 (벽지 소모와 같은 규약).</summary>
@@ -819,9 +1123,9 @@ namespace Gameplay
 
         /// <summary>
         /// 벽 하나를 창문 상태에 맞춰 재구성한다.
-        /// 창문이 있으면: 원래 벽 렌더러/콜라이더를 끄고, 구멍을 남긴 4개 조각 + 프레임 + 유리 +
-        /// 채광 라이트(+커튼)를 컨테이너로 조립한다. 조각은 벽의 인스턴스 머티리얼을 공유하므로
-        /// 벽지를 바르면 조각도 함께 물든다. 창문이 없으면 원래 벽으로 되돌린다.
+        /// 창문이 있으면: 원래 벽 렌더러/콜라이더를 끄고, 구멍들을 남긴 조각 벽 + 창문별
+        /// 프레임/유리/채광 라이트(+커튼)를 컨테이너로 조립한다. 조각은 벽의 인스턴스
+        /// 머티리얼을 공유하므로 벽지를 바르면 조각도 함께 물든다. 창문이 없으면 원래 벽으로 되돌린다.
         /// </summary>
         private void RebuildWindowWall(int wallIndex)
         {
@@ -833,9 +1137,9 @@ namespace Gameplay
 
             Renderer wall = _walls[wallIndex];
             Collider wallCollider = wall.GetComponent<Collider>();
-            WindowData window = FindWindow(wallIndex);
+            List<WindowData> wallWindows = FindWindows(wallIndex);
 
-            bool hasWindow = window != null;
+            bool hasWindow = wallWindows.Count > 0;
             wall.enabled = !hasWindow;
             if (wallCollider != null)
             {
@@ -851,44 +1155,67 @@ namespace Gameplay
             float length = runsAlongX ? wallTransform.localScale.x : wallTransform.localScale.z;
             float across = runsAlongX ? wallTransform.localPosition.z : wallTransform.localPosition.x;
 
-            // 오프셋 한계 보정: 모서리 여백 확보 + 남쪽 벽은 문과 겹치지 않게 중앙을 피한다
+            // 오프셋 한계 보정: 모서리 여백 확보 (남쪽 벽은 구 세이브 호환 — 문과 겹치지 않게 중앙 회피)
             float maxOffset = length * 0.5f - WINDOW_WIDTH * 0.5f - WINDOW_EDGE_MARGIN;
-            window.offset = Mathf.Clamp(window.offset, -maxOffset, maxOffset);
-            if (wall.name == "Wall_S")
+            foreach (WindowData window in wallWindows)
             {
-                const float doorClearance = 2.4f; // 문 반폭(0.9) + 창 반폭(1.3) + 여유
-                float side = window.offset >= 0f ? 1f : -1f;
-                window.offset = side * Mathf.Clamp(Mathf.Max(Mathf.Abs(window.offset), doorClearance), doorClearance, maxOffset);
+                window.offset = Mathf.Clamp(window.offset, -maxOffset, maxOffset);
+                if (wall.name == "Wall_S")
+                {
+                    const float doorClearance = 2.4f; // 문 반폭(0.9) + 창 반폭(1.3) + 여유
+                    float side = window.offset >= 0f ? 1f : -1f;
+                    window.offset = side * Mathf.Clamp(Mathf.Max(Mathf.Abs(window.offset), doorClearance), doorClearance, maxOffset);
+                }
             }
+            wallWindows.Sort((a, b) => a.offset.CompareTo(b.offset)); // 보정 후 순서 재확정 (Hole_n 매핑 기준)
 
             var container = new GameObject("WindowWall_" + wall.name);
             container.transform.SetParent(transform, false);
             _windowContainers[wallIndex] = container;
 
-            // ── 벽 조각 4개 (구멍 좌/우/아래/위) ──
             var segments = new GameObject("Segments");
             segments.transform.SetParent(container.transform, false);
 
-            float holeLeft = window.offset - WINDOW_WIDTH * 0.5f;
-            float holeRight = window.offset + WINDOW_WIDTH * 0.5f;
             float wallBottom = wallTransform.localPosition.y - WALL_HEIGHT * 0.5f;
             float wallTop = wallTransform.localPosition.y + WALL_HEIGHT * 0.5f;
             float sillY = wallBottom + WINDOW_SILL;
             float headY = sillY + WINDOW_HEIGHT;
 
-            AddWallSegment(segments, wall, runsAlongX, across,
-                (-length * 0.5f + holeLeft) * 0.5f, holeLeft + length * 0.5f,
-                wallTransform.localPosition.y, WALL_HEIGHT);
-            AddWallSegment(segments, wall, runsAlongX, across,
-                (holeRight + length * 0.5f) * 0.5f, length * 0.5f - holeRight,
-                wallTransform.localPosition.y, WALL_HEIGHT);
-            AddWallSegment(segments, wall, runsAlongX, across,
-                window.offset, WINDOW_WIDTH, (wallBottom + sillY) * 0.5f, WINDOW_SILL);
-            AddWallSegment(segments, wall, runsAlongX, across,
-                window.offset, WINDOW_WIDTH, (headY + wallTop) * 0.5f, wallTop - headY);
+            // 구멍들을 왼쪽부터 훑으며 조각을 깐다: [벽끝~구멍] 전체 높이 조각 + 구멍 위/아래 조각 반복
+            float cursor = -length * 0.5f;
+            foreach (WindowData window in wallWindows)
+            {
+                float holeLeft = window.offset - WINDOW_WIDTH * 0.5f;
+                float holeRight = window.offset + WINDOW_WIDTH * 0.5f;
 
-            // ── 구멍 어셈블리: 프레임 4개 + 유리 (커튼 조준 판정의 기준 노드) ──
-            var hole = new GameObject("Hole");
+                AddWallSegment(segments, wall, runsAlongX, across,
+                    (cursor + holeLeft) * 0.5f, holeLeft - cursor,
+                    wallTransform.localPosition.y, WALL_HEIGHT);
+                AddWallSegment(segments, wall, runsAlongX, across,
+                    window.offset, WINDOW_WIDTH, (wallBottom + sillY) * 0.5f, WINDOW_SILL);
+                AddWallSegment(segments, wall, runsAlongX, across,
+                    window.offset, WINDOW_WIDTH, (headY + wallTop) * 0.5f, wallTop - headY);
+                cursor = holeRight;
+            }
+            AddWallSegment(segments, wall, runsAlongX, across,
+                (cursor + length * 0.5f) * 0.5f, length * 0.5f - cursor,
+                wallTransform.localPosition.y, WALL_HEIGHT);
+
+            for (int n = 0; n < wallWindows.Count; n++)
+            {
+                BuildWindowHole(container, runsAlongX, across, wallWindows[n], n, sillY, headY);
+            }
+        }
+
+        /// <summary>창문 하나의 구멍 어셈블리(프레임 4개 + 유리 + 채광 라이트 + 커튼)를 조립한다.</summary>
+        private void BuildWindowHole(GameObject container, bool runsAlongX, float across,
+            WindowData window, int holeIndex, float sillY, float headY)
+        {
+            float holeLeft = window.offset - WINDOW_WIDTH * 0.5f;
+            float holeRight = window.offset + WINDOW_WIDTH * 0.5f;
+
+            // 이름 뒤 인덱스는 커튼 조준 판정(TryGetAimedWindow)이 창문 목록과 맞춰 보는 기준
+            var hole = new GameObject("Hole_" + holeIndex);
             hole.transform.SetParent(container.transform, false);
 
             var frameColor = new Color(0.9f, 0.91f, 0.93f);
@@ -909,15 +1236,17 @@ namespace Gameplay
 
             // 채광 라이트 — 실제 햇빛은 구멍을 통해 들어오지만, 그늘진 시간대에도 창가가 밝도록 보조한다
             var lightGo = new GameObject("WindowLight");
-            lightGo.transform.SetParent(container.transform, false);
+            lightGo.transform.SetParent(hole.transform, false);
             float inward = -Mathf.Sign(across) * (WALL_THICKNESS * 0.5f + 0.5f);
             lightGo.transform.localPosition = runsAlongX
                 ? new Vector3(window.offset, sillY + WINDOW_HEIGHT * 0.6f, across + inward)
                 : new Vector3(across + inward, sillY + WINDOW_HEIGHT * 0.6f, window.offset);
             Light windowLight = lightGo.AddComponent<Light>();
             windowLight.type = LightType.Point;
-            windowLight.range = 7f;
-            windowLight.intensity = 1.1f;
+            // 창문이 여러 개면 라이트가 가산 누적된다 — 세게 주면 벽이 하얗게 타서
+            // "안개 낀 것처럼 밝은 벽"이 되므로 은은한 보조광 수준으로 억제한다
+            windowLight.range = 5.5f;
+            windowLight.intensity = 0.45f;
             windowLight.color = new Color(1f, 0.97f, 0.9f);
             windowLight.shadows = LightShadows.None;
 
@@ -925,14 +1254,14 @@ namespace Gameplay
             if (window.hasCurtain)
             {
                 var curtain = new GameObject("Curtain");
-                curtain.transform.SetParent(container.transform, false);
+                curtain.transform.SetParent(hole.transform, false);
                 float curtainAcross = across + -Mathf.Sign(across) * (WALL_THICKNESS * 0.5f + 0.16f);
 
                 GameObject rod = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 rod.name = "Rod";
                 rod.transform.SetParent(curtain.transform, false);
                 rod.transform.localPosition = PlaceOnWall(runsAlongX, window.offset, headY + 0.35f, curtainAcross);
-                rod.transform.localScale = new Vector3(0.05f, (WINDOW_WIDTH + 1f) * 0.5f, 0.05f);
+                rod.transform.localScale = new Vector3(0.12f, (WINDOW_WIDTH + 1f) * 0.5f, 0.12f);
                 rod.transform.localRotation = runsAlongX ? Quaternion.Euler(0f, 0f, 90f) : Quaternion.Euler(90f, 0f, 0f);
                 ApplyMatteColor(rod, new Color(0.5f, 0.4f, 0.3f));
 
@@ -1021,7 +1350,7 @@ namespace Gameplay
         // ─────────────────────── 펫 급식 ───────────────────────
 
         /// <summary>
-        /// 펫 사료 F 처리 — 사료 그릇을 조준하면 그릇을 채우고, 펫을 직접 조준하면 바로 먹인다.
+        /// 펫 사료 F 처리 — 사료 그릇을 조준하면 밥을 담는다 (펫은 그릇에서 알아서 먹는다).
         /// 사료는 1끼 소모품이라 성공 시 손에서 사라진다.
         /// </summary>
         private void HandleFeeding(PickupableItem held)
@@ -1037,18 +1366,7 @@ namespace Gameplay
                 return;
             }
 
-            // ① 펫 직접 먹이기
-            Pet pet = hit.collider.GetComponentInParent<Pet>();
-            if (pet != null)
-            {
-                _interactConsumedFrame = Time.frameCount;
-                pet.FeedDirectly();
-                ConsumeHeldItem();
-                ScreenToast.Show("밥을 주었습니다");
-                return;
-            }
-
-            // ② 사료 그릇 채우기 — 그릇의 Kibble 자식을 켜서 "밥이 담긴 상태"로 만든다
+            // 사료 그릇 채우기 — 그릇의 Kibble 자식을 켜서 "밥이 담긴 상태"로 만든다
             PickupableItem aimedItem = hit.collider.GetComponentInParent<PickupableItem>();
             if (aimedItem != null && aimedItem.name.StartsWith(FOOD_BOWL_PREFIX))
             {
@@ -1153,6 +1471,7 @@ namespace Gameplay
             data.expandLevel = _expandLevel;
             data.floorColor = _floor != null ? _floor.material.color : Color.white;
             data.windows = new List<WindowData>(_windows);
+            data.storage = new List<StoredItem>(_storage); // 아직 안 꺼낸 보관함 재고
 
             // 방 안(자식 계층 무관)에 놓인 가구·펫을 위치로 훑어 수집한다.
             // 손에 든 것은 플레이어를 따라다니므로 제외한다 — 저장 후 방 밖에 복원되는 것을 막는다
@@ -1171,6 +1490,7 @@ namespace Gameplay
 
                 // 펫이면 배고픔 상태도 함께 남긴다 (가출 판정이 날짜를 넘어 이어지도록)
                 Pet pet = item.GetComponent<Pet>();
+                ItemTint tintMarker = item.GetComponent<ItemTint>();
                 data.furniture.Add(new PlacedFurniture
                 {
                     prefabName = item.name,
@@ -1178,10 +1498,28 @@ namespace Gameplay
                     euler = item.transform.eulerAngles,
                     petHungryDays = pet != null ? pet.HungryDays : 0,
                     petFedToday = pet != null && pet.FedToday,
+                    tint = tintMarker != null ? tintMarker.Value : new Color(0f, 0f, 0f, 0f),
                 });
             }
 
             return JsonUtility.ToJson(data);
+        }
+
+        /// <summary>
+        /// 저장된 벽 색이 "벽지를 바르지 않은 기본색"인지 판정한다.
+        /// 원본 기본색(0.95 부근)과 톤다운된 기본색(×WALL_TONE) 둘 다 기본으로 본다 —
+        /// 톤다운 도입 전/후 세이브가 섞여 있어도 벽지 색만 정확히 복원되게 하기 위함이다.
+        /// </summary>
+        private bool IsDefaultWallColor(Color saved)
+        {
+            return ColorsClose(saved, _wallDefaultColor)
+                   || ColorsClose(saved, new Color(_wallDefaultColor.r * WALL_TONE, _wallDefaultColor.g * WALL_TONE, _wallDefaultColor.b * WALL_TONE));
+        }
+
+        private static bool ColorsClose(Color a, Color b)
+        {
+            const float epsilon = 0.02f;
+            return Mathf.Abs(a.r - b.r) < epsilon && Mathf.Abs(a.g - b.g) < epsilon && Mathf.Abs(a.b - b.b) < epsilon;
         }
 
         /// <summary>세이브가 있으면 벽 색과 가구 배치를 되살린다.</summary>
@@ -1210,6 +1548,14 @@ namespace Gameplay
 
             // 확장 단계: 세이브가 최대치보다 크더라도(밸런스 조정 등) 현재 상한으로 잘라 복원한다
             _expandLevel = Mathf.Clamp(data.expandLevel, 0, MAX_EXPAND_LEVEL);
+
+            // 보관함 복원 — 보관함이 없던 시절의 세이브는 이 필드가 비어 있으므로 null 검사로 넘긴다
+            _storage.Clear();
+            if (data.storage != null)
+            {
+                _storage.AddRange(data.storage);
+            }
+
             if (_floor != null && data.floorColor.a > 0f)
             {
                 _floor.material.color = data.floorColor;
@@ -1221,17 +1567,24 @@ namespace Gameplay
             {
                 foreach (WindowData window in data.windows)
                 {
-                    if (window != null && window.wallIndex >= 0 && window.wallIndex < _walls.Count && FindWindow(window.wallIndex) == null)
+                    if (window != null && window.wallIndex >= 0 && window.wallIndex < _walls.Count
+                        && FindWindows(window.wallIndex).Count < MAX_WINDOWS_PER_WALL)
                     {
                         _windows.Add(window);
                     }
                 }
             }
 
-            // 벽 색: 저장 당시보다 벽 수가 줄었을 수 있으므로 짧은 쪽에 맞춘다
+            // 벽 색: 저장 당시보다 벽 수가 줄었을 수 있으므로 짧은 쪽에 맞춘다.
+            // "벽지를 바른 적 없는 기본색"이 저장된 구 세이브는 건너뛴다 — 그대로 덮어쓰면
+            // 톤다운 전의 밝은 기본색이 되살아나 벽이 다시 하얗게 타 보인다.
             int wallCount = Mathf.Min(_walls.Count, data.wallColors.Count);
             for (int i = 0; i < wallCount; i++)
             {
+                if (IsDefaultWallColor(data.wallColors[i]))
+                {
+                    continue;
+                }
                 _walls[i].material.color = data.wallColors[i];
             }
 
@@ -1262,9 +1615,42 @@ namespace Gameplay
                 {
                     pet.RestoreHungerState(placed.petHungryDays, placed.petFedToday);
                 }
+
+                // 구매 시 고른 색이 있으면 되살린다 (알파 0 = 기본색)
+                if (placed.tint.a > 0.5f)
+                {
+                    ApplyItemTint(item, placed.tint);
+                }
             }
 
             Debug.Log($"[RoomDecor] 방 복원 — 벽 {wallCount}면, 가구 {data.furniture.Count}개, 창문 {_windows.Count}개");
+        }
+
+        /// <summary>
+        /// 아이템에 플레이어가 고른 색을 입힌다 (펫 침대/사료 그릇 등).
+        /// 파트의 원래 밝기에 따라 밝은 부분(쿠션 등)은 밝은 톤, 어두운 부분은 진한 톤으로 칠해
+        /// 입체감을 유지한다. 담긴 사료(Kibble)는 색을 유지한다. 상점 구매와 세이브 복원이 공용한다.
+        /// </summary>
+        public static void ApplyItemTint(GameObject item, Color tint)
+        {
+            ItemTint marker = item.GetComponent<ItemTint>();
+            if (marker == null)
+            {
+                marker = item.AddComponent<ItemTint>();
+            }
+            marker.Value = tint;
+
+            foreach (Renderer partRenderer in item.GetComponentsInChildren<Renderer>(true))
+            {
+                if (partRenderer.name == "Kibble")
+                {
+                    continue;
+                }
+                bool bright = partRenderer.material.color.grayscale > 0.55f;
+                Color applied = tint * (bright ? 1.2f : 0.85f);
+                partRenderer.material.color = new Color(
+                    Mathf.Clamp01(applied.r), Mathf.Clamp01(applied.g), Mathf.Clamp01(applied.b), 1f);
+            }
         }
 
         /// <summary>이름이 일치하는 가구 프리팹을 찾는다. 없으면 null.</summary>

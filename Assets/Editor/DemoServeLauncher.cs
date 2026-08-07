@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using Scripts.ServeMode;
 using Scripts.ServeMode.Demo;
 using Scripts.VLA;
@@ -34,7 +34,7 @@ namespace Editor
             }
         }
 
-        [MenuItem(MENU_ROOT + "리허설 10회 시작", priority = 2)]
+        [MenuItem(MENU_ROOT + "리허설 배치 시작", priority = 2)]
         private static void StartRehearsal()
         {
             DemoServeDirector director = AssembleDirector(out TeleopEvalRunner runner);

@@ -18,7 +18,10 @@ namespace Scripts.ServeMode.Demo
     [DisallowMultipleComponent]
     public class DemoRehearsalBatch : MonoBehaviour
     {
-        [SerializeField] private int _cycles = 10;
+        // 10 → 50 (2026-08-06): 재시도 구조 개선(6초×6창) 검증 측정.
+        // 중간에 죽어도 사이클별 결과는 콘솔 로그에 남으므로 집계는 가능하다
+        // (JSON 리포트만 배치 완료 시점에 저장된다).
+        [SerializeField] private int _cycles = 50;
 
         [Tooltip("사이클마다 소환할 손님 수 — 데모 실전 무대 구성과 동일하게 잰다.")]
         // 5→3 (2026-08-03): 5명 밀집은 스트레스 조건이었다 — 조준 혼선(오배달)의 지배 요인이
@@ -27,6 +30,13 @@ namespace Scripts.ServeMode.Demo
 
         [Tooltip("트레이가 깔개에 오를 때까지 기다리는 상한(초). 평가 러너의 조리 대기 45초 + 여유.")]
         [SerializeField] private float _trayWaitTimeoutSeconds = 60f;
+
+        [Tooltip("모든 사이클에 쓸 앵커 전략 (교차 끄기 상태에서 적용).")]
+        [SerializeField] private DemoServeDirector.AnchorStrategy _fixedStrategy =
+            DemoServeDirector.AnchorStrategy.Frontal;
+
+        [Tooltip("켜면 한 배치 안에서 두 전략을 번갈아 쓴다 (A/B 비교용). 끄면 _fixedStrategy 단일 조건.")]
+        [SerializeField] private bool _alternateStrategies;
 
         private DemoServeDirector _director;
         private TeleopEvalRunner _runner;
@@ -78,11 +88,17 @@ namespace Scripts.ServeMode.Demo
 
             for (int i = 0; i < _cycles; i++)
             {
-                // A/B 교차 — 짝수 사이클 = 각도 탐색, 홀수 사이클 = 단순 정면(4차 조건).
-                // 같은 배치 안에서 번갈아 돌려야 시간대·서버 상태 등 외부 요인이 두 조건에 공평해진다.
-                _director.ActiveAnchorStrategy = (i % 2 == 0)
-                    ? DemoServeDirector.AnchorStrategy.AngleSearch
-                    : DemoServeDirector.AnchorStrategy.Frontal;
+                // 앵커 전략 — 기본은 단일 조건(_fixedStrategy)이다.
+                //
+                // A/B 교차(짝수=각도 탐색, 홀수=정면)는 두 전략을 공평하게 비교하려고 넣었던 것인데,
+                // 그 상태로는 배치 수치가 두 조건의 **평균**이라 단일 조건 성적을 알 수 없다
+                // (2026-08-06 실측: Frontal 16/20=80%, AngleSearch 12/20=60% → 배치는 늘 7/10).
+                // 비교가 끝났으므로 기본을 단일 조건으로 되돌리고, 교차는 스위치로만 남긴다.
+                _director.ActiveAnchorStrategy = _alternateStrategies
+                    ? ((i % 2 == 0)
+                        ? DemoServeDirector.AnchorStrategy.AngleSearch
+                        : DemoServeDirector.AnchorStrategy.Frontal)
+                    : _fixedStrategy;
 
                 // 홀을 사이클 시작 상태로 — 잔여 손님·트레이·시각(개점) 정리. 러너의 검증된 절차 재사용.
                 ServeModeReflection.Invoke(_runner, "ResetHall");
@@ -101,6 +117,13 @@ namespace Scripts.ServeMode.Demo
                           $"{(result.served ? "✅ 성공" : "❌ 실패")} " +
                           $"[{result.anchorStrategy}] " +
                           $"(#{result.targetOrderNumber}, {result.detail}, {result.elapsedSeconds:F0}초)");
+
+                // 이동 실패는 대부분 문틀 끼임 — 리그를 시작점으로 복구해 남은 판의 연쇄 실패를 막는다
+                // (2026-08-05 실측: 낀 몸이 안 풀려 배치 후반 4판이 전부 mat_navigate_failed).
+                if (result.detail != null && result.detail.Contains("navigate_failed"))
+                {
+                    _director.RecoverActorToHome();
+                }
             }
 
             // ── 집계 ──
@@ -126,6 +149,19 @@ namespace Scripts.ServeMode.Demo
             var sb = new System.Text.StringBuilder();
             sb.AppendLine($"[DemoRehearsal] ===== 배치 완료 ({_cycles}회, {(Time.realtimeSinceStartup - batchStarted) / 60f:F1}분) =====");
             sb.AppendLine($"서빙 성공: {served}/{_cycles} | 오배달: {wrongServe}/{_cycles}");
+
+            // 픽업은 서빙과 **별도 지표**다 — 모델 픽업이 실패해도 대본 폴백으로 사이클이 이어지므로
+            // 서빙 성공률에 섞이지 않는다. 모델에게 픽업을 맡긴 판만 분모로 센다.
+            int pickupModel = 0, pickupFallback = 0;
+            foreach (var r in results)
+            {
+                if (r.pickupMode == "model") pickupModel++;
+                else if (r.pickupMode == "fallback") pickupFallback++;
+            }
+            if (pickupModel + pickupFallback > 0)
+            {
+                sb.AppendLine($"모델 픽업: {pickupModel}/{pickupModel + pickupFallback}");
+            }
             foreach (var kv in byStrategy)
             {
                 sb.AppendLine($"  전략 {kv.Key}: 성공 {kv.Value.served}/{kv.Value.total}");

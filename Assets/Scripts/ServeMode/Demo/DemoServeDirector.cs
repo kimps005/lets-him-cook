@@ -34,6 +34,24 @@ namespace Scripts.ServeMode.Demo
     [DisallowMultipleComponent]
     public class DemoServeDirector : MonoBehaviour
     {
+        // ── FSM 지시문 규약 (vla_server/FSM_task_contract.py와 한 글자도 다르면 안 된다) ──
+        //
+        // ⚠️ 단계와 결과의 **짝**도 학습 라벨러(FirstPersonPipelineStateMachine)를 따라야 한다.
+        // 계약이 허용하는 조합이라고 학습에 존재하는 것은 아니다 (2026-08-06 라벨러 실측):
+        //   ACQUIRE_SERVING_TRAY : 항상 UNCLEAR — 라벨러가 이 단계에서는 가시성 판정을 아예 건너뛰고,
+        //                          픽업 상호작용이 성공해야 다음 단계로 넘어간다.
+        //   APPROACH_CUSTOMER / SERVE / DONE : CONFIRMED
+        //   RECHECK_TARGET : UNCLEAR — 확정했던 타깃을 놓친 프레임은 이 단계로 표현된다.
+        // 즉 `SERVE + UNCLEAR`나 `ACQUIRE + CONFIRMED`는 학습에 없는 조합이다.
+        private const string STAGE_ACQUIRE_TRAY = "ACQUIRE_SERVING_TRAY";
+        private const string STAGE_SERVE = "SERVE";
+        private const string STAGE_RECHECK_TARGET = "RECHECK_TARGET";
+        private const string RESULT_CONFIRMED = "TARGET_CONFIRMED";
+        private const string RESULT_UNCLEAR = "TARGET_UNCLEAR";
+
+        /// <summary>트레이 조준 높이(루트 기준) — 깔개 위 트레이는 낮아 오프셋이 작다.</summary>
+        private const float TRAY_AIM_HEIGHT = 0.1f;
+
         // ── 배선대 규약 — TeleopEvalRunner와 동일 지점(학습 시작 분포)을 쓴다 ──
         private const string SERVING_MAT_NAME = "ServingMat";
         private static readonly Vector2 STAND_OFFSET_FROM_MAT = new Vector2(1.1f, -1.1f);
@@ -71,10 +89,36 @@ namespace Scripts.ServeMode.Demo
 
         [Header("폴백 (최종안은 8/9 리허설 후 확정)")]
         [Tooltip("VLA 1회 시도의 타임아웃(초).")]
-        [SerializeField] private float _vlaTimeoutSeconds = 30f;
+        // 30 → 6 (2026-08-06): 80판 분석 결과 성공은 핸드오프 직후 짧은 창에서만 나온다
+        // (성공 시도 소요 중앙값 3.0초·71%가 6초 이내, 반면 실패 시도는 30초 내내 타깃 미노출 92%).
+        // 즉 긴 한 번의 기회보다 **짧은 여러 번의 기회**가 유리하다 — 재시도마다 앵커로 복귀하며
+        // 시선을 다시 맞춰주므로 매번 새 창이 열린다. 6초 × 6창 구성.
+        [SerializeField] private float _vlaTimeoutSeconds = 6f;
+
+        [Tooltip("픽업(ACQUIRE_SERVING_TRAY) 단계를 모델에게 맡긴다. 끄면 종전처럼 대본이 건네준다.")]
+        // true → false (2026-08-06): 랜덤 시작(2~5m) 조건 실측에서 0~2/10. 방향 분해상 트레이가
+        // 화면에 거의 안 잡혀(NV 3300~3500/3450틱) 원거리 탐색 능력이 원인으로 확인됐다.
+        // 판당 30초를 소모하면서 데모에 쓸 수 없는 성적이라 대본 픽업으로 되돌린다.
+        // 구현·측정 경로는 그대로 보존 — 모델 갱신이나 빠른 GPU 확보 시 스위치만 켜면 재측정된다.
+        [SerializeField] private bool _modelPickup;
+
+        [Tooltip("모델 픽업 제한 시간(초). 초과하면 대본 폴백으로 넘어간다. 탐색·접근 시간을 포함한다.")]
+        [SerializeField] private float _vlaPickupTimeoutSeconds = 30f;
+
+        [Tooltip("모델 픽업 시작점 랜덤화 반경(최소~최대, m). 배선대 앞 대기 지점 기준.")]
+        [SerializeField] private float _pickupStartMinRadius = 2f;
+        [SerializeField] private float _pickupStartMaxRadius = 5f;
+
+        [Tooltip("픽업 오라클을 TARGET_CONFIRMED로 고정한다 (A/B 진단용). " +
+                 "오라클이 계속 UNCLEAR를 말해 모델의 행동 자체를 억제하는지 가리는 스위치.")]
+        [SerializeField] private bool _pickupOracleFixedConfirmed;
 
         [Tooltip("타임아웃 후 앵커 복귀 → 재시도 횟수.")]
-        [SerializeField] private int _vlaRetryCount = 1;
+        // 재시도 오프 실험(2026-08-05)은 1배치 만에 종료 — 오배달의 진범이 재시도가 아니라
+        // 오배식 강제 전달 핸들러로 밝혀져 전제가 무너졌다. 핸들러 비활성 구성에서는 재시도가
+        // 오배달 위험 없이 성공만 구제하는 순이득 옵션이다.
+        // 1 → 5 (2026-08-06): 타임아웃 6초와 짝. 총 6번의 짧은 기회 = 종전 30초×2와 비슷한 시간.
+        [SerializeField] private int _vlaRetryCount = 5;
 
         [Header("대본 주행")]
         [Tooltip("경유점 재계산 주기(초) — 목적지는 정적이므로 막힘 복구용으로만 쓴다.")]
@@ -118,6 +162,11 @@ namespace Scripts.ServeMode.Demo
             /// <summary>success / wrong_serve / vla_timeout_exhausted / target_left / tray_lost /
             /// pickup_failed / mat_navigate_failed / anchor_navigate_failed / tray_wait_timeout</summary>
             public string detail;
+
+            /// <summary>픽업을 누가 했는가 — model(모델 성공) / fallback(모델 실패 후 대본) /
+            /// script(모델 픽업 꺼짐) / carried(직전 사이클에서 이미 들고 있었음).
+            /// 서빙 성공률과 분리해 집계하려고 따로 남긴다.</summary>
+            public string pickupMode;
         }
 
         /// <summary>현재 사이클에서 오배달이 확정됐는가 — ServeCycle이 구독으로 세우고 RunVlaAttempt가 읽는다.</summary>
@@ -126,6 +175,11 @@ namespace Scripts.ServeMode.Demo
         private AI_Movement _movement;
         private AICameraRig _cameraRig;
         private NavMeshSurface _surface;
+
+        // 이동 실패 복구용 기준 자세 (EnsureReady에서 1회 캡처)
+        private bool _homePoseCaptured;
+        private Vector3 _homePosition;
+        private Quaternion _homeRotation;
         private Coroutine _loop;
 
         // 경유점 추종 상태 — NavigateTo 코루틴만 읽고 쓴다.
@@ -169,7 +223,18 @@ namespace Scripts.ServeMode.Demo
                 return false;
             }
 
+            // 리그를 배선대 앞 대기 지점으로 정렬 (2026-08-05 씬 실측: TeleopWorkerRig는 주방
+            // 안쪽 (24.5, 23.3)에서 시작한다). 대기 지점은 러너의 시작 규약과 같은 곳이라
+            // 시작 분포가 사이클과 일치하고, 여기서 복구용 홈 자세도 캡처한다.
+            // (영역 비용 전환 이후로는 주방도 걷기 영역이라 "메시 밖 시작"을 피하려는 조치는 아니다.)
+            Vector3 home = ResolveMatStand();
+            TeleportRig(home, _movement.transform.rotation);
+            _homePosition = home;
+            _homeRotation = _movement.transform.rotation;
+            _homePoseCaptured = true;
+
             EnsureNavMeshBaked();
+            DisableWrongServeForcedDelivery();
             return true;
         }
 
@@ -241,9 +306,68 @@ namespace Scripts.ServeMode.Demo
 
         // ──────────────────────────── NavMesh ────────────────────────────
 
+        // ⚠️ 아래 세 상수가 정의하는 "홀 박스"는 2026-08-07 영역 비용 전환 이후
+        // **베이크 경계가 아니라 저비용(정상 통행) 영역의 경계**다. 산출식은 그대로 두고
+        // 역할만 바뀌었다 — 박스 바깥도 굽되 고비용 영역으로 칠한다(EnsureNavMeshBaked 참조).
+
+        /// <summary>홀 박스의 XZ 여유(미터) — 벽은 물리 콜라이더가 막아주므로 박스가 벽을 넘어도
+        /// 무해하고, 실제 누출구는 주방·출입문 방향뿐이라 그 두 면만 절단면이 책임진다.
+        /// 1.2→3.0 (2026-08-05): 1.2는 좌석 주변만 남겨 홀 가장자리·창가 통로가 잘렸다(사용자 확인).</summary>
+        private const float HALL_BAKE_MARGIN = 3.0f;
+
+        /// <summary>주방 방향 절단면이 배선대 앞 대기 지점 뒤로 남기는 여유(미터).</summary>
+        private const float KITCHEN_CUT_SLACK = 0.6f;
+
+        /// <summary>출입문(길) 방향 절단면이 최전방 좌석 앞으로 남기는 통행 여유(미터).
+        /// 1.0→3.5 (2026-08-05): 홀 앞쪽 통로(좌석~출입문 사이)도 걷기 영역이어야 한다 — 3.5면
+        /// 절단면이 z≈0.5로 전면 벽(z=0) 안쪽·출입문 문턱(z=1.2) 직전이라 길로는 안 샌다.</summary>
+        private const float ENTRANCE_CUT_SLACK = 3.5f;
+
+        // ── 영역 비용 방식 (2026-08-07) ──
+
+        /// <summary>홀 박스 바깥으로 더 굽는 여유(미터). 주방(리그 시작점 z≈23.3)과 매장 앞
+        /// 인도를 삼킬 만큼 잡는다 — 모델이 걸어 들어갈 수 있는 곳은 전부 걷기 영역이어야
+        /// "출발점이 메시 밖"이 원천 소멸한다.</summary>
+        private const float OUTSIDE_BAKE_MARGIN = 15f;
+
+        /// <summary>고비용 영역 인덱스 — NavMeshAreas.asset의 미사용 슬롯(3~31) 중 첫 칸.
+        /// 이름은 비어 있지만 인덱스로 쓰는 데는 지장이 없다. 비용은 런타임에만 부여하므로
+        /// (NavMesh.SetAreaCost) 프로젝트 설정 에셋은 건드리지 않는다.</summary>
+        private const int COSTLY_AREA = 3;
+
+        /// <summary>고비용 영역의 통행 비용 배수. 홀 최장 동선(~25m)보다 이 영역 1m 횡단이
+        /// 비싸면 A*가 지름길로 고를 일이 없다 — 100이면 충분하고도 남는다.</summary>
+        private const float COSTLY_AREA_COST = 100f;
+
+        /// <summary>고비용 볼륨의 높이(미터) — 베이크 볼륨 높이 1m를 여유 있게 감싼다.</summary>
+        private const float COST_VOLUME_HEIGHT = 4f;
+
+        /// <summary>정상 통행(홀) 영역만 인정하는 마스크 — **목적지·후보 지점** 샘플링에 쓴다.
+        /// 전역 베이크 이후 AllAreas로 샘플링하면 벽 너머·주방·테이블 뒤에 스냅될 수 있어,
+        /// 종전 "홀 밖은 볼륨 밖이라 자연히 걸러진다"는 성질을 이 마스크가 대신 보장한다.
+        /// 반대로 **출발점** 샘플링은 AllAreas여야 한다 — 고비용 영역에 서 있어도 걸어 나올
+        /// 경로가 나와야 하기 때문이다.</summary>
+        private const int HALL_AREA_MASK = 1 << 0;
+
+        /// <summary>길 방향 판별용 가로등 프랍 접두사 — DayNightVisuals의 자동 탐색 규약과 동일.</summary>
+        private const string STREET_LAMP_PREFIX = "street lamp";
+
         /// <summary>
-        /// 런타임 베이크 — 물리 콜라이더 기준으로 씬 전체를 굽는다. 손님이 스폰되기 전(데모 시작 시점)에
+        /// 런타임 베이크 — 물리 콜라이더 기준. 손님이 스폰되기 전(데모 시작 시점)에
         /// 한 번만 굽는다: 움직이는 손님 콜라이더가 베이크에 섞이면 그 자리가 영구 구멍이 된다.
+        ///
+        /// **영역 비용 방식** (2026-08-07 전환). 종전에는 홀 박스만 굽고 주방·매장 밖은
+        /// 아예 안 깔았는데, 그러면 모델이 서빙 중 주방으로 걸어 들어간 순간 "출발점이 걷기
+        /// 영역 밖"이 되어 경로 계산이 죽고 순간이동으로 복구할 수밖에 없었다. 지금은
+        ///   ① 홀 박스보다 넓게(주방·매장 앞까지) 굽고,
+        ///   ② 홀 박스 **바깥 전체**를 고비용 영역(COSTLY_AREA)으로 칠한다.
+        /// 결과: 평소 경로는 비용 때문에 홀을 벗어나지 않고(문틀 끼임 방지 성질 유지),
+        /// 어쩌다 밖에 있어도 걸어서 돌아올 경로가 항상 존재한다.
+        ///
+        /// 볼륨 **높이 1m는 그대로 유지**한다 — 이건 절약이 아니라 테이블 상판(~0.75m)·
+        /// 배선대 상판(~0.9m)을 걷기 영역에서 빼는 장치다. 씬 전역(CollectObjects.All)으로
+        /// 바꾸면 천장고가 충분한 실내에서 상판이 걷기 섬(island)이 되어 경로가 상판을 탄다.
+        /// 그래서 확장은 **XZ 방향으로만** 한다.
         /// </summary>
         private void EnsureNavMeshBaked()
         {
@@ -252,14 +376,219 @@ namespace Scripts.ServeMode.Demo
                 return;
             }
 
+            // 홀 경계 계산 — 씬 좌표 하드코딩 대신 실제 오브젝트 배치에서 유도한다.
+            // 배선대 자체가 아니라 그 **앞 대기 지점**(ResolveMatStand)을 넣는다: 목적지는 어차피
+            // 대기 지점이고(도착 샘플링 2m), 배선대 좌표를 넣으면 여유 마진이 주방까지 번진다.
+            Vector3 stand = ResolveMatStand();
+            var hall = new Bounds(_movement.transform.position, Vector3.zero);
+            var seatBounds = new Bounds();
+            Vector3 seatCentroid = Vector3.zero;
+            int seatCount = 0;
+            foreach (Seat seat in FindObjectsByType<Seat>(FindObjectsSortMode.None))
+            {
+                // SeatGuard의 더미 Seat는 실제 좌석이 아니라 원점(0,0,0)에 생성되는 재배정 차단용
+                // 소품이다 — 경계에 섞이면 박스가 가게 앞-왼쪽 모서리까지 끌려가 길바닥이 걷기
+                // 영역에 포함된다 (2026-08-05 베이크 진단 실측: seats=13개, min=(0,0,0)).
+                if (seat.name.StartsWith("SeatGuard_", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                Vector3 seatPos = seat.transform.position;
+                if (seatCount == 0) { seatBounds = new Bounds(seatPos, Vector3.zero); }
+                else { seatBounds.Encapsulate(seatPos); }
+                hall.Encapsulate(seatPos);
+                seatCentroid += seatPos;
+                seatCount++;
+            }
+
+            hall.Encapsulate(stand);
+            hall.Expand(new Vector3(HALL_BAKE_MARGIN * 2f, 0f, HALL_BAKE_MARGIN * 2f));
+
+            if (seatCount > 0)
+            {
+                seatCentroid /= seatCount;
+                Vector3 min = hall.min;
+                Vector3 max = hall.max;
+
+                // ① 주방 차단 — "좌석 중심 → 대기 지점" 방향의 면을 대기 지점 바로 뒤에서 자른다.
+                // 대기 지점은 걷기 영역에 남고, 그 너머(배선대·주방 바닥)는 볼륨 밖이 된다.
+                Vector3 toMat = stand - seatCentroid;
+                if (Mathf.Abs(toMat.x) >= Mathf.Abs(toMat.z))
+                {
+                    if (toMat.x > 0f) { max.x = stand.x + KITCHEN_CUT_SLACK; }
+                    else { min.x = stand.x - KITCHEN_CUT_SLACK; }
+                }
+                else
+                {
+                    if (toMat.z > 0f) { max.z = stand.z + KITCHEN_CUT_SLACK; }
+                    else { min.z = stand.z - KITCHEN_CUT_SLACK; }
+                }
+
+                // ② 출입문 차단 — 가로등 프랍(street lamp*, DayNightVisuals와 동일 규약)은 길을 따라
+                // **일렬로** 늘어서 있으므로, 퍼짐이 작은 축이 "가게→길" 방향 축이다. 그쪽 면을
+                // 최전방 좌석 + 여유에서 잘라 출입문 틈으로 볼륨이 새는 것을 막는다.
+                // (중심 방향 판별은 가로등 열이 x로 100m+ 뻗어 있어 축을 오판했다 — 2026-08-05 씬 실측 후 교체)
+                var lampBounds = new Bounds();
+                Vector3 lampCentroid = Vector3.zero;
+                int lampCount = 0;
+                foreach (Transform prop in FindObjectsByType<Transform>(FindObjectsSortMode.None))
+                {
+                    if (prop.name.StartsWith(STREET_LAMP_PREFIX, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (lampCount == 0) { lampBounds = new Bounds(prop.position, Vector3.zero); }
+                        else { lampBounds.Encapsulate(prop.position); }
+                        lampCentroid += prop.position;
+                        lampCount++;
+                    }
+                }
+
+                if (lampCount > 0)
+                {
+                    lampCentroid /= lampCount;
+                    if (lampBounds.size.x >= lampBounds.size.z)
+                    {
+                        // 가로등 열이 x축을 따라 뻗음 → 길은 z 방향 어느 한쪽에 있다.
+                        if (lampCentroid.z > seatCentroid.z) { max.z = Mathf.Min(max.z, seatBounds.max.z + ENTRANCE_CUT_SLACK); }
+                        else { min.z = Mathf.Max(min.z, seatBounds.min.z - ENTRANCE_CUT_SLACK); }
+                    }
+                    else
+                    {
+                        if (lampCentroid.x > seatCentroid.x) { max.x = Mathf.Min(max.x, seatBounds.max.x + ENTRANCE_CUT_SLACK); }
+                        else { min.x = Mathf.Max(min.x, seatBounds.min.x - ENTRANCE_CUT_SLACK); }
+                    }
+                }
+
+                hall.SetMinMax(min, max);
+
+                // 진단 (볼륨이 기대와 다를 때 원인 특정용): 각 입력점과 절단 근거를 함께 남긴다.
+                Debug.Log($"[DemoServeDirector] 베이크 진단 — rig={_movement.transform.position:F1}, " +
+                          $"stand={stand:F1}, seats={seatCount}개 [{seatBounds.min:F1}~{seatBounds.max:F1}], " +
+                          $"lamps={lampCount}개(span {lampBounds.size.x:F0}×{lampBounds.size.z:F0})");
+            }
+            else
+            {
+                Debug.LogWarning("[DemoServeDirector] 베이크 진단 — Seat을 하나도 찾지 못해 절단 없이 굽습니다.");
+            }
+
+            // 실제 베이크 범위 = 홀 박스 + 바깥 여유. XZ만 넓히고 높이는 손대지 않는다.
+            Bounds bake = hall;
+            bake.Expand(new Vector3(OUTSIDE_BAKE_MARGIN * 2f, 0f, OUTSIDE_BAKE_MARGIN * 2f));
+
+            // 바닥 기준 y — 볼륨 높이 1m(±0.5m)로 바닥은 포함하되 상판류는 상단 밖으로 밀어낸다.
+            float floorY = _movement.transform.position.y;
+
+            // 고비용 영역 칠하기는 **베이크 전에** 끝나야 한다 — NavMeshModifierVolume은
+            // BuildNavMesh 시점에 수집되므로(AppendModifierVolumes) 순서가 뒤집히면 무효다.
+            CreateCostVolumes(hall, bake, floorY);
+            NavMesh.SetAreaCost(COSTLY_AREA, COSTLY_AREA_COST);
+
             var surfaceObject = new GameObject("DemoNavMeshSurface");
+            surfaceObject.transform.position = new Vector3(bake.center.x, floorY, bake.center.z);
+
             _surface = surfaceObject.AddComponent<NavMeshSurface>();
-            _surface.collectObjects = CollectObjects.All;
+            _surface.collectObjects = CollectObjects.Volume;
+            _surface.center = Vector3.zero;
+            _surface.size = new Vector3(bake.size.x, 1f, bake.size.z);
             _surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
 
             float started = Time.realtimeSinceStartup;
             _surface.BuildNavMesh();
-            Debug.Log($"[DemoServeDirector] NavMesh 런타임 베이크 완료 ({Time.realtimeSinceStartup - started:F2}초).");
+            Debug.Log($"[DemoServeDirector] NavMesh 영역 비용 베이크 완료 ({Time.realtimeSinceStartup - started:F2}초) — " +
+                      $"베이크 x[{bake.min.x:F1}..{bake.max.x:F1}] z[{bake.min.z:F1}..{bake.max.z:F1}], " +
+                      $"저비용 홀 x[{hall.min.x:F1}..{hall.max.x:F1}] z[{hall.min.z:F1}..{hall.max.z:F1}], " +
+                      $"바깥은 area {COSTLY_AREA} 비용 {COSTLY_AREA_COST:F0}배. " +
+                      "기대값: 주방(z>14)·길(z<0)이 베이크 범위 안에 들어오되 고비용으로 칠해졌을 것.");
+        }
+
+        /// <summary>
+        /// 홀 박스 **바깥**(= 베이크 볼륨 − 홀 박스)을 고비용 영역으로 칠한다.
+        ///
+        /// 축정렬 박스끼리의 차집합이므로 슬래브 4장(−x / +x / −z / +z)으로 빈틈없이 덮인다.
+        /// 반대 설계(surface.defaultArea를 고비용으로 두고 홀만 Walkable 볼륨으로 되돌리기)를
+        /// 쓰지 않은 이유: NavMeshModifierVolume이 문서로 보장하는 우선순위는 "값이 큰 area가
+        /// 이긴다"뿐이라 area 0 볼륨이 기본값을 덮어쓴다는 보장이 없다. 3 > 0 방향만 안전하다.
+        /// </summary>
+        private static void CreateCostVolumes(Bounds hall, Bounds bake, float floorY)
+        {
+            var root = new GameObject("DemoNavMeshCostVolumes");
+
+            // 좌우 슬래브가 z 전 구간을 맡고, 앞뒤 슬래브는 홀의 x 구간만 맡는다 (모서리 중복 방지).
+            AddCostVolume(root.transform, floorY, bake.min.x, hall.min.x, bake.min.z, bake.max.z);
+            AddCostVolume(root.transform, floorY, hall.max.x, bake.max.x, bake.min.z, bake.max.z);
+            AddCostVolume(root.transform, floorY, hall.min.x, hall.max.x, bake.min.z, hall.min.z);
+            AddCostVolume(root.transform, floorY, hall.min.x, hall.max.x, hall.max.z, bake.max.z);
+        }
+
+        /// <summary>XZ 사각형 하나를 고비용 영역 볼륨으로 세운다. 두께가 없으면 만들지 않는다.</summary>
+        private static void AddCostVolume(Transform parent, float floorY,
+            float minX, float maxX, float minZ, float maxZ)
+        {
+            float sizeX = maxX - minX;
+            float sizeZ = maxZ - minZ;
+            if (sizeX <= 0.01f || sizeZ <= 0.01f)
+            {
+                return;   // 홀 박스가 베이크 볼륨 면에 붙어 있는 경우 — 칠할 것이 없다
+            }
+
+            var volumeObject = new GameObject("CostVolume");
+            volumeObject.transform.SetParent(parent, false);
+            volumeObject.transform.position = new Vector3(
+                (minX + maxX) * 0.5f, floorY, (minZ + maxZ) * 0.5f);
+
+            var volume = volumeObject.AddComponent<NavMeshModifierVolume>();
+            volume.center = Vector3.zero;
+            volume.size = new Vector3(sizeX, COST_VOLUME_HEIGHT, sizeZ);
+            volume.area = COSTLY_AREA;
+        }
+
+        /// <summary>
+        /// 수집 모드용 오배식 강제 전달을 데모에서 끈다 — 본편 규칙(잘못된 트레이는 거절)으로 동작시킨다.
+        /// 핸들러의 폴링은 Start 코루틴이라 enabled=false로는 멈추지 않으므로 컴포넌트를 파괴한다
+        /// (런타임 전용 — 씬 파일·수집 모드는 무손상). ServeCycle의 구독 코드는 null을 허용한다.
+        /// </summary>
+        private void DisableWrongServeForcedDelivery()
+        {
+            ServeModeWrongServeHandler handler =
+                FindFirstObjectByType<ServeModeWrongServeHandler>(FindObjectsInactive.Include);
+            if (handler != null)
+            {
+                Destroy(handler);
+                Debug.Log("[DemoServeDirector] 오배식 강제 전달 비활성화 — 잘못된 서빙은 본편 규칙대로 거절만 된다.");
+            }
+        }
+
+        /// <summary>
+        /// 이동 실패(문틀 끼임 등) 후 리그를 시작 자세로 복귀시킨다 — 낀 몸이 다음 판까지 이어져
+        /// 배치 전체가 연쇄 실패하는 것을 한 판 손실로 끊는 보험. CharacterController가 켜진 채
+        /// transform을 옮기면 내부 위치가 되돌리므로 잠시 끄고 옮긴다.
+        /// </summary>
+        public void RecoverActorToHome()
+        {
+            if (!_homePoseCaptured || _movement == null)
+            {
+                return;
+            }
+
+            TeleportRig(_homePosition, _homeRotation);
+            Debug.LogWarning("[DemoServeDirector] 이동 실패 복구 — 리그를 배선대 앞 시작 지점으로 순간이동.");
+        }
+
+        /// <summary>CharacterController가 켜진 채 transform을 옮기면 내부 위치가 되돌리므로 잠시 끄고 옮긴다.</summary>
+        private void TeleportRig(Vector3 position, Quaternion rotation)
+        {
+            var controller = _movement.GetComponent<CharacterController>();
+            if (controller != null)
+            {
+                controller.enabled = false;
+            }
+
+            _movement.transform.SetPositionAndRotation(position, rotation);
+
+            if (controller != null)
+            {
+                controller.enabled = true;
+            }
         }
 
         // ──────────────────────────── 메인 루프 ────────────────────────────
@@ -339,15 +668,29 @@ namespace Scripts.ServeMode.Demo
             bool cycleDone = false;
             try
             {
-                // ② NAVIGATE 1/2 — 배선대 앞(학습 시작 분포와 같은 지점)으로.
+                // ② NAVIGATE 1/2 — 픽업 출발점으로.
+                //
+                // 모델 픽업일 때는 대본이 배선대 앞까지 데려다주지 않는다. 수집 때 시작점·방향을
+                // 랜덤화했으므로(사용자 확인, 2026-08-06) 평가도 같은 분포여야 한다 —
+                // 대기 지점에 세우고 트레이까지 조준해 주면 픽업이 "발화 1회"로 축소돼
+                // 측정이 무의미해진다(직전 배치 실측: 오라클 확정 127/1틱, 발화 0~1회, 9/9 성공).
+                // 랜덤 시작에서는 탐색·접근·조준·집기가 모두 모델 몫이 된다.
                 Vector3 matStand = ResolveMatStand();
                 bool arrived = false;
-                yield return NavigateTo(matStand, ok => arrived = ok);
-                if (!arrived)
+                if (_modelPickup)
                 {
-                    Debug.LogWarning("[DemoServeDirector] 배선대 접근 실패 — 사이클 중단.");
-                    result.detail = "mat_navigate_failed";
-                    yield break;
+                    ApplyRandomPickupStart(matStand);
+                    arrived = true;   // 대본 이동이 없으므로 접근 실패도 없다
+                }
+                else
+                {
+                    yield return NavigateTo(matStand, ok => arrived = ok);
+                    if (!arrived)
+                    {
+                        Debug.LogWarning("[DemoServeDirector] 배선대 접근 실패 — 사이클 중단.");
+                        result.detail = "mat_navigate_failed";
+                        yield break;
+                    }
                 }
 
                 // 직전 사이클이 실패해 손에 낡은 트레이가 남아 있으면 게임의 반납 경로로 비운다 —
@@ -357,18 +700,44 @@ namespace Scripts.ServeMode.Demo
                     ReturnStaleHeldItem();
                 }
 
-                // 픽업 — TryPickup("2m 최근접")이 아니라 **타깃 트레이를 직접 건넨다**(TryReceiveItem,
+                // 픽업 — ① 모델(FSM ACQUIRE_SERVING_TRAY) → ② 실패 시 대본 폴백.
+                //
+                // 모델에게 여는 이유: ACQUIRE_SERVING_TRAY는 FSM 계약·학습 데이터에 있는 단계이고,
+                // 데모가 이를 대본으로 처리한 것은 V2 시절 "서빙 실력만 분리 측정" 목적의 한시 조치였다.
+                // 폴백을 남기는 이유: 픽업 실패가 판을 죽이면 서빙 성공률이 픽업 실패에 오염된다 —
+                // 두 능력을 한 배치에서 따로 재려고 픽업 결과는 pickupMode로 분리 집계한다.
+                //
+                // 대본 폴백은 TryPickup("2m 최근접")이 아니라 **타깃 트레이를 직접 건넨다**(TryReceiveItem,
                 // 본편 Actor 규약). 최근접 방식은 10회 리허설에서 4회 실패했다(2026-08-03 실측):
                 // 정지 위치 오차로 트레이가 2m 경계 밖이거나(3회), 옆의 다른 트레이를 집었다(1회).
-                // 어느 트레이인지 코드가 정확히 알므로 추첨할 이유가 없다.
-                // (직전 실패 사이클에서 이미 타깃 트레이를 들고 있으면 그대로 쓴다)
-                FaceTowardHorizontal(readyTray.transform.position);
                 bool picked = IsTargetTray(_movement.HeldItem, order.Number);
+                if (picked)
+                {
+                    // 직전 실패 사이클에서 이미 타깃 트레이를 들고 있으면 그대로 쓴다.
+                    result.pickupMode = "carried";
+                }
+                else if (_modelPickup && readyTray != null)
+                {
+                    bool modelPicked = false;
+                    yield return RunVlaPickupAttempt(order, readyTray, ok => modelPicked = ok);
+                    picked = modelPicked;
+                    result.pickupMode = modelPicked ? "model" : "fallback";
+                }
+
                 if (!picked && readyTray != null)
                 {
+                    // 폴백 — 모델이 배선대에서 멀어졌을 수 있으므로 대기 지점으로 복귀 후 건넨다
+                    // (TryReceiveItem 자체는 거리 제약이 없지만, 다음 단계 출발점을 학습 분포와 맞춘다).
+                    yield return NavigateTo(matStand, _ => { });
+                    FaceTowardHorizontal(readyTray.transform.position);
                     picked = _movement.TryReceiveItem(readyTray.GetComponent<PickupableItem>());
+                    if (string.IsNullOrEmpty(result.pickupMode))
+                    {
+                        result.pickupMode = "script";
+                    }
                 }
-                Debug.Log($"[DemoServeDirector] 픽업 결과 — 성공={picked}, " +
+
+                Debug.Log($"[DemoServeDirector] 픽업 결과 — 성공={picked}, 경로={result.pickupMode}, " +
                           $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
 
                 if (!picked || !IsTargetTray(_movement.HeldItem, order.Number))
@@ -489,6 +858,172 @@ namespace Scripts.ServeMode.Demo
             }
         }
 
+        // ──────────────────────────── FSM 지시문 + 오라클 ────────────────────────────
+
+        /// <summary>FSM 계약 지시문 — `serve customer {N} TASK_STAGE=... VLM_RESULT=...`.</summary>
+        private static string BuildFsmInstruction(int orderNumber, string stage, string vlmResult)
+        {
+            return $"serve customer {orderNumber} TASK_STAGE={stage} VLM_RESULT={vlmResult}";
+        }
+
+        /// <summary>
+        /// 서빙 단계 지시문 — 타깃이 **보이면** `SERVE + CONFIRMED`, 놓쳤으면 `RECHECK_TARGET + UNCLEAR`.
+        ///
+        /// 학습 라벨러는 확정된 타깃을 놓친 프레임을 RECHECK_TARGET으로 표현했고 SERVE에는 항상
+        /// CONFIRMED가 붙었다. 종전의 `SERVE + UNCLEAR`(2026-08-05~06)는 학습에 없는 조합이었다.
+        /// 판정 기준을 "중앙"이 아니라 "보임(좌/중/우)"으로 둔 것도 라벨러를 따른 것이다 —
+        /// 확정된 타깃은 접근 중 중앙에서 벗어나도 놓치기 전까지 CONFIRMED가 유지됐다.
+        /// </summary>
+        private string BuildServeInstruction(int orderNumber, Transform customerTransform)
+        {
+            string direction = ServeModeOracleHint.ComputeVisibleDirection(
+                _hintCamera, customerTransform, ServeModeOracleHint.CUSTOMER_AIM_HEIGHT);
+
+            return direction == ServeModeOracleHint.NOT_VISIBLE
+                ? BuildFsmInstruction(orderNumber, STAGE_RECHECK_TARGET, RESULT_UNCLEAR)
+                : BuildFsmInstruction(orderNumber, STAGE_SERVE, RESULT_CONFIRMED);
+        }
+
+        /// <summary>
+        /// 픽업 오라클 — 학습 라벨러가 ACQUIRE 단계를 **항상 UNCLEAR**로 기록했으므로 그대로 따른다
+        /// (2026-08-06 정정: 화면 중앙 기준 CONFIRMED는 학습에 없는 조합이었다).
+        /// `_pickupOracleFixedConfirmed`는 "확정 신호를 주면 모델이 집는가"를 보는 진단용 스위치다.
+        /// </summary>
+        private string ResolvePickupVlmResult(Transform trayTransform)
+        {
+            return _pickupOracleFixedConfirmed ? RESULT_CONFIRMED : RESULT_UNCLEAR;
+        }
+
+        /// <summary>
+        /// 픽업 시작 자세를 랜덤화한다 — 배선대 앞 대기 지점 기준 반경 안의 NavMesh 유효 지점 +
+        /// 랜덤 yaw + 수평 pitch. 러너의 `ApplySeededStartPose`와 같은 취지(초기 조건 통제 + 분포
+        /// 재현)이며, 위치까지 흩는 것은 수집 때의 랜덤 시작을 따른 것이다.
+        /// </summary>
+        private void ApplyRandomPickupStart(Vector3 matStand)
+        {
+            Vector3 start = matStand;
+            for (int attempt = 0; attempt < 24; attempt++)
+            {
+                float angle = UnityEngine.Random.Range(0f, 360f) * Mathf.Deg2Rad;
+                float radius = UnityEngine.Random.Range(_pickupStartMinRadius, _pickupStartMaxRadius);
+                var candidate = new Vector3(
+                    matStand.x + Mathf.Cos(angle) * radius,
+                    matStand.y,
+                    matStand.z + Mathf.Sin(angle) * radius);
+
+                // 홀 NavMesh 위의 지점만 채택한다 — 벽 너머·주방은 고비용 영역이라 마스크가 거른다
+                // (영역 비용 전환 전에는 "볼륨 밖"이라는 성질이 같은 역할을 했다).
+                if (NavMesh.SamplePosition(candidate, out NavMeshHit hit, 0.6f, HALL_AREA_MASK))
+                {
+                    start = hit.position;
+                    break;
+                }
+            }
+
+            TeleportRig(start, Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f));
+
+            // pitch는 수평으로 — 트레이를 조준해 주면 픽업이 발화 1회로 축소된다.
+            _cameraRig.ExternalPitchControl = true;   // 마우스가 초기 pitch를 덮어쓰지 않게 선점
+            _cameraRig.ApplyPitchDelta(-_cameraRig.PitchDegrees);
+
+            Debug.Log($"[DemoServeDirector] 픽업 시작 자세 랜덤 — 위치={start:F1} " +
+                      $"(대기 지점에서 {Vector3.Distance(start, matStand):F1}m), yaw 랜덤, pitch 수평.");
+        }
+
+        // ──────────────────────────── 픽업 (ACQUIRE_SERVING_TRAY) ────────────────────────────
+
+        /// <summary>
+        /// 모델 픽업 1회: 트레이 조준 스냅 → 오라클 지시문 → 추론 → 손에 타깃 트레이가 들어오면 성공.
+        /// 실패해도 사이클을 죽이지 않는다 — 호출부가 대본 폴백으로 이어간다.
+        /// </summary>
+        private IEnumerator RunVlaPickupAttempt(Order order, ServingTray tray, Action<bool> onDone)
+        {
+            if (tray == null)
+            {
+                onDone(false);
+                yield break;
+            }
+
+            // 시작 자세는 ApplyRandomPickupStart가 이미 랜덤화했다 — 여기서 조준해 주지 않는다.
+            Transform trayTransform = tray.transform;
+            string vlmResult = ResolvePickupVlmResult(trayTransform);
+            if (!_policy.TrySetInstruction(
+                    BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, vlmResult)))
+            {
+                _cameraRig.ExternalPitchControl = false;
+                Debug.LogWarning("[DemoServeDirector] 픽업 지시문 설정 실패 — 대본 폴백으로 넘어갑니다.");
+                onDone(false);
+                yield break;
+            }
+
+            bool picked = false;
+            int confirmedTicks = 0, unclearTicks = 0;
+            // 방향 분해 집계 — "확정 0틱"이 조준 실패(left/right)인지 아예 안 보인 것(not_visible)인지
+            // 가른다. 전자면 모델의 조준 문제, 후자면 가림·화면 밖 등 기하 문제다.
+            int dirLeft = 0, dirCenter = 0, dirRight = 0, dirNotVisible = 0;
+            int firesBefore = _policy.InteractFireCount;
+            string endReason = "timeout";
+            try
+            {
+                _policy.StartInference();
+
+                string lastResult = vlmResult;
+                float started = Time.time;
+                while (Time.time - started < _vlaPickupTimeoutSeconds)
+                {
+                    if (IsTargetTray(_movement.HeldItem, order.Number))
+                    {
+                        picked = true;
+                        endReason = "success";
+                        break;
+                    }
+
+                    if (tray == null)
+                    {
+                        endReason = "tray_lost";
+                        break;
+                    }
+
+                    // 오라클을 매 프레임 갱신한다 — 값이 바뀔 때만 재조립(지시문 문자열 재생성 비용 절감).
+                    string direction = ServeModeOracleHint.ComputeVisibleDirection(
+                        _hintCamera, trayTransform, TRAY_AIM_HEIGHT);
+                    if (direction == "left") dirLeft++;
+                    else if (direction == "center") dirCenter++;
+                    else if (direction == "right") dirRight++;
+                    else dirNotVisible++;
+
+                    string current = ResolvePickupVlmResult(trayTransform);
+                    if (current == RESULT_CONFIRMED) { confirmedTicks++; } else { unclearTicks++; }
+                    if (current != lastResult)
+                    {
+                        _policy.TrySetInstruction(
+                            BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, current));
+                        lastResult = current;
+                    }
+
+                    yield return null;
+                }
+            }
+            finally
+            {
+                Debug.Log($"[DemoServeDirector] 픽업 시도 종료 — 사유={endReason}, " +
+                          $"발화={_policy.InteractFireCount - firesBefore}회, " +
+                          $"오라클(확정/미확정)={confirmedTicks}/{unclearTicks}틱" +
+                          $"{(_pickupOracleFixedConfirmed ? "(고정 확정)" : "")}, " +
+                          $"트레이 방향(L/C/R/NV)={dirLeft}/{dirCenter}/{dirRight}/{dirNotVisible}, " +
+                          $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
+                _policy.StopInference();   // ExternalPitchControl은 StopInference가 반환한다
+
+                // 엉뚱한 것을 집었으면 게임의 배치 경로로 되돌린다 — 손이 차 있으면 폴백 픽업이 실패한다.
+                if (!picked && _movement.IsHoldingItem)
+                {
+                    _movement.TryPlace();
+                }
+            }
+
+            onDone(picked);
+        }
+
         // ──────────────────────────── HANDOFF + VLA ────────────────────────────
 
         /// <summary>핸드오프 1회: 자세 스냅 → 힌트 지시문 설정 → 추론 → 성공/타임아웃 관찰.</summary>
@@ -507,11 +1042,13 @@ namespace Scripts.ServeMode.Demo
             _cameraRig.ExternalPitchControl = true;   // 마우스가 초기 pitch를 덮어쓰지 않게 선점
             _cameraRig.ApplyPitchDelta(-_handoffPitchDownDegrees - _cameraRig.PitchDegrees);
 
-            // FSM 규약 (2026-08-05, xvla-FSM-serve-tray 전환): NavMesh가 탐색·접근을 끝내고
-            // 손님 정면 조준 상태에서 넘기므로 모델 관점의 단계는 SERVE다. VLM 확인은 데모에서
-            // oracle이 대신하므로 TARGET_CONFIRMED 고정. 방향 힌트는 학습에서 제거돼(보존율 0) 안 쓴다.
-            if (!_policy.TrySetInstruction(
-                    $"serve customer {order.Number} TASK_STAGE=SERVE VLM_RESULT=TARGET_CONFIRMED"))
+            // FSM 규약: NavMesh가 탐색·접근을 끝내고 손님 정면 조준 상태에서 넘기므로 단계는 SERVE다.
+            // VLM_RESULT는 **오라클이 매 프레임 판정**한다 (2026-08-05 고정값에서 전환): 고정
+            // TARGET_CONFIRMED는 모델이 타깃을 놓치고 배회하는 동안에도 "확인됐으니 줘라"를
+            // 계속 말하는 셈이라, 눈앞의 엉뚱한 손님에게 서빙하는 오발의 문을 열어둔다.
+            // 방향 힌트(VISUAL_HINT)는 학습에서 제거돼(보존율 0) 쓰지 않는다.
+            string serveInstruction = BuildServeInstruction(order.Number, customer.transform);
+            if (!_policy.TrySetInstruction(serveInstruction))
             {
                 _cameraRig.ExternalPitchControl = false;
                 Debug.LogWarning("[DemoServeDirector] 지시문 설정 실패.");
@@ -552,13 +1089,20 @@ namespace Scripts.ServeMode.Demo
                         break;
                     }
 
-                    // FSM 모델은 힌트를 안 쓰므로 지시문 갱신은 없다. 힌트 분포 집계는
-                    // "타깃이 화면 어디에 있었나" 진단 로그용으로만 유지한다.
+                    // 힌트 분포는 "타깃이 화면 어디에 있었나" 진단용으로 계속 집계하고,
+                    // 같은 판정에서 나온 오라클 결과를 값이 바뀔 때만 지시문에 반영한다.
                     string current = ComputeCustomerHint(order.Customer);
                     if (current == "left") hintLeft++;
                     else if (current == "center") hintCenter++;
                     else if (current == "right") hintRight++;
                     else hintNotVisible++;
+
+                    string currentInstruction = BuildServeInstruction(order.Number, order.Customer.transform);
+                    if (currentInstruction != serveInstruction)
+                    {
+                        _policy.TrySetInstruction(currentInstruction);
+                        serveInstruction = currentInstruction;
+                    }
 
                     yield return null;
                 }
@@ -596,7 +1140,19 @@ namespace Scripts.ServeMode.Demo
         {
             Transform rig = _movement.transform;
 
-            if (!TrySampleOnNavMesh(destination, out Vector3 goal))
+            // 출발점 점검 — 영역 비용 전환(2026-08-07) 이후 주방·매장 밖까지 걷기 영역이라
+            // "출발점이 메시 밖"은 원칙적으로 나오지 않는다. 종전의 순간이동 복구는 제거했다:
+            // 고비용 영역에 서 있어도 CalculatePath(AllAreas)가 걸어 나올 경로를 돌려주기 때문이다.
+            // 이 경고가 찍힌다면 베이크 볼륨이 모자란 것이므로 진단 신호로만 남긴다.
+            if (!NavMesh.SamplePosition(rig.position, out _, 1f, NavMesh.AllAreas))
+            {
+                Debug.LogWarning($"[DemoServeDirector] 출발점이 NavMesh 밖 ({rig.position:F1}) — " +
+                                 "OUTSIDE_BAKE_MARGIN 확대 검토 필요.");
+            }
+
+            // 목적지는 **홀 영역만** 인정한다 — 전역 베이크 이후로는 AllAreas로 스냅하면
+            // 벽 너머·주방에 붙을 수 있어, 종전 "볼륨 밖이라 자연히 걸러진다"를 마스크가 대신한다.
+            if (!TrySampleOnNavMesh(destination, out Vector3 goal, HALL_AREA_MASK))
             {
                 Debug.LogWarning($"[DemoServeDirector] 목적지 {destination:F1} 근처에 NavMesh가 없습니다.");
                 onDone(false);
@@ -623,7 +1179,8 @@ namespace Scripts.ServeMode.Demo
                 if (Time.time - lastRepath > _repathIntervalSeconds)
                 {
                     lastRepath = Time.time;
-                    if (!TrySampleOnNavMesh(rig.position, out Vector3 from) ||
+                    // 출발점만은 AllAreas — 고비용 영역에 서 있어도 경로가 나와야 한다.
+                    if (!TrySampleOnNavMesh(rig.position, out Vector3 from, NavMesh.AllAreas) ||
                         !NavMesh.CalculatePath(from, goal, NavMesh.AllAreas, _path) ||
                         _path.status == NavMeshPathStatus.PathInvalid ||
                         _path.corners.Length < 2)
@@ -672,9 +1229,13 @@ namespace Scripts.ServeMode.Demo
             onDone(true);
         }
 
-        private static bool TrySampleOnNavMesh(Vector3 position, out Vector3 sampled)
+        /// <summary>
+        /// 지점을 NavMesh 위로 스냅한다. <paramref name="areaMask"/>가 어떤 영역을 인정할지 정한다 —
+        /// 목적지·후보 지점은 <see cref="HALL_AREA_MASK"/>(홀만), 출발점은 <c>NavMesh.AllAreas</c>.
+        /// </summary>
+        private static bool TrySampleOnNavMesh(Vector3 position, out Vector3 sampled, int areaMask)
         {
-            if (NavMesh.SamplePosition(position, out NavMeshHit hit, 2f, NavMesh.AllAreas))
+            if (NavMesh.SamplePosition(position, out NavMeshHit hit, 2f, areaMask))
             {
                 sampled = hit.position;
                 return true;
@@ -760,7 +1321,8 @@ namespace Scripts.ServeMode.Demo
             {
                 Vector3 frontal = seatPosition + baseDirection * _handoffDistanceMeters;
                 frontal.y = _movement.transform.position.y;
-                Vector3 resolved = TrySampleOnNavMesh(frontal, out Vector3 frontalSnapped) ? frontalSnapped : frontal;
+                Vector3 resolved = TrySampleOnNavMesh(frontal, out Vector3 frontalSnapped, HALL_AREA_MASK)
+                    ? frontalSnapped : frontal;
                 Debug.Log($"[DemoServeDirector] 앵커 선택 — 전략=Frontal, 위치={resolved:F1}");
                 return resolved;
             }
@@ -777,9 +1339,9 @@ namespace Scripts.ServeMode.Demo
                 Vector3 candidate = seatPosition + direction * _handoffDistanceMeters;
                 candidate.y = _movement.transform.position.y;
 
-                if (!TrySampleOnNavMesh(candidate, out Vector3 snapped))
+                if (!TrySampleOnNavMesh(candidate, out Vector3 snapped, HALL_AREA_MASK))
                 {
-                    continue;   // 걸을 수 없는 자리(테이블 위 등)는 후보에서 제외
+                    continue;   // 걸을 수 없는 자리(테이블 위 등)·홀 밖은 후보에서 제외
                 }
 
                 // 이 자리에서 봤을 때, 타깃 방향과 가장 가까운 타 손님 방향의 각도차(클리어런스).
@@ -826,7 +1388,8 @@ namespace Scripts.ServeMode.Demo
 
             Vector3 fallback = seatPosition + baseDirection * _handoffDistanceMeters;
             fallback.y = _movement.transform.position.y;
-            return TrySampleOnNavMesh(fallback, out Vector3 fallbackSnapped) ? fallbackSnapped : fallback;
+            return TrySampleOnNavMesh(fallback, out Vector3 fallbackSnapped, HALL_AREA_MASK)
+                ? fallbackSnapped : fallback;
         }
 
         /// <summary>

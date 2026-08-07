@@ -51,6 +51,7 @@ namespace Scripts
 
         private Player_ItemPickup _itemPickup;
         private UnityEngine.Camera _camera;
+        private Camera.CameraRig _cameraRig; // 1인칭/3인칭 판별용 — 3인칭에서는 파지 기준점을 손 뼈대로 바꾼다
         private Gameplay.Contamination _target;
         private Vector3 _targetOriginalScale;
         private float _cleanTimer;
@@ -65,6 +66,7 @@ namespace Scripts
         private void Start()
         {
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
+            _cameraRig = FindFirstObjectByType<Camera.CameraRig>(); // 없는 씬(ServeMode 등)에서는 1인칭 파지로 동작
         }
 
         private void Update()
@@ -127,10 +129,17 @@ namespace Scripts
             PickupableItem held = _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex);
             Quaternion bodyYaw = Quaternion.Euler(0f, transform.eulerAngles.y, 0f);
 
+            // 3인칭에서는 몸 기준 고정 오프셋이 "허공에 뜬 대걸레"로 보인다 — 캐릭터 전신이
+            // 화면에 나오므로 파지 기준점을 실제 오른손 뼈대 위치로 바꿔 손에 쥔 것처럼 보이게 한다.
+            // (1인칭 화면 연출용 오프셋/들어올림은 1인칭에서만 적용)
+            bool firstPerson = _cameraRig == null || _cameraRig.IsFirstPersonActive;
+            Transform handBone = _itemPickup.HandBone;
+            bool useHandAnchor = !firstPerson && handBone != null;
+
             // 시선을 위로 올릴수록 대걸레를 들어올린다 (봉 상단이 시야에 들어오는 연출).
             // 카메라 x오일러(0~90=아래, 270~360=위)를 부호 있는 피치로 변환해 사용한다.
             float lift = 0f;
-            if (_camera != null)
+            if (_camera != null && !useHandAnchor)
             {
                 float pitch = _camera.transform.eulerAngles.x;
                 float signedPitch = pitch > 180f ? pitch - 360f : pitch;
@@ -161,7 +170,9 @@ namespace Scripts
                 }
 
                 Quaternion swingRotation = bodyYaw * Quaternion.Euler(pitch, 0f, _rollAngle);
-                Vector3 handPosition = transform.position + bodyYaw * _gripOffset;
+                Vector3 handPosition = useHandAnchor
+                    ? handBone.position
+                    : transform.position + bodyYaw * _gripOffset;
                 held.transform.rotation = swingRotation;
                 // 손(그립) 위치 고정 — 피벗을 그립 기준으로 역산해 봉이 손 안에서 도는 것처럼 보이게 한다
                 held.transform.position = handPosition - swingRotation * (Vector3.up * _swingGripLocalHeight);
@@ -169,8 +180,17 @@ namespace Scripts
             }
 
             // 평소 파지: 봉을 뒤집어 헤드가 위로 오게 든다 (+180° — 모델은 헤드가 로컬 -Y).
-            held.transform.rotation = bodyYaw * Quaternion.Euler(_leanAngle + 180f, 0f, _rollAngle);
-            held.transform.position = transform.position + bodyYaw * _gripOffset + Vector3.up * lift;
+            Quaternion holdRotation = bodyYaw * Quaternion.Euler(_leanAngle + 180f, 0f, _rollAngle);
+            held.transform.rotation = holdRotation;
+            if (useHandAnchor)
+            {
+                // 3인칭: 봉의 그립 지점(피벗에서 위로 _swingGripLocalHeight)이 손 뼈대에 오도록 역산 — 손에 쥔 모습
+                held.transform.position = handBone.position - holdRotation * (Vector3.up * _swingGripLocalHeight);
+            }
+            else
+            {
+                held.transform.position = transform.position + bodyYaw * _gripOffset + Vector3.up * lift;
+            }
         }
 
         /// <summary>좌클릭 스윙 입력·진행 처리. 스윙 중간(헤드가 정면을 지나는 시점)에 1회 타격 판정한다.</summary>

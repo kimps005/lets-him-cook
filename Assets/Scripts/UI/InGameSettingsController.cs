@@ -173,11 +173,21 @@ namespace UI
             ScreenFader.FadeToScene(_mainMenuSceneName);
         }
 
+        // 씬 전환(메인메뉴로 나가기 등)으로 파괴될 때 전역 입력 잠금이 남지 않도록 반드시 해제한다
+        private void OnDestroy()
+        {
+            Scripts.KeyBindings.GameplayInputLocked = false;
+        }
+
         /// <summary>열려 있는 동안 커서를 풀고 이동/시점 스크립트를 잠근다.</summary>
         private void SetPlayerControlLocked(bool locked)
         {
             Cursor.lockState = locked ? CursorLockMode.None : CursorLockMode.Locked;
             Cursor.visible = locked;
+
+            // 설정창이 열려 있는 동안 F/Q 등 상호작용 키가 게임플레이로 새지 않게 전역 차단한다
+            // (리바인딩 중 F를 누르면 키 등록과 동시에 상호작용까지 발동하던 버그 방지)
+            Scripts.KeyBindings.GameplayInputLocked = locked;
 
             // 설정창이 열려 있는 동안 화면 중앙 십자 에임을 숨긴다 (마우스 커서와 겹쳐 혼란을 주는 문제)
             if (_crosshair != null)

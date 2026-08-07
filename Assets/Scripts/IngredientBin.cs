@@ -42,6 +42,9 @@ namespace Scripts
         [SerializeField] private string _displayName;
         [SerializeField] private float _labelCharacterSize = 0.014f;
 
+        [Tooltip("이 재료가 해금되는 일차 — 해금 전에는 라벨이 ???로 표시된다 (1 = 처음부터 공개)")]
+        [SerializeField] private int _unlockDay = 1;
+
         // 재고 모형을 쌓는 줄들의 로컬 오프셋 — 조립 동선이 진열대 뒤편(-z)에 있으므로
         // 꺼내기 쉬운 -z 끝이 첫째 줄(앞줄)이고, 손님 쪽(+z)으로 차례로 밀려 쌓인다.
         // (칸 콜라이더 로컬 z 범위 -1.3~+0.3 안에서 0.3 간격 — 넷째 줄까지 진열)
@@ -62,6 +65,7 @@ namespace Scripts
         private Actor _playerActor; // F키 입력부가 공용 함수(TakeFrom/InsertFrom)에 넘기는 플레이어 행위자
         private UnityEngine.Camera _camera;
         private Collider _aimCollider;
+        private readonly List<TextMesh> _labels = new List<TextMesh>(); // 해금 일차가 바뀔 때 ??? ↔ 재료명 갱신용
 
         // 재고 시각화 모형 — 줄(ROW_LOCAL_OFFSETS와 1:1)마다 하나의 스택. 각 리스트의 순서가 쌓인 순서다
         private readonly List<GameObject>[] _rows =
@@ -137,11 +141,46 @@ namespace Scripts
 
             CreateLabels();
 
+            // 해금 일차형 재료(_unlockDay > 1)는 날이 넘어갈 때 ??? → 재료명으로 라벨을 갱신한다
+            if (_unlockDay > 1 && Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.DayStarted += RefreshLabels;
+            }
+
             for (int i = 0; i < Mathf.Min(_initialCount, _maxCount); i++)
             {
                 if (!TryAddStockVisual())
                 {
                     _overflowCount++; // 초기 재고도 진열대 높이를 넘는 만큼은 수량으로만 수납
+                }
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.DayStarted -= RefreshLabels;
+            }
+        }
+
+        /// <summary>현재 일차 기준 라벨에 표시할 이름 — 해금 전에는 ???로 가려 궁금증을 유도한다 (레시피 북과 동일 연출).</summary>
+        private string GetLabelText()
+        {
+            bool locked = _unlockDay > 1 &&
+                          Gameplay.TimeManager.Instance != null &&
+                          Gameplay.TimeManager.Instance.Day < _unlockDay;
+            return locked ? "???" : _displayName;
+        }
+
+        /// <summary>일차가 바뀌면(DayStarted) 라벨을 현재 해금 상태에 맞게 다시 쓴다.</summary>
+        private void RefreshLabels()
+        {
+            foreach (TextMesh label in _labels)
+            {
+                if (label != null)
+                {
+                    label.text = GetLabelText();
                 }
             }
         }
@@ -168,7 +207,8 @@ namespace Scripts
             labelObject.transform.localRotation = localRotation; // 보는 시선을 향해 기울임
 
             var textMesh = labelObject.AddComponent<TextMesh>();
-            textMesh.text = _displayName;
+            textMesh.text = GetLabelText();
+            _labels.Add(textMesh);
             textMesh.characterSize = _labelCharacterSize;
             textMesh.fontSize = 64;
             textMesh.anchor = TextAnchor.MiddleCenter;

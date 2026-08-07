@@ -2191,3 +2191,50 @@
 - **세부 변경점**:
   - `AnyGatedSideUnlocked()` 신설 — 일차 해금형 사이드(UNLOCK_DAYS 등록, 즉 치킨 5일/쿠키 7일/브라우니 8일) 중 하나라도 해금됐는지 판정. 상시 판매(감자튀김·콜라, 해금표 미등록=1일차 취급)는 제외
   - `UpdateSectionTabs()`에서 사이드 탭 라벨을 해금 전 "???" / 해금 후(5일차부터) "사이드"로 전환. 책이 열릴 때마다 재조립되므로 일차 경과 시 자동 갱신
+
+## 📌 27단계: 설정창 입력 차단·전 탭 적용 버튼 + 먹튀 원복 + 대걸레 3인칭 + 정산음 고정 + 재료보관함 11칸
+**사용자 지시 프롬프트 원문**:
+> 수정사항 있어.
+> * esc 눌러서 설정창 키면 외부에서 키입력 안되게(esc에서 키 입력 바꾸려고 F 눌럿는데 상호작용이 됨.)
+> * 설정 바꾸고 적용 안눌러도 적용이 혼자 됨.
+> * 먹튀범 확률 10퍼로 수정
+> * 대걸레 3인칭일때 허공에 있는데 플레이어가 손에 들고 있게 보이도록 수정.
+> * 걍 당일 번 돈이 적든, 말든 돈 올라가는 사운드는 2.5초로 고정.
+> * 재료보관함 에셋 x값 늘려서 11칸으로 되게 수정. (구운 새우, 튀긴 치킨 넣을 수 있도록) - 아직 해금 안 됐을때는 재료보관함에 구운 새우 이렇게 써있는게 아니라 ??? 으로 뜨게. - 새로생긴 재료보관함도 기존 재료보관함처럼 쌓이고 밀리는거 똑같이 적용하기.
+
+**기술적 해결책 및 ADR 요약**:
+- **ADR-1 (전역 입력 잠금 단일 지점)**: 상호작용 입력 12곳이 전부 `KeyBindings.ResolveInteract/ResolveDrop`를 거치는 점을 이용, `KeyBindings.GameplayInputLocked` 정적 플래그를 신설하고 잠금 중 `KeyCode.None`을 반환해 한 지점에서 일괄 차단. `InGameSettingsController`가 설정창 열림/닫힘·파괴(OnDestroy) 시 플래그를 관리. KeyBindings를 안 거치는 슬롯(1~5)·휠 전환은 `Player_ItemPickup.Update` 초입에서 별도 차단(레시피북 Tab은 기존 가드 존재).
+- **ADR-2 (전 탭 pending 통일)**: 그래픽 탭에만 있던 pending 모델을 오디오(볼륨 4종/음소거)·밝기·조작(감도/반전/키 리바인딩/기본값 복원)까지 확장. 모든 조작은 pending 필드·`_pendingKeys` 딕셔너리에만 보관하고 `ApplyAllSettings()`(기존 [적용] 버튼, 프리팹상 이미 탭 밖 공용 위치)에서 일괄 저장+반영. 리바인딩 중복 검사는 pending 우선의 `GetEffectiveKeyName()` 기준. 적용 없이 닫으면 `RefreshFromSaved()`가 pending 폐기.
+- **ADR-3 (먹튀 테스트값 원복)**: `Customer`는 스포너가 런타임 `AddComponent`로 붙여 씬/프리팹 직렬화 오버라이드가 없음을 확인 → 코드 기본값만 `_dineDashChance 1f→0.1f`, `_dineDashMinDay 1→4`(사용자 컨펌)로 원복.
+- **ADR-4 (대걸레 3인칭 파지)**: 몸 기준 고정 오프셋 파지는 1인칭 화면 연출용이라 3인칭에서 허공에 뜸 → `CameraRig.IsFirstPersonActive`가 false이고 손 뼈대가 있으면 파지 기준점을 오른손 뼈대(`Player_ItemPickup.HandBone` 신설)로 전환, 그립 지점(로컬 +Y 0.9)이 손에 오도록 역산 배치. 스윙 모션도 동일 앵커 사용, 1인칭은 기존 그대로.
+- **ADR-5 (정산 카운트업 2.5초 고정)**: 금액 비례식 `Clamp(0.4+매출×0.026, 0.5, 3)`을 제거하고 `REVENUE_COUNT_SECONDS`(=COUNTUP_SFX_END−START) 고정 사용, 효과음 구간을 10~12.5초로 조정해 "숫자 끝 = 소리 끝" 규약 유지.
+- **ADR-6 (재료보관함 11칸 확장)**: 부모 `SI_Prop_ButcherCounter_02`의 x스케일을 11/9배(1.39→1.699)로 키우고, 자식 통/칸막이의 로컬 x좌표·콜라이더 폭·칸막이 두께를 9/11로 압축해 월드 칸 폭을 유지한 채 양 끝에 2칸 확보. 새 통은 기존 통 복제라 쌓기/앞줄 당김(CompactRows) 동작 자동 동일. `Bin_FriedChicken`(Fried_Chicken, bin_chicken_fried, 5일차)·`Bin_CookedShrimp`(Cooked_Shrimp, bin_shrimp_cooked, 6일차) 신설. `IngredientBin`에 `_unlockDay` 필드를 추가해 해금 전 라벨을 "???"로 표시하고 `TimeManager.DayStarted` 이벤트로 갱신(레시피북 ??? 연출과 동일 규약).
+
+### 🕒 [2026-08-07 14:10] - 설정창 입력 차단·전 탭 적용, 먹튀 10%/4일차, 대걸레 3인칭, 정산음 2.5초, 재료보관함 11칸
+- **변경 목적**: 27단계 수정사항 6건 일괄 반영 (버그 수정 + 밸런스 원복 + 보관함 확장)
+- **수정/추가된 파일**:
+  - [KeyBindings.cs](file:///C:/mainproject/Assets/Scripts/KeyBindings.cs) (수정 — GameplayInputLocked 플래그, Resolve* 차단)
+  - [InGameSettingsController.cs](file:///C:/mainproject/Assets/Scripts/UI/InGameSettingsController.cs) (수정 — 열림/닫힘·OnDestroy 시 잠금 관리)
+  - [Player_ItemPickup.cs](file:///C:/mainproject/Assets/Scripts/Player_ItemPickup.cs) (수정 — 잠금 중 슬롯/휠 차단, HandBone 공개)
+  - [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정 — 전 탭 pending + ApplyAllSettings 일괄 적용)
+  - [Customer.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Customer.cs) (수정 — 먹튀 확률 0.1/시작 4일차 원복)
+  - [Player_MopCleaning.cs](file:///C:/mainproject/Assets/Scripts/Player_MopCleaning.cs) (수정 — 3인칭 손 뼈대 앵커 파지)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 카운트업 2.5초 고정)
+  - [IngredientBin.cs](file:///C:/mainproject/Assets/Scripts/IngredientBin.cs) (수정 — _unlockDay·??? 라벨·DayStarted 갱신)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — 보관함 x스케일 확장, 통 2개·칸막이 2개 추가)
+- **세부 변경점**:
+  - 설정창 열림 중 F/Q(전 상호작용 스크립트)·슬롯·휠 입력 전역 차단, 닫으면 해제 (플레이 모드 검증: ResolveInteract(F)=None → 닫힘 후 F 복원)
+  - 오디오/조작/밝기 설정도 [적용] 눌러야 저장·반영, 미적용 시 창 재오픈에서 저장값 복원 (플레이 모드 검증: 슬라이더 조작 후 AudioListener 불변 → 적용 후 반영)
+  - 먹튀: 4일차부터 10% 확률 (런타임 AddComponent 확인 — 코드 기본값이 실제 값)
+  - 대걸레: 3인칭에서 오른손에 쥔 모습 확인(스크린샷 검증), 1인칭·스윙 규약 유지
+  - 정산서 매출 카운트업·상승음 2.5초 고정 (COUNTUP_SFX_END 13→12.5)
+  - 보관함 11칸: 양 끝 ??? 라벨(1일차 기준) 확인, 새우 12개 적재·4개 차감 시 쌓기/앞줄 당김 정상, 주변 가구 간섭 없음(±1.3m 렌더러 스캔), 콘솔 에러 0
+
+### 🕒 [2026-08-07 14:25] - 리바인딩 중복 키 "빼앗기" 방식으로 변경
+- **변경 목적**: 중복 키를 거부하는 대신, 새 액션에 즉시 배정하고 원래 그 키를 쓰던 액션은 키를 빼앗겨 곧바로 "Press Key..." 대기 상태로 전환 (예: W에 A 입력 → W=A, 왼쪽 이동은 새 키 입력 대기)
+- **수정/추가된 파일**: [SettingsManager.cs](file:///C:/mainproject/Assets/Scripts/UI/SettingsManager.cs) (수정)
+- **세부 변경점**:
+  - `ApplyRebind`: 중복 거부 분기를 제거하고, 충돌 액션을 찾으면 그 액션의 pending 키를 None으로 비운 뒤 `currentRebindAction`을 그 액션으로 넘겨 리바인딩 체인을 잇는다
+  - `KeyNameToDisplay` 신설: 빈 키(None)는 버튼에 "-"로 표시 (ESC 취소·저장값 표시 경로 공통 적용)
+  - 빼앗긴 액션의 대기 중 ESC 취소 시 빈 키("-")로 남으며, [적용] 전이면 창을 닫았다 열면 저장값으로 복원
+  - 플레이 모드 검증: 배정→빼앗김→체인→취소 "-" 표시→미적용 재오픈 시 W/A/S 원복까지 5개 시나리오 통과, 콘솔 에러 0

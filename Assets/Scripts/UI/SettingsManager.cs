@@ -84,15 +84,26 @@ namespace UI
         [SerializeField] private Button btnKeyGrab;
         [SerializeField] private Button btnKeyDrop;
 
-        // ===== 그래픽 탭 pending 상태 =====
-        // 그래픽 항목(화면모드/해상도/품질/VSync/프레임)은 버튼을 눌러도 즉시 반영하지 않고
-        // 여기에 보관했다가 [적용] 버튼을 누를 때 일괄 반영+저장한다. (밝기 슬라이더만 즉시 적용)
+        // ===== 전 탭 pending 상태 =====
+        // 모든 설정 항목(그래픽/오디오/조작)은 UI를 조작해도 즉시 반영하지 않고
+        // 여기에 보관했다가 [적용] 버튼을 누를 때 일괄 반영+저장한다.
+        // 적용 없이 창을 닫았다 다시 열면 저장값 기준으로 되돌아간다 (OnEnable → RefreshFromSaved).
         private int _pendingScreenMode;
         private int _pendingWidth;
         private int _pendingHeight;
         private int _pendingQuality;
         private int _pendingVSync;
         private int _pendingFps;
+        private float _pendingBrightness;
+        private float _pendingMaster;
+        private float _pendingBgm;
+        private float _pendingSfx;
+        private float _pendingVoice;
+        private int _pendingMuted;
+        private float _pendingSensitivity;
+        private int _pendingInvertY;
+        // 액션명 → 아직 적용 전인 키 이름. 적용 시 PlayerPrefs("Key_액션")로 일괄 저장된다
+        private readonly Dictionary<string, string> _pendingKeys = new Dictionary<string, string>();
         private readonly List<Vector2Int> _resolutionOptions = new List<Vector2Int>();
 
         private string currentRebindAction = null;
@@ -201,7 +212,7 @@ namespace UI
             if (btnFps120 != null) btnFps120.onClick.AddListener(() => SelectFrameRate(120));
             if (btnFpsUnlimited != null) btnFpsUnlimited.onClick.AddListener(() => SelectFrameRate(-1));
 
-            if (btnApplyGraphics != null) btnApplyGraphics.onClick.AddListener(ApplyGraphicsSettings);
+            if (btnApplyGraphics != null) btnApplyGraphics.onClick.AddListener(ApplyAllSettings);
             if (brightnessSlider != null) brightnessSlider.onValueChanged.AddListener(SetBrightness);
 
             if (masterVolumeSlider != null) masterVolumeSlider.onValueChanged.AddListener(SetMasterVolume);
@@ -234,7 +245,8 @@ namespace UI
                 if (isRebinding)
                 {
                     isRebinding = false;
-                    UpdateButtonText(currentRebindAction, PlayerPrefs.GetString("Key_" + currentRebindAction, ""));
+                    // 키를 빼앗긴 채 취소하면 빈 키("-")로 표시된다 — [적용] 전이면 창을 닫아 원복 가능
+                    UpdateButtonText(currentRebindAction, KeyNameToDisplay(GetEffectiveKeyName(currentRebindAction)));
                     currentRebindAction = null;
                     return;
                 }
@@ -275,41 +287,65 @@ namespace UI
 
         private void ApplyRebind(string action, KeyCode code)
         {
-            // 고정 조작 키(달리기 Shift, 점프 Space, 레시피북 Tab, 감정표현 G)와의 충돌도 거부한다
+            // 고정 조작 키(달리기 Shift, 점프 Space, 레시피북 Tab, 감정표현 G)와의 충돌은 거부한다
             // (ESC는 리바인딩 취소 키라 여기까지 오지 않는다)
             if (code == KeyCode.LeftShift || code == KeyCode.Space ||
                 code == KeyCode.Tab || code == KeyCode.G)
             {
-                UpdateButtonText(action, PlayerPrefs.GetString("Key_" + action, GetDefaultKeyName(action)));
+                UpdateButtonText(action, KeyNameToDisplay(GetEffectiveKeyName(action)));
                 isRebinding = false;
                 currentRebindAction = null;
                 return;
             }
 
-            // 중복 방지: 다른 액션에 이미 배정된 키면 거부하고 이전 키 표시로 되돌린다
+            // 중복 처리: 다른 액션이 이미 쓰는 키(미적용 pending 포함)면 그 액션에서 키를 빼앗아 온다
+            string stolenFromAction = null;
             for (int i = 0; i < KEY_ACTIONS.Length; i++)
             {
                 if (KEY_ACTIONS[i] == action)
                 {
                     continue;
                 }
-                string assigned = PlayerPrefs.GetString("Key_" + KEY_ACTIONS[i], KEY_DEFAULTS[i]);
-                if (assigned == code.ToString())
+                if (GetEffectiveKeyName(KEY_ACTIONS[i]) == code.ToString())
                 {
-                    UpdateButtonText(action, PlayerPrefs.GetString("Key_" + action, GetDefaultKeyName(action)));
-                    isRebinding = false;
-                    currentRebindAction = null;
-                    return;
+                    stolenFromAction = KEY_ACTIONS[i];
+                    break;
                 }
             }
 
-            PlayerPrefs.SetString("Key_" + action, code.ToString());
-            PlayerPrefs.Save();
-            // 게임플레이 입력부가 캐싱한 키를 즉시 갱신한다
-            Scripts.KeyBindings.Reload();
+            // 즉시 저장하지 않고 pending에만 보관한다 — [적용]을 눌러야 실제 반영된다
+            _pendingKeys[action] = code.ToString();
             UpdateButtonText(action, code.ToString());
+
+            // 키를 빼앗긴 액션은 빈 키가 되고, 곧바로 리바인딩 대기(Press Key...)로 전환해
+            // 사용자가 이어서 새 키를 지정하게 한다. (ESC로 취소하면 빈 키 상태로 남는다)
+            if (stolenFromAction != null)
+            {
+                _pendingKeys[stolenFromAction] = KeyCode.None.ToString();
+                currentRebindAction = stolenFromAction;
+                isRebinding = true;
+                UpdateButtonText(stolenFromAction, "Press Key...");
+                return;
+            }
+
             isRebinding = false;
             currentRebindAction = null;
+        }
+
+        /// <summary>키 이름을 버튼 표시용 문자열로 바꾼다 — 빈 키(None)는 "-"로 표시한다.</summary>
+        private static string KeyNameToDisplay(string keyName)
+        {
+            return keyName == KeyCode.None.ToString() ? "-" : keyName;
+        }
+
+        /// <summary>액션의 현재 표시 키 이름 — 미적용 pending이 있으면 그 값, 없으면 저장값(없으면 기본 키).</summary>
+        private string GetEffectiveKeyName(string action)
+        {
+            if (_pendingKeys.TryGetValue(action, out string pendingKey))
+            {
+                return pendingKey;
+            }
+            return PlayerPrefs.GetString("Key_" + action, GetDefaultKeyName(action));
         }
 
         /// <summary>액션명에 대응하는 기본 키 이름을 돌려준다 (KEY_ACTIONS/KEY_DEFAULTS 인덱스 짝).</summary>
@@ -386,6 +422,15 @@ namespace UI
             _pendingQuality = PlayerPrefs.GetInt(KEY_QUALITY, 2);
             _pendingVSync = PlayerPrefs.GetInt(KEY_VSYNC, 0);
             _pendingFps = GetSavedFrameRateLimit();
+            _pendingBrightness = PlayerPrefs.GetFloat(ScreenBrightness.PREF_KEY, 1f);
+            _pendingMaster = AudioVolumes.Master;
+            _pendingBgm = AudioVolumes.Bgm;
+            _pendingSfx = AudioVolumes.Sfx;
+            _pendingVoice = AudioVolumes.Voice;
+            _pendingMuted = AudioVolumes.Muted ? 1 : 0;
+            _pendingSensitivity = PlayerPrefs.GetFloat("MouseSensitivity", DEFAULT_SENSITIVITY);
+            _pendingInvertY = PlayerPrefs.GetInt("InvertY", 0);
+            _pendingKeys.Clear();
 
             BuildResolutionOptions();
             UpdateScreenModeVisuals();
@@ -393,27 +438,22 @@ namespace UI
             UpdateVSyncVisuals();
             UpdateFrameRateVisuals();
 
-            // 슬라이더는 SetValueWithoutNotify로 갱신해 핸들러의 저장/자동 음소거 해제가 오작동하지 않게 한다
-            float masterVol = AudioVolumes.Master;
-            if (masterVolumeSlider != null) masterVolumeSlider.SetValueWithoutNotify(masterVol);
-            if (bgmVolumeSlider != null) bgmVolumeSlider.SetValueWithoutNotify(AudioVolumes.Bgm);
-            if (sfxVolumeSlider != null) sfxVolumeSlider.SetValueWithoutNotify(AudioVolumes.Sfx);
-            if (voiceVolumeSlider != null) voiceVolumeSlider.SetValueWithoutNotify(AudioVolumes.Voice);
-            AudioListener.volume = AudioVolumes.Muted ? 0f : masterVol;
+            // 슬라이더는 SetValueWithoutNotify로 갱신해 핸들러가 pending을 다시 건드리지 않게 한다
+            if (masterVolumeSlider != null) masterVolumeSlider.SetValueWithoutNotify(_pendingMaster);
+            if (bgmVolumeSlider != null) bgmVolumeSlider.SetValueWithoutNotify(_pendingBgm);
+            if (sfxVolumeSlider != null) sfxVolumeSlider.SetValueWithoutNotify(_pendingSfx);
+            if (voiceVolumeSlider != null) voiceVolumeSlider.SetValueWithoutNotify(_pendingVoice);
             UpdateMuteVisuals();
 
-            float brightness = PlayerPrefs.GetFloat(ScreenBrightness.PREF_KEY, 1f);
-            if (brightnessSlider != null) brightnessSlider.SetValueWithoutNotify(brightness);
-            ScreenBrightness.Apply(brightness);
+            if (brightnessSlider != null) brightnessSlider.SetValueWithoutNotify(_pendingBrightness);
 
-            float sensitivity = PlayerPrefs.GetFloat("MouseSensitivity", DEFAULT_SENSITIVITY);
-            if (mouseSensitivitySlider != null) mouseSensitivitySlider.SetValueWithoutNotify(sensitivity);
-            UpdateSensitivityText(sensitivity);
-            UpdateInvertVisuals(PlayerPrefs.GetInt("InvertY", 0));
+            if (mouseSensitivitySlider != null) mouseSensitivitySlider.SetValueWithoutNotify(_pendingSensitivity);
+            UpdateSensitivityText(_pendingSensitivity);
+            UpdateInvertVisuals(_pendingInvertY);
 
             for (int i = 0; i < KEY_ACTIONS.Length; i++)
             {
-                UpdateButtonText(KEY_ACTIONS[i], PlayerPrefs.GetString("Key_" + KEY_ACTIONS[i], KEY_DEFAULTS[i]));
+                UpdateButtonText(KEY_ACTIONS[i], KeyNameToDisplay(PlayerPrefs.GetString("Key_" + KEY_ACTIONS[i], KEY_DEFAULTS[i])));
             }
         }
 
@@ -475,20 +515,39 @@ namespace UI
             UpdateFrameRateVisuals();
         }
 
-        /// <summary>[적용] 버튼: pending 상태의 그래픽 설정을 일괄 저장하고 실제 반영한다.</summary>
-        private void ApplyGraphicsSettings()
+        /// <summary>[적용] 버튼: 전 탭의 pending 설정을 일괄 저장하고 실제 반영한다.</summary>
+        private void ApplyAllSettings()
         {
+            // ── 저장 (그래픽/오디오/조작 전부) ──
             PlayerPrefs.SetInt(KEY_SCREEN_MODE, _pendingScreenMode);
             PlayerPrefs.SetInt(KEY_RES_WIDTH, _pendingWidth);
             PlayerPrefs.SetInt(KEY_RES_HEIGHT, _pendingHeight);
             PlayerPrefs.SetInt(KEY_QUALITY, _pendingQuality);
             PlayerPrefs.SetInt(KEY_VSYNC, _pendingVSync);
             PlayerPrefs.SetInt(KEY_FPS, _pendingFps);
+            PlayerPrefs.SetFloat(ScreenBrightness.PREF_KEY, _pendingBrightness);
+            PlayerPrefs.SetFloat("MasterVolume", _pendingMaster);
+            PlayerPrefs.SetFloat("BgmVolume", _pendingBgm);
+            PlayerPrefs.SetFloat("SfxVolume", _pendingSfx);
+            PlayerPrefs.SetFloat("VoiceVolume", _pendingVoice);
+            PlayerPrefs.SetInt(KEY_MUTED, _pendingMuted);
+            PlayerPrefs.SetFloat("MouseSensitivity", _pendingSensitivity);
+            PlayerPrefs.SetInt("InvertY", _pendingInvertY);
+            foreach (KeyValuePair<string, string> pendingKey in _pendingKeys)
+            {
+                PlayerPrefs.SetString("Key_" + pendingKey.Key, pendingKey.Value);
+            }
             PlayerPrefs.Save();
 
+            // ── 실제 반영 ──
             QualitySettings.SetQualityLevel(_pendingQuality, true);
             Screen.SetResolution(_pendingWidth, _pendingHeight, ToFullScreenMode(_pendingScreenMode));
             ApplyFrameSettings(_pendingVSync, _pendingFps);
+            ScreenBrightness.Apply(_pendingBrightness);
+            AudioListener.volume = _pendingMuted == 1 ? 0f : _pendingMaster;
+            // 게임플레이 입력부가 캐싱한 키를 갱신한다 (감도/반전은 소비처가 PlayerPrefs를 직접 읽는다)
+            Scripts.KeyBindings.Reload();
+            _pendingKeys.Clear(); // 저장 완료 — 이후 표시는 저장값 기준
         }
 
         private void UpdateScreenModeVisuals()
@@ -528,71 +587,61 @@ namespace UI
             SetButtonActiveVisual(btn, usable && _pendingFps == fps);
         }
 
-        /// <summary>화면 밝기(0.5~1.5)를 전역 오버레이에 반영한다. (즉시 적용 항목)</summary>
+        /// <summary>화면 밝기(0.5~1.5) 선택 — pending에만 보관, [적용] 시 전역 오버레이에 반영.</summary>
         private void SetBrightness(float value)
         {
-            PlayerPrefs.SetFloat(ScreenBrightness.PREF_KEY, value);
-            ScreenBrightness.Apply(value);
-            PlayerPrefs.Save();
+            _pendingBrightness = value;
         }
 
-        // ===== 오디오 탭 (즉시 적용) =====
+        // ===== 오디오 탭 (pending — [적용] 시 일괄 반영) =====
 
         private void SetMasterVolume(float value)
         {
-            PlayerPrefs.SetFloat("MasterVolume", value);
-            // 슬라이더를 움직였다면 소리를 들으려는 의도로 보고 음소거를 자동 해제한다
-            if (AudioVolumes.Muted)
+            _pendingMaster = value;
+            // 슬라이더를 움직였다면 소리를 들으려는 의도로 보고 음소거를 자동 해제한다 (적용 시 반영)
+            if (_pendingMuted == 1)
             {
-                PlayerPrefs.SetInt(KEY_MUTED, 0);
+                _pendingMuted = 0;
                 UpdateMuteVisuals();
             }
-            AudioListener.volume = value;
-            PlayerPrefs.Save();
         }
 
         private void SetBgmVolume(float value)
         {
-            PlayerPrefs.SetFloat("BgmVolume", value);
-            PlayerPrefs.Save();
+            _pendingBgm = value;
         }
 
         private void SetSfxVolume(float value)
         {
-            PlayerPrefs.SetFloat("SfxVolume", value);
-            PlayerPrefs.Save();
+            _pendingSfx = value;
         }
 
         private void SetVoiceVolume(float value)
         {
-            PlayerPrefs.SetFloat("VoiceVolume", value);
-            PlayerPrefs.Save();
+            _pendingVoice = value;
         }
 
-        /// <summary>음소거: 전체 볼륨 저장값은 유지한 채 AudioListener만 0으로 만든다. 해제 시 복원.</summary>
+        /// <summary>음소거 선택: 전체 볼륨 값은 유지한 채 [적용] 시 AudioListener만 0으로 만든다.</summary>
         private void SetMuted(int muted)
         {
-            PlayerPrefs.SetInt(KEY_MUTED, muted);
-            AudioListener.volume = muted == 1 ? 0f : AudioVolumes.Master;
+            _pendingMuted = muted;
             UpdateMuteVisuals();
-            PlayerPrefs.Save();
         }
 
         private void UpdateMuteVisuals()
         {
-            bool muted = AudioVolumes.Muted;
+            bool muted = _pendingMuted == 1;
             SetButtonActiveVisual(btnMuteOff, !muted);
             SetButtonActiveVisual(btnMuteOn, muted);
         }
 
-        // ===== 조작 탭 (즉시 적용) =====
+        // ===== 조작 탭 (pending — [적용] 시 일괄 반영) =====
 
-        /// <summary>마우스 상하 반전: 0=일반, 1=반전. 카메라 스크립트가 PlayerPrefs 를 읽어 적용한다.</summary>
+        /// <summary>마우스 상하 반전 선택: 0=일반, 1=반전. [적용] 시 저장되면 카메라 스크립트가 PlayerPrefs를 읽어 반영한다.</summary>
         private void SetInvertY(int index)
         {
-            PlayerPrefs.SetInt("InvertY", index);
+            _pendingInvertY = index;
             UpdateInvertVisuals(index);
-            PlayerPrefs.Save();
         }
 
         private void UpdateInvertVisuals(int index)
@@ -603,9 +652,8 @@ namespace UI
 
         private void SetMouseSensitivity(float value)
         {
-            PlayerPrefs.SetFloat("MouseSensitivity", value);
+            _pendingSensitivity = value;
             UpdateSensitivityText(value);
-            PlayerPrefs.Save();
         }
 
         private void UpdateSensitivityText(float value)
@@ -616,7 +664,7 @@ namespace UI
             }
         }
 
-        /// <summary>[기본값 복원]: 감도 2.0, 상하 반전 OFF, 키 7종을 기본 키로 되돌리고 UI를 갱신한다.</summary>
+        /// <summary>[기본값 복원]: 감도 2.0, 상하 반전 OFF, 키 7종 기본값을 pending에 담고 UI를 갱신한다. ([적용] 시 실제 반영)</summary>
         private void ResetControlsToDefaults()
         {
             if (isRebinding)
@@ -631,11 +679,9 @@ namespace UI
 
             for (int i = 0; i < KEY_ACTIONS.Length; i++)
             {
-                PlayerPrefs.DeleteKey("Key_" + KEY_ACTIONS[i]);
+                _pendingKeys[KEY_ACTIONS[i]] = KEY_DEFAULTS[i];
                 UpdateButtonText(KEY_ACTIONS[i], KEY_DEFAULTS[i]);
             }
-            PlayerPrefs.Save();
-            Scripts.KeyBindings.Reload();
         }
     }
 }

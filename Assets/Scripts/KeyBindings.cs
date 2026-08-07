@@ -14,6 +14,14 @@ namespace Scripts
     /// </summary>
     public static class KeyBindings
     {
+        /// <summary>
+        /// 설정창(ESC) 등 전체 화면 UI가 열려 있는 동안 게임플레이 상호작용 입력을 전역 차단하는 플래그.
+        /// 입력을 읽는 모든 스크립트가 Resolve*()를 거치므로, 여기 한 지점에서 KeyCode.None을
+        /// 돌려주면 12곳의 상호작용 폴링을 일일이 고치지 않고도 일괄 차단된다.
+        /// InGameSettingsController가 설정창 열림/닫힘에 맞춰 켜고 끈다.
+        /// </summary>
+        public static bool GameplayInputLocked;
+
         private static bool _loaded;
         private static KeyCode _forward;
         private static KeyCode _left;
@@ -45,12 +53,21 @@ namespace Scripts
         /// </summary>
         public static KeyCode ResolveInteract(KeyCode serialized)
         {
+            // 설정창이 열려 있는 동안에는 어떤 키도 상호작용으로 새지 않게 한다 (None은 항상 눌리지 않음)
+            if (GameplayInputLocked)
+            {
+                return KeyCode.None;
+            }
             return serialized == KeyCode.F ? Grab : serialized;
         }
 
         /// <summary>버리기 키(_dropKey)를 리바인딩에 맞게 해석한다 (기본값 Q만 대상).</summary>
         public static KeyCode ResolveDrop(KeyCode serialized)
         {
+            if (GameplayInputLocked)
+            {
+                return KeyCode.None;
+            }
             return serialized == KeyCode.Q ? Drop : serialized;
         }
 

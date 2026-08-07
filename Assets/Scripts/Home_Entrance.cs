@@ -74,7 +74,7 @@ namespace Scripts
         // 정산 도장(경고/폐업)이 착지할 때 나는 도장 찍는 소리
         private const string STAMP_SFX_PATH = "Audio/StampPress";
         private const float COUNTUP_SFX_START = 10f;
-        private const float COUNTUP_SFX_END = 13f;
+        private const float COUNTUP_SFX_END = 12.5f;
         private const float REVENUE_COUNT_SECONDS = COUNTUP_SFX_END - COUNTUP_SFX_START;
 
         private const float MIDNIGHT_ROBBERY_RATIO = 0.15f; // 노숙 중 도둑맞는 보유 현금 비율
@@ -1026,7 +1026,7 @@ namespace Scripts
             // 한 프레임 쉬고 시작한다 — 시작하자마자 값이 중간까지 점프해 보이는 문제 방지
             yield return null;
 
-            // 상승음을 10초 지점부터 재생한다 — 카운트업 시간이 구간 길이(5초)와 같게 묶여 있어
+            // 상승음을 10초 지점부터 재생한다 — 카운트업 시간이 구간 길이(2.5초)와 같게 묶여 있어
             // 숫자가 다 오르는 순간 소리도 함께 끝난다
             if (_countUpAudio != null)
             {
@@ -1034,10 +1034,9 @@ namespace Scripts
                 _countUpAudio.Play();
             }
 
-            // 금액에 비례한 카운트업 시간 — 소액($3)은 0.5초로 금방 끝나고,
-            // 고액($100+)은 상승음 구간 전체(3초)를 다 쓴다. 소리는 끝에서 끊기므로
-            // 카운트업 길이가 곧 소리 길이가 된다.
-            float countSeconds = Mathf.Clamp(0.4f + _revenueTarget * 0.026f, 0.5f, REVENUE_COUNT_SECONDS);
+            // 카운트업 시간은 당일 매출과 무관하게 상승음 구간 길이(2.5초)로 고정한다 —
+            // 소리는 끝에서 끊기므로 카운트업 길이가 곧 소리 길이가 된다.
+            float countSeconds = REVENUE_COUNT_SECONDS;
 
             float elapsed = 0f;
             while (elapsed < countSeconds)

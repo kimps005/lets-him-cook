@@ -2110,3 +2110,77 @@
   - 스포너 컴포넌트만 비활성화하고 `_minIntervalSeconds`(10) 등 테스트 수치는 **그대로 뒀다** — 다시 켜면 10초 간격 테스트가 바로 재개된다
   - 요청 시점에 사용자가 **플레이 모드 중**이어서, 디스크 수정과 별개로 실행 중인 세션에서도 `spawner.enabled = false` 적용 + 살아 있던 쥐 1마리 제거
 - **⚠ 미완 단계 (플레이 종료 후 필요)**: 에디터의 에디트 모드 씬은 내 YAML 편집 **이전** 상태(= `m_Enabled: 1`)를 메모리에 들고 있다. 플레이를 멈추면 그 상태로 돌아오므로 **씬 리로드가 필요**하다. 이 시점에 씬을 저장(Ctrl+S)하면 디스크의 편집분이 덮어써진다. (플레이 중에는 `EditorSceneManager.OpenScene`이 InvalidOperationException으로 막힌다)
+
+---
+
+## 📌 25단계: 방 꾸미기 종합 개선 (펫 수면·침대·가구 배치·벽 조명·창밖 배경)
+
+**사용자 지시 프롬프트 원문**:
+> 펫들이 침대 위가 아니라 겹쳐서 자... 그리고 집 가장자리에선 고스트가 한쪽으로 확 쏠린다고 한 게 이거야. 이거 좀 수정해줘. 침대도 더 키워야할듯? 글고 베개를 배는게 아니라 반대로 누워있고, 플레이어에 비해 침대가 너무 작아. 가구끼리 배치할때 겹치지 않게 막아줘. 펫들이 가구 뚫고 다니는것도 막아주고. 벽 반대편 하얗게 보이는거 제발 수정좀해줘. 뭔가 재질 문제일것 같기도하고. 그리고 창문 밖을 보면 실제 집 주변과 주변이 달라. 너가 집 들어가는 위치 근처의 건물들을 보고 똑같이 배치해줘.
+
+**기술적 해결책 및 ADR 요약**:
+- **ADR-1 (펫 침대 크기)**: 코기 몸 전장(월드 ~1.17m)이 기존 침대 지름(~1.12m)보다 커서 몸이 침대 밖으로 삐져나왔다. 침대 실린더를 0.62→0.85(테두리)/0.5→0.72(쿠션)로 확대해 몸이 쿠션 안에 들어오게 했다. 세이브는 이름만 저장하므로 기존 세이브도 새 크기로 복원된다.
+- **ADR-2 (펫 가구 관통)**: `Pet.MoveTowards`는 수평 직선 조향뿐이라 콜라이더를 무시했다. 몸통 높이 SphereCast(반경 0.18, 전방 step+0.25m)로 막힘을 감지하고, 목적지(침대/그릇) 자체에 막히면 도착 처리, 다른 장애물이면 좌/우 50° 우회, 둘 다 막히면 이동 포기(밤잠 이동 중이면 그 자리 바닥 취침 폴백). Rigidbody 도입은 기존 코드 이동·75° 롤 수면 자세와 충돌해 기각(24단계 ADR-1과 동일 논거).
+- **ADR-3 (고스트 가장자리 쏠림)**: `ResolveAxis`가 벽과 1m 미만 틈이면 무조건 벽에 흡착해 최대 1m 점프가 보였다. "가까운 경계 선택"(틈<0.5m→벽 밀착, ≥0.5m→1m 지점 유지)으로 바꿔 이동 상한을 절반으로 줄였다. 끼임 방지(1m 미만 틈 금지) 불변식은 유지된다.
+- **ADR-4 (가구 겹침 방지)**: 고스트 확정 전 렌더러 합산 바운드(5cm 축소)로 `Physics.OverlapBoxNonAlloc` 검사, `PickupableItem`이며 `Furniture_`/`Pet_` 접두사인 콜라이더와 겹치면 고스트를 빨간색으로 바꾸고 E 확정을 차단(토스트 안내). 벽/바닥은 겹침 대상이 아니라 벽 밀착 배치는 그대로 허용.
+- **ADR-5 (플레이어 침대)**: `Furniture_Bed.prefab` 루트 스케일 1.35→1.9 (매트리스 ~2.6m→3.6m, 플레이어 모델 3.38m 수용). `Player_Sitting.LieOn`은 긴 축의 부호가 임의라 항상 베개 반대로 누웠다 — `Pillow` 자식 위치로 축 부호를 정하고, 몸 길이도 컨트롤러 높이(1.9m) 대신 렌더러 실측(3.38m)으로 재서 머리가 베개 위에 오게 했다.
+- **ADR-6 (벽 하얗게 날아감)**: 재질이 아니라 **주변광**이 원인. 방은 밀폐 실내인데 씬 전역 앰비언트가 스카이박스(밝은 하늘색)라 흰 벽이 하늘빛을 그대로 받아 클리핑됐다(에디터 태양 on/off 렌더 비교로 직사광 무관 확인, 차폐 레이캐스트로 그림자 정상 확인). `RoomDecor`가 `Home_Entrance.IsInRoom` 전환을 감지해 방 안에서는 `AmbientMode.Flat`(무채색 0.42)로 바꾸고 나가면 원복. `DayNightVisuals`는 ambientIntensity만 만져 Flat 모드와 무충돌.
+- **ADR-7 (창밖 배경)**: 우리 집은 `Building_T_prefab`(중심 24.4, -22.8)로 판별. 방 문(남쪽)=집 현관(북향) 대응이므로 주변 건물 12동을 180° 회전 매핑(오프셋 부호 반전 + rotY+180)으로 `RoomSurroundings`에 씬 오브젝트 복제 배치. 방(확장 시 반폭 9m)이 실제 집보다 커서 오프셋을 1.6배 확대해 겹침 방지. 기존 임의 건물 7동과 Missing Prefab(y_board) 제거, 잔디 바닥 56→130으로 확장.
+
+### 🕒 [2026-08-07 10:40] - 방 꾸미기 종합 개선 구현 및 인게임 검증
+- **변경 목적**: 위 25단계 사용자 요구 7건 일괄 수정
+- **수정/추가된 파일**:
+  - [Pet.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/Pet.cs) (수정 — 이동 장애물 감지/우회, 이동 포기 시 바닥 취침 폴백)
+  - [RoomExtraCatalog.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomExtraCatalog.cs) (수정 — 펫 침대 확대)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정 — ResolveAxis 쏠림 완화, 고스트 겹침 검사+빨간 표시+설치 차단, 실내 앰비언트 전환)
+  - [Player_Sitting.cs](file:///C:/mainproject/Assets/Scripts/Player_Sitting.cs) (수정 — 베개 방향 눕기, 몸 길이 실측)
+  - [Furniture_Bed.prefab](file:///C:/mainproject/Assets/Assets_Used/Furniture_Bed.prefab) (수정 — 스케일 1.35→1.9)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RoomSurroundings 재구성: 실제 이웃 건물 12동 복제, 잔디 확장)
+- **세부 변경점**:
+  - Pet: `IsPathBlocked`(SphereCastNonAlloc 정적 버퍼 8칸, 팀 규칙 3-1 준수), `AbandonMove` 신설, `MoveTowards`에 우회 로직 통합
+  - RoomDecor: `GHOST_BLOCKED_COLOR`/`_ghostBlocked`/`GhostOverlapsPlacedItems`/`ApplyGhostTint`/`GetGhostBlockedMaterial` 신설, `UpdateInteriorAmbient`+`OnDisable` 원복 가드
+  - 플레이 모드 검증 완료: ① 펫 2마리가 밤 22시에 각자 침대에 올라가 취침(1침대 1마리, 몸이 쿠션 안) ② 플레이어 눕기 — 머리가 베개 위, 몸이 매트리스 안 ③ 방 벽 균일한 무채색(흰 클리핑 소멸) ④ 창밖 3방향(N/E/W) 실제 이웃 건물 렌더 확인 ⑤ 마감 후 침대 눕기 → 취침 시퀀스 정상 발동 ⑥ 컴파일 에러·런타임 에러 0
+  - 검증 부산물 정리: 테스트 취침이 만든 세이브 슬롯 1 삭제(빈 슬롯에 저장된 것 확인 후, 사용자 슬롯 0/2/3 무손상), Assets/Screenshots 테스트 캡처 삭제, 플레이 모드가 더럽힌 SBAggroBSDF.asset 원복
+  - 미검증(수동 QA 권장): 고스트 가장자리 쏠림 체감, 겹침 시 빨간 고스트 표시 — 실제 마우스 조준 입력이 필요해 자동 검증 불가
+
+### 🕒 [2026-08-07 10:55] - 벽 흡착 완전 제거 (사용자 후속 지시)
+- **변경 목적**: "그냥 벽에 흡착시키는걸 없애면 안돼?" — 고스트 위치 보정(흡착) 자체를 제거
+- **수정/추가된 파일**: [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정)
+- **세부 변경점**:
+  - `SnapAgainstWalls`/`ResolveAxis`(흡착+클램프) → `KeepGhostInsideRoom`/`ClampAxis`(벽 넘어감 클램프만) + `HasSqueezeGap`(끼임 틈 판정)으로 교체 — 고스트는 이제 조준 지점에서 절대 움직이지 않는다
+  - 흡착이 막던 원래 버그(가구-벽 사이 좁은 틈에 플레이어가 끼면 벽 관통 이탈)는 위치 보정 대신 **설치 차단**으로 방어: 틈이 0.05m(밀착 허용)~0.7m(플레이어 지름+여유) 구간이면 빨간 고스트 + E 차단 + 안내 토스트("벽에 붙이거나 더 띄워주세요")
+  - `WALL_SNAP_GAP(1.0)` → `WALL_SQUEEZE_GAP(0.7)`/`WALL_FLUSH_EPSILON(0.05)`로 상수 재정의, 설치 불가 사유 구분 필드 `_ghostWallSqueeze` 추가 (겹침/끼임 토스트 문구 분리)
+  - 컴파일 에러·경고 0 확인. 벽 조준 시 바닥 재투영 경로(anchor가 벽면에 딱 붙음)는 밀착(≤0.05m) 판정이라 기존처럼 벽에 붙여 놓기 가능
+
+### 🕒 [2026-08-07 11:20] - 배치 제한 철회 + 플레이어 방 이탈 클램프 + 방 끝 벽 밝음 진짜 원인 수정
+- **변경 목적**: "그냥 강제로 옮길 수 있게 해줘 / 방 끝 벽이 밝아 보이는 거 안 고쳐졌어 / 콜라이더를 세게 해서 막아줘" (사용자 영상 확인)
+- **수정/추가된 파일**: [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정)
+- **세부 변경점**:
+  - **벽 끼임 설치 차단 철회**: `WALL_SQUEEZE_GAP`/`HasSqueezeGap`/`_ghostWallSqueeze` 제거 — 가구는 벽 관통 클램프 외에는 어디든 자유 배치. 가구 겹침 차단(빨간 고스트)만 유지
+  - **플레이어 방 이탈 클램프 신설**(`ClampPlayerInsideRoom`): 방에 있는 동안 매 프레임 플레이어 좌표를 방 내부(RoomHalf - 0.35)로 강제. 가구-벽 틈에 끼어 CharacterController가 벽 밖으로 밀려나도 다음 프레임에 되민다. 방문은 조준+F 텔레포트라 걷어서 나가는 경로가 없어 상시 클램프해도 정상 흐름 무영향. "콜라이더 강화"보다 확실한 방어(물리 밀어내기는 프레임 순서에 따라 뚫릴 수 있음)
+  - **방 끝 벽 밝음의 진짜 원인 수정**: 영상 재현 결과 그래픽 품질 프리셋(레벨 2)의 **그림자 거리 20m**가 원인 — 확장 방(대각선 ~26m)의 먼 벽이 그림자 범위 밖으로 나가면 차폐가 걷혀 태양 직사광을 그대로 받아 하얗게 탔다(1차 수정한 앰비언트와 별개 요인). 실내 모드에서 `QualitySettings.shadowDistance`를 최소 45m로 올리고 나갈 때 원복
+  - 검증: 품질 레벨 2 + 방 확장 5 + 창문 상태에서 18m 밖 벽이 균일한 회색으로 렌더됨(직사광 소멸, 창문 햇살 줄무늬는 정상 유지). 컴파일 에러 0
+
+## 📌 26단계: 레시피북 버거/사이드 책갈피 탭
+
+**사용자 지시 프롬프트 원문**:
+> 아 아니야 치킨, 쿠키, 브라우니도 넣어줘. 오른쪽에 책갈피처럼해서 버거 따로 사이드 따로 해도 좋을듯 책갈피 누르면 사이드 메뉴 장이 펴지게
+
+**기술적 해결책 및 ADR 요약**:
+- **ADR-1 (섹션 데이터)**: 레시피북 메뉴 소스를 섹션별 배열 2개(`_burgerMenus`/`_sideMenus`)로 나누고, 해금/잠김 분류·정렬·장수 계산을 `RebuildMenuLists()`로 추출해 탭 전환 시 재사용. 사이드 = 감자튀김·콜라(상시)/치킨(5일)/쿠키(7일)/브라우니(8일).
+- **ADR-2 (쿠키/브라우니 데이터 신설)**: 창고 재료로만 존재하던 쿠키·브라우니에 `MenuItemData` 에셋을 생성(menuId cookie/brownie, 조리시간 0 = 완제품)하고 `MenuUnlocks.UNLOCK_DAYS`에 7/8일차 등록. 다른 시스템(주문/서빙)에는 배선하지 않아 부작용 없음 — 손님 주문 연동은 별도 작업.
+- **ADR-3 (책갈피 탭 UI)**: 책 오른쪽 끝에 인덱스 책갈피 2개를 코드 조립(프로젝트 UI 규약). 책(1800px)이 기준 해상도(1920px)를 거의 다 써서 돌출 폭 44px + 책 위 겹침 48px로 라벨 공간 확보. RectMask2D 클리핑 마스크를 돌출 폭만큼 넓히고 책 몸통을 되밀어 중앙 유지(펼침 연출 마스크 폭 계산에도 동일 보정).
+- **ADR-4 (클릭 입력)**: 책이 커서를 잠근 채 열려 탭 클릭이 불가능했으므로, 펼친 동안 커서를 해제(닫으면 재잠금). 좌클릭/F 오동작은 기존 `IsBookOpen` 가드(17곳)와 걸레질의 lockState 이중 가드가 이미 막고 있어 안전함을 확인하고 변경.
+- **ADR-5 (사이드 조리 문구)**: 조립 재료가 없는 메뉴는 `BuildIngredientLine`이 "-"만 돌려주므로, menuId별 준비 방법 문구(`BuildRecipeLine`)로 대체 — 실제 상호작용 흐름(InteractionSystem: 감자 썰기→튀김기, 빈 컵→디스펜서, 생닭→튀김기)과 일치시킴.
+
+### 🕒 [2026-08-07 12:05] - 레시피북 사이드 섹션 + 책갈피 탭 구현 및 검증
+- **변경 목적**: 위 26단계 — 치킨/쿠키/브라우니를 레시피북에 추가, 책갈피 탭으로 버거/사이드 전환
+- **수정/추가된 파일**:
+  - [RecipeBookUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RecipeBookUI.cs) (수정 — 사이드 배열, 책갈피 탭, 섹션 전환, 커서 해제, 조리 문구)
+  - [MenuUnlocks.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/MenuUnlocks.cs) (수정 — cookie 7일/brownie 8일 해금 등록)
+  - [Menu_Cookie.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_Cookie.asset) (신규), [Menu_Brownie.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/Menu/Menu_Brownie.asset) (신규)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정 — RecipeBookUI._sideMenus 5종 배선)
+- **세부 변경점**:
+  - `RebuildMenuLists`/`SetSection`/`CreateSectionTab`/`UpdateSectionTabs`/`BuildRecipeLine` 신설, `CreateText`가 Text를 반환하도록 변경(부제·탭 라벨 갱신용), 잠금 표기 섹션별 분리("??? 버거"/"??? 사이드"), 하단 안내문에 책갈피 조작 추가
+  - 플레이 검증: 4일차(사이드: 감자튀김·콜라 해금, 5/7/8일차 잠금), 5일차(치킨 해금), 8일차(사이드 5종 전부 해금 + 조리 문구) 캡처 확인. 탭 활성/비활성 색 구분, 화면 클리핑 없음, 컴파일·런타임 에러 0
+  - 1차 시안(돌출 84px)이 화면 오른쪽에서 잘리는 문제를 스크린샷 검증에서 발견 → 돌출 44px/겹침 48px로 조정해 해결

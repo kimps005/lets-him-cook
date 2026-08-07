@@ -624,10 +624,99 @@ namespace Gameplay
                 return true;
             }
 
+            // 가구 관통 방지 — 몸통 높이에서 진행 방향을 짧게 훑어 가로막는 콜라이더를 찾는다.
+            // 목적지(침대/그릇) 자체에 막힌 것이면 도착으로 처리한다 (콜라이더 반경만큼 못 다가가므로).
+            Vector3 direction = delta.normalized;
+            Vector3 moveDirection = direction;
+            if (IsPathBlocked(direction, out bool blockedByTarget))
+            {
+                if (blockedByTarget)
+                {
+                    return true;
+                }
+                // 좌/우 50°로 비껴 지나가 본다 — 둘 다 막혀 있으면 이번 이동을 포기한다
+                Vector3 left = Quaternion.Euler(0f, -50f, 0f) * direction;
+                Vector3 right = Quaternion.Euler(0f, 50f, 0f) * direction;
+                if (!IsPathBlocked(left, out _))
+                {
+                    moveDirection = left;
+                }
+                else if (!IsPathBlocked(right, out _))
+                {
+                    moveDirection = right;
+                }
+                else
+                {
+                    AbandonMove();
+                    return false;
+                }
+            }
+
             transform.rotation = Quaternion.RotateTowards(transform.rotation,
-                Quaternion.LookRotation(delta), TURN_SPEED_DEGREES * Time.deltaTime);
-            transform.position += delta.normalized * (MoveSpeed * Time.deltaTime);
+                Quaternion.LookRotation(moveDirection), TURN_SPEED_DEGREES * Time.deltaTime);
+            transform.position += moveDirection * (MoveSpeed * Time.deltaTime);
             return false;
+        }
+
+        // 몸통 반경(월드 폭 ~0.36m의 절반)과 전방 감지 여유 — 관통 직전이 아니라 한 발 앞에서 멈추게 한다
+        private const float BODY_RADIUS = 0.18f;
+        private const float BLOCK_LOOKAHEAD = 0.25f;
+        private static readonly RaycastHit[] _moveHits = new RaycastHit[8];
+
+        /// <summary>
+        /// 진행 방향이 가구·벽·다른 펫에 막혀 있는지 몸통 높이 스피어캐스트로 판정한다.
+        /// blockedByTarget: 막은 것이 지금 향하는 침대/그릇뿐일 때 true (도착 판정용).
+        /// </summary>
+        private bool IsPathBlocked(Vector3 direction, out bool blockedByTarget)
+        {
+            bool anyOther = false;
+            bool anyTarget = false;
+            Vector3 origin = transform.position + Vector3.up * 0.3f;
+            float distance = MoveSpeed * Time.deltaTime + BLOCK_LOOKAHEAD;
+            int hitCount = Physics.SphereCastNonAlloc(origin, BODY_RADIUS, direction, _moveHits, distance, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < hitCount; i++)
+            {
+                Transform hitTransform = _moveHits[i].collider.transform;
+                if (hitTransform.IsChildOf(transform))
+                {
+                    continue; // 자기 몸
+                }
+                if (_targetBed != null && hitTransform.IsChildOf(_targetBed))
+                {
+                    anyTarget = true;
+                    continue;
+                }
+                if (_targetBowl != null && hitTransform.IsChildOf(_targetBowl))
+                {
+                    anyTarget = true;
+                    continue;
+                }
+                anyOther = true;
+                break;
+            }
+            blockedByTarget = anyTarget && !anyOther;
+            return anyOther || anyTarget;
+        }
+
+        /// <summary>
+        /// 길이 완전히 막혔을 때 이번 이동을 포기한다. 밤잠 이동 중이었다면
+        /// 침대를 포기하고 그 자리 바닥에서 잔다 (침대 없음 폴백과 동일한 자세).
+        /// </summary>
+        private void AbandonMove()
+        {
+            _targetBed = null;
+            _targetBowl = null;
+
+            if (_nightSleeping)
+            {
+                _sleepFloorY = transform.position.y;
+                _state = PetState.Sleeping;
+                transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y, 75f);
+                SetEyesClosed(true);
+                return;
+            }
+
+            EnterIdle();
         }
 
         /// <summary>대상(침대 등)의 렌더러 합산 바운드 중심을 구한다. 렌더러가 없으면 피벗 위치.</summary>

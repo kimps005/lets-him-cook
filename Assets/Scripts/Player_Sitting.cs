@@ -260,8 +260,27 @@ namespace Scripts
                 ? forward
                 : right;
 
-            // 피벗(발끝)을 침대 한쪽에 두어 몸(발→머리 = axis 방향)이 침대 중앙에 오게 한다
+            // 머리가 베개 쪽을 향하도록 축의 부호를 베개 위치로 정한다 — 축은 "발→머리" 방향이므로
+            // 침대 중심에서 베개로 가는 방향과 같은 쪽이어야 한다 (예전에는 부호가 임의라 항상 반대로 누웠다)
+            Transform pillow = bed.transform.Find("Pillow");
+            if (pillow != null)
+            {
+                Vector3 toPillow = pillow.position - bounds.center;
+                toPillow.y = 0f;
+                if (Vector3.Dot(axis, toPillow) < 0f)
+                {
+                    axis = -axis;
+                }
+            }
+
+            // 피벗(발끝)을 침대 한쪽에 두어 몸(발→머리 = axis 방향)이 침대 중앙에 오게 한다.
+            // 몸 길이는 실제 모델 렌더러 높이로 잰다 — 컨트롤러 높이(1.9m)는 모델(약 3.4m)보다
+            // 훨씬 짧아 몸이 침대 밖으로 밀려 나갔다.
             float bodyHalf = _controller != null ? _controller.height * 0.5f : 0.95f;
+            if (TryGetBounds(transform, out Bounds selfBounds))
+            {
+                bodyHalf = selfBounds.size.y * 0.5f;
+            }
             transform.rotation = Quaternion.LookRotation(Vector3.up, axis); // 얼굴은 천장, 머리는 axis 쪽
             transform.position = new Vector3(
                 bounds.center.x - axis.x * bodyHalf,

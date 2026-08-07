@@ -135,6 +135,9 @@ namespace Gameplay
         // 반투명 미리보기(고스트) 색 — 놓을 수 있는 자리를 조준 중임을 알린다
         private static readonly Color GHOST_COLOR = new Color(0.45f, 0.82f, 1f, 0.42f);
 
+        // 겹침 경고 고스트 색 — 기존 가구/펫과 겹쳐 설치할 수 없는 자리임을 알린다
+        private static readonly Color GHOST_BLOCKED_COLOR = new Color(1f, 0.35f, 0.3f, 0.45f);
+
         private const float ROTATE_STEP = 5f;      // 휠 한 칸당 회전 각도 (미세 조정용)
 
         // ── 방 크기 (씬의 PlayerRoom 기본 배치에서 뽑은 수치) ──────────────
@@ -154,9 +157,11 @@ namespace Gameplay
 
         /// <summary>방 확장 1단계 가격($).</summary>
         public const int EXPAND_PRICE = 300;
-        // 가구와 벽 사이에 이보다 좁은 틈이 남으면 플레이어가 끼어 얇은 벽을 뚫고 나간다.
-        // 사람이 지나갈 수 없는 폭이면 아예 벽에 붙여 틈을 없앤다.
-        private const float WALL_SNAP_GAP = 1.0f;
+        // 가구는 벽 관통만 막고 어디든 자유롭게 놓는다. 가구-벽 좁은 틈에 플레이어가 끼어
+        // 벽을 관통 이탈하던 문제는 배치 제한이 아니라 "플레이어 방 이탈 클램프"
+        // (ClampPlayerInsideRoom)로 방어한다 — 어떤 경로로 밀려나도 방 안으로 되민다.
+        /// <summary>플레이어 클램프 여유 — 캡슐 반경(0.3) + 스킨(0.03) + 소량.</summary>
+        private const float PLAYER_CLAMP_MARGIN = 0.35f;
 
         /// <summary>
         /// 지금 가구 배치 미리보기 중인지. 배치 중에는 마우스 휠이 가구 회전에 쓰이므로
@@ -268,8 +273,11 @@ namespace Gameplay
         private GameObject _ghost;
         private string _ghostSourceName;
         private bool _ghostPlaceable;
+        private bool _ghostBlocked;      // 기존 가구/펫과 겹쳐 설치 불가 (빨간 고스트)
+        private bool _ghostTintBlocked;  // 현재 고스트에 입힌 색이 경고색인지 — 매 프레임 재적용 방지
         private float _ghostYaw; // 휠로 조절하는 배치 방향 (고스트를 만들 때 시선 방향으로 초기화)
         private Material _ghostMaterial;
+        private Material _ghostBlockedMaterial;
         private readonly List<Renderer> _hiddenHeldRenderers = new List<Renderer>();
 
         private void Start()
@@ -349,6 +357,115 @@ namespace Gameplay
             return instance;
         }
 
+        // ── 실내 주변광 전환 ─────────────────────────────────────────────────
+        // 방은 밀폐된 실내인데 씬 전역 주변광은 스카이박스(밝은 하늘색)라, 흰 벽이 하늘빛
+        // 주변광을 그대로 받아 하얗게 날아가 보였다("벽 반대편이 하얗다"). 플레이어가 방에
+        // 있는 동안만 주변광을 무채색 실내 톤(Flat)으로 바꾸고, 나가면 원래대로 되돌린다.
+        // (DayNightVisuals는 ambientIntensity만 만지고, Flat 모드는 그 값의 영향을 받지 않는다)
+
+        /// <summary>방에 있는 동안 쓰는 실내 주변광 색 — 무채색이라 벽지 색이 그대로 보인다.</summary>
+        private static readonly Color INTERIOR_AMBIENT = new Color(0.42f, 0.42f, 0.44f);
+
+        /// <summary>
+        /// 방에 있는 동안 보장하는 최소 그림자 거리(m). 그래픽 품질 프리셋에 따라 그림자 거리가
+        /// 20m까지 내려가는데, 확장한 방(대각선 ~26m)의 먼 벽이 그 밖으로 나가면 그림자가
+        /// 걷혀 태양 직사광을 그대로 받아 하얗게 탄다("방 끝 벽이 밝다"의 원인).
+        /// 방 대각선 + 카메라 여유를 덮는 값으로 잡는다.
+        /// </summary>
+        private const float INTERIOR_SHADOW_DISTANCE = 45f;
+
+        private bool _interiorAmbientActive;
+        private UnityEngine.Rendering.AmbientMode _savedAmbientMode;
+        private Color _savedAmbientLight;
+        private float _savedShadowDistance;
+
+        /// <summary>
+        /// 플레이어의 방 출입 상태 변화를 감지해 주변광·그림자 거리를 실내/실외 모드로 전환한다.
+        /// (방 안에서 그래픽 품질을 바꾸면 나갈 때 이전 프리셋의 그림자 거리로 복원되는 사소한
+        /// 어긋남이 있지만, 품질 프리셋을 다시 고르면 바로잡히므로 감수한다)
+        /// </summary>
+        private void UpdateInteriorAmbient()
+        {
+            bool inRoom = _home != null && _home.IsInRoom;
+            if (inRoom == _interiorAmbientActive)
+            {
+                return;
+            }
+
+            if (inRoom)
+            {
+                _savedAmbientMode = RenderSettings.ambientMode;
+                _savedAmbientLight = RenderSettings.ambientLight;
+                _savedShadowDistance = QualitySettings.shadowDistance;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+                RenderSettings.ambientLight = INTERIOR_AMBIENT;
+                QualitySettings.shadowDistance = Mathf.Max(_savedShadowDistance, INTERIOR_SHADOW_DISTANCE);
+            }
+            else
+            {
+                RenderSettings.ambientMode = _savedAmbientMode;
+                RenderSettings.ambientLight = _savedAmbientLight;
+                QualitySettings.shadowDistance = _savedShadowDistance;
+            }
+            _interiorAmbientActive = inRoom;
+        }
+
+        private void OnDisable()
+        {
+            // 방 안에서 오브젝트가 꺼져도(씬 정리 등) 실내 모드가 남지 않게 복원한다
+            if (_interiorAmbientActive)
+            {
+                RenderSettings.ambientMode = _savedAmbientMode;
+                RenderSettings.ambientLight = _savedAmbientLight;
+                QualitySettings.shadowDistance = _savedShadowDistance;
+                _interiorAmbientActive = false;
+            }
+        }
+
+        // ── 플레이어 방 이탈 방어 ───────────────────────────────────────────
+        // 가구-벽 좁은 틈에 끼는 등 어떤 경로로든 CharacterController가 벽 밖으로 밀려나도
+        // 다음 프레임에 방 안으로 되민다. 방의 문은 조준+F 텔레포트라서(걸어서 나가는 경로가
+        // 없다) 방 안에 있는 동안 항상 클램프해도 정상 흐름을 막지 않는다.
+
+        private CharacterController _playerController;
+
+        /// <summary>방에 있는 동안 플레이어 좌표를 방 내부(벽 안쪽 - 캡슐 여유)로 강제한다.</summary>
+        private void ClampPlayerInsideRoom()
+        {
+            if (_home == null || !_home.IsInRoom || _itemPickup == null)
+            {
+                return;
+            }
+
+            Transform playerTransform = _itemPickup.transform;
+            Vector3 local = transform.InverseTransformPoint(playerTransform.position);
+            float limit = RoomHalf - PLAYER_CLAMP_MARGIN;
+            float clampedX = Mathf.Clamp(local.x, -limit, limit);
+            float clampedZ = Mathf.Clamp(local.z, -limit, limit);
+            if (clampedX == local.x && clampedZ == local.z)
+            {
+                return;
+            }
+
+            // CharacterController는 내부 위치 캐시가 있어 끄고 옮겨야 확실히 반영된다
+            if (_playerController == null)
+            {
+                _playerController = _itemPickup.GetComponent<CharacterController>();
+            }
+            Vector3 corrected = transform.TransformPoint(new Vector3(clampedX, local.y, clampedZ));
+            if (_playerController != null)
+            {
+                bool wasEnabled = _playerController.enabled;
+                _playerController.enabled = false;
+                playerTransform.position = corrected;
+                _playerController.enabled = wasEnabled;
+            }
+            else
+            {
+                playerTransform.position = corrected;
+            }
+        }
+
         /// <summary>
         /// 고스트 배치 대상 여부 — 가구·펫은 놓고, 시공 자재(벽지/바닥재/창문/커튼)와
         /// 소모품(펫 사료)은 "바르기/먹이기" 규약이라 제외한다.
@@ -368,6 +485,9 @@ namespace Gameplay
 
         private void Update()
         {
+            UpdateInteriorAmbient();
+            ClampPlayerInsideRoom();
+
             if (_itemPickup == null)
             {
                 return;
@@ -485,6 +605,11 @@ namespace Gameplay
 
                 if (_ghost != null && _ghostPlaceable)
                 {
+                    if (_ghostBlocked)
+                    {
+                        ScreenToast.Show("다른 가구와 겹쳐서 놓을 수 없습니다");
+                        return;
+                    }
                     _interactConsumedFrame = Time.frameCount;
                     PlaceFurnitureAtGhost(held); // 가설치 고스트 자리에 설치 확정
                 }
@@ -639,6 +764,7 @@ namespace Gameplay
                     }
                     renderer.sharedMaterials = materials;
                 }
+                _ghostTintBlocked = false; // 새 고스트는 파란(배치 가능) 색으로 시작한다
             }
 
             // 손에 든 실물은 숨긴다 (같은 물건이 손과 바닥에 겹쳐 보이는 것을 막는다)
@@ -681,16 +807,90 @@ namespace Gameplay
             _ghost.transform.rotation = Quaternion.Euler(0f, _ghostYaw, 0f);
             _ghost.transform.position = anchor;
             AlignBottomTo(_ghost.transform, anchor.y);
-            SnapAgainstWalls(_ghost.transform);
+
+            // 벽 관통만 클램프하고(그 외 위치 이동 없음 = 쏠림 없음),
+            // 기존 가구/펫과 겹칠 때만 설치를 막고 고스트를 경고색으로 바꾼다
+            KeepGhostInsideRoom(_ghost.transform);
+            _ghostBlocked = GhostOverlapsPlacedItems();
+            ApplyGhostTint(_ghostBlocked);
+        }
+
+        // OverlapBox 결과 버퍼 — 매 프레임 배열을 새로 만들지 않는다 (Update 경로 할당 금지)
+        private static readonly Collider[] _overlapResults = new Collider[16];
+
+        /// <summary>
+        /// 고스트가 이미 배치된 가구/펫과 겹치는지 판정한다. 고스트 렌더러 합산 바운드를
+        /// 살짝(5cm) 줄여 검사하므로 딱 붙여 놓는 배치는 허용된다.
+        /// 벽·바닥 등 PickupableItem이 아닌 콜라이더는 겹침으로 보지 않는다.
+        /// </summary>
+        private bool GhostOverlapsPlacedItems()
+        {
+            Renderer[] renderers = _ghost.GetComponentsInChildren<Renderer>();
+            if (renderers.Length == 0)
+            {
+                return false;
+            }
+            Bounds bounds = renderers[0].bounds;
+            for (int i = 1; i < renderers.Length; i++)
+            {
+                bounds.Encapsulate(renderers[i].bounds);
+            }
+
+            Vector3 shrunkExtents = Vector3.Max(bounds.extents - new Vector3(0.05f, 0.05f, 0.05f), Vector3.zero);
+            int count = Physics.OverlapBoxNonAlloc(bounds.center, shrunkExtents, _overlapResults, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count; i++)
+            {
+                PickupableItem item = _overlapResults[i].GetComponentInParent<PickupableItem>();
+                if (item == null)
+                {
+                    continue;
+                }
+                if (item.name.StartsWith(FURNITURE_PREFIX) || item.name.StartsWith(PET_PREFIX))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>고스트 전체 렌더러의 색을 배치 가능(파랑)/겹침 경고(빨강)로 전환한다.</summary>
+        private void ApplyGhostTint(bool blocked)
+        {
+            if (_ghost == null || blocked == _ghostTintBlocked)
+            {
+                return;
+            }
+            _ghostTintBlocked = blocked;
+
+            Material tint = blocked ? GetGhostBlockedMaterial() : GetGhostMaterial();
+            foreach (Renderer renderer in _ghost.GetComponentsInChildren<Renderer>())
+            {
+                var materials = new Material[renderer.sharedMaterials.Length];
+                for (int i = 0; i < materials.Length; i++)
+                {
+                    materials[i] = tint;
+                }
+                renderer.sharedMaterials = materials;
+            }
+        }
+
+        /// <summary>겹침 경고용 반투명 빨간 머티리얼을 1회만 만들어 재사용한다.</summary>
+        private Material GetGhostBlockedMaterial()
+        {
+            if (_ghostBlockedMaterial != null)
+            {
+                return _ghostBlockedMaterial;
+            }
+            _ghostBlockedMaterial = new Material(GetGhostMaterial());
+            _ghostBlockedMaterial.color = GHOST_BLOCKED_COLOR;
+            return _ghostBlockedMaterial;
         }
 
         /// <summary>
-        /// 벽과의 틈이 사람이 지나갈 수 없을 만큼 좁으면 벽에 딱 붙여 틈을 없앤다.
-        /// 그 좁은 틈에 플레이어가 밀려 들어가면 얇은 벽을 관통해 월드 밖으로 빠져나가기 때문에,
-        /// 애초에 "낄 수 있는 틈"이 생기지 않게 하는 것이 근본 해결이다.
-        /// 방을 벗어나는 위치는 안쪽으로 되돌려 가구가 벽을 뚫고 나가지도 않게 한다.
+        /// 고스트가 방을 벗어나면 안쪽으로 되돌린다(벽 관통 방지 클램프).
+        /// 이 클램프 외에는 위치를 일절 옮기지 않는다 — 조준한 곳 그대로 놓인다.
         /// </summary>
-        private void SnapAgainstWalls(Transform target)
+        private void KeepGhostInsideRoom(Transform target)
         {
             Renderer[] renderers = target.GetComponentsInChildren<Renderer>();
             if (renderers.Length == 0)
@@ -708,16 +908,13 @@ namespace Gameplay
             Vector3 extents = bounds.extents;
             var shift = Vector3.zero;
 
-            shift.x = ResolveAxis(localCenter.x, extents.x, RoomHalf);
-            shift.z = ResolveAxis(localCenter.z, extents.z, RoomHalf);
+            shift.x = ClampAxis(localCenter.x, extents.x, RoomHalf);
+            shift.z = ClampAxis(localCenter.z, extents.z, RoomHalf);
             target.position += transform.TransformVector(shift);
         }
 
-        /// <summary>
-        /// 한 축에서 벽까지 남는 틈을 계산해, 좁으면 붙이고 넘치면 방 안으로 되돌리는 보정량을 준다.
-        /// 방 반폭(roomHalf)은 확장 단계에 따라 달라지므로 인자로 받는다.
-        /// </summary>
-        private static float ResolveAxis(float center, float extent, float roomHalf)
+        /// <summary>한 축에서 벽을 넘어간 만큼만 방 안쪽으로 되돌리는 보정량을 준다 (그 외에는 0).</summary>
+        private static float ClampAxis(float center, float extent, float roomHalf)
         {
             float positiveGap = roomHalf - (center + extent); // +쪽 벽까지 남은 틈
             float negativeGap = (center - extent) + roomHalf;  // -쪽 벽까지 남은 틈
@@ -727,14 +924,6 @@ namespace Gameplay
                 return positiveGap;      // 벽을 넘어갔다 — 안쪽으로 되돌린다
             }
             if (negativeGap < 0f)
-            {
-                return -negativeGap;
-            }
-            if (positiveGap < WALL_SNAP_GAP && positiveGap <= negativeGap)
-            {
-                return positiveGap;      // 좁은 틈 — 벽에 붙인다
-            }
-            if (negativeGap < WALL_SNAP_GAP)
             {
                 return -negativeGap;
             }
@@ -751,6 +940,8 @@ namespace Gameplay
             }
             _ghostSourceName = null;
             _ghostPlaceable = false;
+            _ghostBlocked = false;
+            _ghostTintBlocked = false;
             IsPlacingFurniture = false;
             RestoreHeldVisual();
         }
@@ -839,7 +1030,7 @@ namespace Gameplay
         /// 가구를 놓을 수 있는 지점인지 — 벽 안쪽 면 기준의 엄격한 판정.
         /// 저장용 IsInsideRoom은 여유를 2m나 두는데(넓힌 방에서 가구가 저장에서 누락되지 않게),
         /// 그 판정을 배치에 그대로 쓰면 문틈·창 너머의 벽 바깥 지점까지 앵커로 통과한다.
-        /// 그러면 이어지는 SnapAgainstWalls가 그 지점을 방 안으로 끌어당기면서
+        /// 그러면 이어지는 KeepGhostInsideRoom 클램프가 그 지점을 방 안으로 끌어당기면서
         /// 고스트가 조준한 곳이 아니라 옆으로 훌쩍 이동한 것처럼 보였다 (가장자리 조준 시 튐).
         /// 여기서 미리 걸러 두면 방 밖을 조준했을 때는 고스트가 뜨지 않고 그대로 사라진다.
         /// </summary>

@@ -55,7 +55,7 @@ namespace Gameplay
         [SerializeField] private float _dineDashSpeedMultiplier = 1f;
 
         [Tooltip("검거에 필요한 대걸레 타격 수")]
-        [SerializeField] private int _dineDashHitsRequired = 2;
+        [SerializeField] private int _dineDashHitsRequired = 3;
 
         [Tooltip("먹튀범이 출구 지점 도착 후 사라지기까지 더 걷는 시간(초) — 길가 추격의 마지막 기회")]
         [SerializeField] private float _dineDashLingerSeconds = 1f;
@@ -70,6 +70,13 @@ namespace Gameplay
 
         private int _dineDashHitCount;   // 먹튀 도주 중 맞은 대걸레 타격 수
         private float _postExitLinger;   // 먹튀범이 출구 도착 후 추가로 걸은 시간
+        private bool _isKnockedDown;     // 검거 타격에 넘어져 있는 동안 true — FSM 정지
+
+        // 검거 넘어짐 연출 수치 — 쿵 넘어졌다가(0.22초) 1초 눕고, 일어나서(0.3초) 더 빨리 도망친다
+        private const float KNOCKDOWN_FALL_SECONDS = 0.22f;
+        private const float KNOCKDOWN_STAY_SECONDS = 1f;
+        private const float KNOCKDOWN_RISE_SECONDS = 0.3f;
+        private const float FLEE_SPEED_MULTIPLIER = 1.6f;
         public Order CurrentOrder { get; private set; }
 
         /// <summary>불만 표시 여부 — 오답 서빙 직후의 화남 리액션. 상태 UI가 구독한다.</summary>
@@ -247,6 +254,12 @@ namespace Gameplay
         private void Update()
         {
             if (!_isInitialized)
+            {
+                return;
+            }
+
+            // 검거 타격에 넘어져 있는 동안은 모든 행동(이동 포함)을 멈춘다 — KnockdownRoutine이 되돌린다
+            if (_isKnockedDown)
             {
                 return;
             }
@@ -645,7 +658,46 @@ namespace Gameplay
 
             IsDineDashing = false;
             PayForMeal(transform.position + Vector3.up * 1.7f);
-            Debug.Log($"[Customer] {name}: 먹튀 검거 — 밥값 지불");
+            StartCoroutine(KnockdownRoutine());
+            Debug.Log($"[Customer] {name}: 먹튀 검거 — 밥값 지불, 넘어짐");
+        }
+
+        /// <summary>
+        /// 검거 넘어짐 연출: 뒤로 쿵 넘어졌다가 잠시 뻗은 뒤, 일어나서 더 빠른 걸음으로
+        /// 후다닥 도망친다. 누워 있는 동안 Update(FSM)가 멈춰 이동하지 않는다.
+        /// </summary>
+        private System.Collections.IEnumerator KnockdownRoutine()
+        {
+            _isKnockedDown = true;
+            Quaternion upright = transform.rotation;
+            Quaternion fallen = upright * Quaternion.Euler(-90f, 0f, 0f); // 발을 축으로 뒤로 벌렁
+
+            // 낙하 — 진행도를 제곱해 뒤로 갈수록 빨라지는 "힘 풀려 쓰러지는" 느낌
+            float elapsed = 0f;
+            while (elapsed < KNOCKDOWN_FALL_SECONDS)
+            {
+                elapsed += Time.deltaTime;
+                float progress = Mathf.Clamp01(elapsed / KNOCKDOWN_FALL_SECONDS);
+                transform.rotation = Quaternion.Slerp(upright, fallen, progress * progress);
+                yield return null;
+            }
+            transform.rotation = fallen;
+
+            yield return new WaitForSeconds(KNOCKDOWN_STAY_SECONDS);
+
+            // 기상 — easeOut으로 벌떡 일어난다
+            elapsed = 0f;
+            while (elapsed < KNOCKDOWN_RISE_SECONDS)
+            {
+                elapsed += Time.deltaTime;
+                float progress = Mathf.Clamp01(elapsed / KNOCKDOWN_RISE_SECONDS);
+                transform.rotation = Quaternion.Slerp(fallen, upright, 1f - (1f - progress) * (1f - progress));
+                yield return null;
+            }
+            transform.rotation = upright;
+
+            _isKnockedDown = false;
+            _moveSpeed *= FLEE_SPEED_MULTIPLIER; // 창피해서 후다닥 — 남은 퇴장 길을 더 빨리 걷는다
         }
 
         /// <summary>

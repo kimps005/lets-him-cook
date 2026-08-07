@@ -25,6 +25,7 @@ namespace Gameplay
             Expand,
             // 뒤에 추가해야 씬에 직렬화된 기존 항목(int)의 의미가 바뀌지 않는다
             Pet,
+            Storage, // 판매 목록이 아니라 "사 둔 물건"을 꺼내는 탭
         }
 
         /// <summary>판매 품목 하나 — 인스펙터에서 이름·가격·분류·프리팹·썸네일을 함께 정한다.</summary>
@@ -88,16 +89,15 @@ namespace Gameplay
         private readonly List<Button> _categoryButtons = new List<Button>();
 
         // 탭 버튼 순서와 카테고리의 대응표 — enum 값 순서와 표시 순서가 달라도 안전하게 매칭한다
-        private static readonly string[] CATEGORY_LABELS = { "가구", "펫", "벽지", "바닥", "방 확장" };
+        private static readonly string[] CATEGORY_LABELS = { "가구", "펫", "벽지", "바닥", "방 확장", "보관함" };
         private static readonly ShopCategory[] CATEGORY_VALUES =
         {
-            ShopCategory.Furniture, ShopCategory.Pet, ShopCategory.Wallpaper, ShopCategory.Floor, ShopCategory.Expand
+            ShopCategory.Furniture, ShopCategory.Pet, ShopCategory.Wallpaper, ShopCategory.Floor, ShopCategory.Expand,
+            ShopCategory.Storage
         };
 
         private ScrollRect _gridScroll; // 상품 그리드 세로 스크롤
 
-        private Player_ItemPickup _itemPickup;
-        private Actor _playerActor;
         private Player_Movement _playerMovement;
         private Behaviour _cameraRig;
         private Scripts.UI.Crosshair_UI _crosshair;
@@ -112,8 +112,8 @@ namespace Gameplay
 
         private void Start()
         {
-            _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
-            _playerActor = PlayerActor.GetOrAttach(_itemPickup);
+            // 구매한 물건은 보관함(RoomDecor)에 담기고 꺼내기도 RoomDecor가 맡으므로,
+            // 상점 UI는 더 이상 플레이어의 손(Player_ItemPickup/Actor)을 직접 다루지 않는다
             _playerMovement = FindFirstObjectByType<Player_Movement>();
             _cameraRig = FindFirstObjectByType<Scripts.Camera.CameraRig>();
             _crosshair = FindFirstObjectByType<Scripts.UI.Crosshair_UI>();
@@ -457,6 +457,33 @@ namespace Gameplay
                 return generated;
             }
 
+            // 보관함 탭: 판매 목록이 아니라 이미 사 둔 재고를 카드로 늘어놓는다 (구매 순)
+            if (category == ShopCategory.Storage)
+            {
+                if (_roomDecor == null)
+                {
+                    return generated;
+                }
+
+                IReadOnlyList<RoomDecor.StoredItem> storage = _roomDecor.Storage;
+                for (int i = 0; i < storage.Count; i++)
+                {
+                    CatalogEntry source = ResolveCatalogEntry(storage[i].prefabName);
+                    generated.Add(new CatalogEntry
+                    {
+                        displayName = source != null ? source.displayName : storage[i].prefabName,
+                        price = 0, // 이미 결제된 물건이라 가격 자리에는 "보유 중"을 찍는다
+                        category = ShopCategory.Storage,
+                        prefab = source != null ? source.prefab : null,
+                        thumbnail = source != null ? source.thumbnail : null,
+                        // 색을 골라 산 물건은 그 색으로, 아니면 카탈로그 기본색으로 보여준다
+                        tint = storage[i].tint.a > 0f ? storage[i].tint
+                            : (source != null ? source.tint : Color.gray),
+                    });
+                }
+                return generated;
+            }
+
             if (category == ShopCategory.Expand)
             {
                 int level = _roomDecor != null ? _roomDecor.ExpandLevel : 0;
@@ -472,6 +499,29 @@ namespace Gameplay
             }
 
             return generated;
+        }
+
+        /// <summary>
+        /// 보관함 항목의 표시 이름·썸네일·기본색을 판매 카탈로그에서 되찾는다.
+        /// 보관함은 오브젝트 이름만 저장하므로, 카드에 쓸 나머지 정보는 여기서 역조회한다.
+        /// </summary>
+        private CatalogEntry ResolveCatalogEntry(string prefabName)
+        {
+            foreach (CatalogEntry entry in _catalog)
+            {
+                if (entry != null && entry.prefab != null && entry.prefab.name == prefabName)
+                {
+                    return entry;
+                }
+            }
+            foreach (CatalogEntry entry in RoomExtraCatalog.BuildEntries())
+            {
+                if (entry.prefab != null && entry.prefab.name == prefabName)
+                {
+                    return entry;
+                }
+            }
+            return null;
         }
 
         /// <summary>현재 카테고리의 품목만 카드 그리드로 다시 그린다.</summary>
@@ -506,7 +556,8 @@ namespace Gameplay
                 var position = new Vector2(
                     startX + col * (CARD_WIDTH + CARD_GAP),
                     startY - row * (CARD_HEIGHT + CARD_GAP));
-                BuildCard(shown[i], position);
+                // 보관함 탭에서는 shown이 곧 보관함 목록이라 인덱스가 1:1로 대응한다 (꺼낼 대상 지정용)
+                BuildCard(shown[i], position, _category == ShopCategory.Storage ? i : -1);
             }
 
             // 콘텐츠 높이를 실제 줄 수에 맞춰 늘려야 ScrollRect가 넘친 만큼 스크롤을 허용한다
@@ -516,8 +567,11 @@ namespace Gameplay
             _gridRoot.anchoredPosition = Vector2.zero; // 카테고리를 바꾸면 항상 맨 위에서 시작
         }
 
-        /// <summary>상품 카드 하나: 썸네일 · 이름 · 가격 · [구매] 버튼.</summary>
-        private void BuildCard(CatalogEntry entry, Vector2 position)
+        /// <summary>
+        /// 상품 카드 하나: 썸네일 · 이름 · 가격 · [구매] 버튼.
+        /// storageIndex가 0 이상이면 보관함 카드로, 가격 대신 "보유 중"을 찍고 버튼이 [꺼내기]가 된다.
+        /// </summary>
+        private void BuildCard(CatalogEntry entry, Vector2 position, int storageIndex = -1)
         {
             RectTransform card = CreateRect("Card_" + entry.displayName, _gridRoot, new Vector2(0f, 1f),
                 position, new Vector2(CARD_WIDTH, CARD_HEIGHT));
@@ -540,25 +594,72 @@ namespace Gameplay
             }
             else
             {
-                thumbImage.color = entry.tint; // 썸네일이 없으면 색 사각형으로 대체
+                // 전용 스프라이트가 없는 코드 조립 품목(소파·펫·창문 등)은 실물 3D를 즉석 촬영해 보여준다
+                Sprite generated = GetGeneratedThumbnail(entry.prefab);
+                if (generated != null)
+                {
+                    thumbImage.sprite = generated;
+                    thumbImage.preserveAspect = true;
+                    thumbImage.color = Color.white;
+                }
+                else
+                {
+                    thumbImage.color = entry.tint; // 촬영도 실패하면 색 사각형으로 대체
+                }
+            }
+
+            // 색 선택 품목(펫 침대/사료 그릇)은 썸네일 아래에 색 스와치를 얹는다
+            if (IsTintable(entry))
+            {
+                BuildTintSwatches(inner, entry);
             }
 
             // 카드 안 요소는 모두 카드 위쪽 끝을 기준으로 위에서 아래로 쌓는다
             var topAnchor = new Vector2(0.5f, 1f);
             CreateText(inner, entry.displayName, 22, FontStyle.Normal, COLOR_TEXT,
                 new Vector2(0f, -124f), new Vector2(CARD_WIDTH - 20f, 26f), TextAnchor.MiddleCenter, topAnchor);
-            CreateText(inner, $"${entry.price}", 26, FontStyle.Bold, COLOR_PRICE,
+            bool isStorageCard = storageIndex >= 0;
+            CreateText(inner, isStorageCard ? "보유 중" : $"${entry.price}", 26, FontStyle.Bold, COLOR_PRICE,
                 new Vector2(0f, -150f), new Vector2(CARD_WIDTH - 20f, 28f), TextAnchor.MiddleCenter, topAnchor);
 
             RectTransform buy = CreateRect("Buy", inner, new Vector2(0.5f, 1f), new Vector2(0f, -184f),
                 new Vector2(CARD_WIDTH - 30f, 34f));
             buy.gameObject.AddComponent<Image>().color = COLOR_BRAND;
             Button button = buy.gameObject.AddComponent<Button>();
-            CatalogEntry captured = entry;
-            button.onClick.AddListener(() => Buy(captured));
+            if (isStorageCard)
+            {
+                int capturedIndex = storageIndex;
+                button.onClick.AddListener(() => TakeOutFromStorage(capturedIndex));
+            }
+            else
+            {
+                CatalogEntry captured = entry;
+                button.onClick.AddListener(() => Buy(captured));
+            }
 
-            CreateText(buy, "구매", 22, FontStyle.Bold, Color.white,
+            CreateText(buy, isStorageCard ? "꺼내기" : "구매", 22, FontStyle.Bold, Color.white,
                 Vector2.zero, new Vector2(CARD_WIDTH - 30f, 36f), TextAnchor.MiddleCenter);
+        }
+
+        /// <summary>보관함에서 물건을 꺼내 손에 들려준다 — 설치 방법 안내와 함께.</summary>
+        private void TakeOutFromStorage(int storageIndex)
+        {
+            if (_roomDecor == null)
+            {
+                ShowNotice("방을 찾지 못했습니다", false);
+                return;
+            }
+
+            string failReason;
+            if (!_roomDecor.TryTakeFromStorage(storageIndex, out failReason))
+            {
+                ShowNotice(failReason, false);
+                return;
+            }
+
+            ShowNotice("꺼냈습니다 — E와 마우스 휠로 설치하세요!", true);
+            ScreenToast.Show("E와 마우스 휠로 설치하세요!");
+            RebuildGrid(); // 꺼낸 항목을 목록에서 지운다
         }
 
         // ─────────────────────── 구매 처리 ───────────────────────
@@ -596,48 +697,205 @@ namespace Gameplay
                 return;
             }
 
+            // 창문은 손에 드는 자재가 아니라 구매 즉시 자동 시공된다 —
+            // 빈 벽 중앙부터 채우고, 다 차면 벽마다 양옆 2개로 벌어진다 (RoomDecor가 배정)
+            if (entry.prefab.name == RoomDecor.WINDOW_ITEM_NAME)
+            {
+                if (_roomDecor == null)
+                {
+                    ShowNotice("방을 찾지 못해 시공할 수 없습니다", false);
+                    return;
+                }
+                if (!MoneyManager.TrySpend(entry.price))
+                {
+                    ShowNotice($"잔액 부족 — ${entry.price} 필요 (보유 ${MoneyManager.Balance:0.##})", false);
+                    return;
+                }
+
+                string windowFailReason;
+                if (!_roomDecor.TryBuyWindow(out windowFailReason))
+                {
+                    MoneyManager.Add(entry.price); // 환불
+                    ShowNotice(windowFailReason, false);
+                    return;
+                }
+
+                ShowNotice("창문이 설치되었습니다 — 방에서 확인하세요", true);
+                UpdateBalanceText();
+                return;
+            }
+
             if (!MoneyManager.TrySpend(entry.price))
             {
                 ShowNotice($"잔액 부족 — ${entry.price} 필요 (보유 ${MoneyManager.Balance:0.##})", false);
                 return;
             }
 
-            GameObject item = Instantiate(entry.prefab, _itemPickup.transform.position + Vector3.up, Quaternion.identity);
-
-            // 바닥재는 벽지와 같은 롤 프리팹을 쓰므로, 이름으로 용도를 구분해 준다
-            // (RoomDecor가 이 이름을 보고 벽이 아니라 바닥에 바른다)
-            item.name = entry.category == ShopCategory.Floor
-                ? RoomDecor.FLOOR_ROLL_NAME
-                : entry.prefab.name; // "(Clone)" 접미사 제거 — 이름 규약 유지
-            item.SetActive(true); // 코드 카탈로그 템플릿은 비활성 상태라 복제본을 깨워야 한다
-
-            // 벽지·바닥재는 같은 롤 프리팹을 색만 바꿔 쓴다. 공유 머티리얼을 건드리면 원본 에셋이 오염되므로
-            // 인스턴스 머티리얼(renderer.material)로 갈아끼운다.
-            if (entry.category == ShopCategory.Wallpaper || entry.category == ShopCategory.Floor)
+            if (_roomDecor == null)
             {
-                foreach (Renderer renderer in item.GetComponentsInChildren<Renderer>())
-                {
-                    renderer.material.color = entry.tint;
-                }
-            }
-
-            PickupableItem pickupable = item.GetComponent<PickupableItem>();
-            if (pickupable == null)
-            {
-                pickupable = item.AddComponent<PickupableItem>();
-            }
-            pickupable.OriginReturnEnabled = false;
-
-            if (!_playerActor.TryReceiveItem(pickupable))
-            {
-                Destroy(item);
-                MoneyManager.Add(entry.price); // 환불
-                ShowNotice("손이 가득 찼습니다 — 비우고 다시 시도하세요", false);
+                MoneyManager.Add(entry.price); // 환불 — 담을 보관함이 없다
+                ShowNotice("방을 찾지 못해 보관할 수 없습니다", false);
                 return;
             }
 
-            ShowNotice($"{entry.displayName} 구매 완료 — 손에 들렸습니다", true);
+            // 바닥재는 벽지와 같은 롤 프리팹을 쓰므로, 이름으로 용도를 구분해 저장한다
+            // (RoomDecor가 이 이름을 보고 벽이 아니라 바닥에 바른다)
+            string storedName = entry.category == ShopCategory.Floor
+                ? RoomDecor.FLOOR_ROLL_NAME
+                : entry.prefab.name; // "(Clone)" 접미사 없는 이름 규약 유지
+
+            // 보관함에는 실물 대신 "무엇을 어떤 색으로 샀는지"만 남긴다 — 꺼낼 때 템플릿에서 복제된다.
+            // 벽지·바닥재는 카드 색이 곧 롤 색이고, 펫 침대·사료 그릇은 고른 색을 따른다.
+            Color storedTint = new Color(0f, 0f, 0f, 0f); // a<=0 = 색 지정 없음
+            if (entry.category == ShopCategory.Wallpaper || entry.category == ShopCategory.Floor)
+            {
+                storedTint = entry.tint;
+            }
+            else if (_selectedTints.TryGetValue(storedName, out Color chosenTint))
+            {
+                storedTint = chosenTint;
+            }
+
+            _roomDecor.AddToStorage(storedName, storedTint);
+
+            ShowNotice($"{entry.displayName} 구매 완료 — 보관함에 담겼습니다", true);
             UpdateBalanceText();
+            if (_category == ShopCategory.Storage)
+            {
+                RebuildGrid(); // 보관함 탭을 보고 있었다면 방금 산 물건을 바로 띄운다
+            }
+        }
+
+        // ─────────────────────── 색 선택 (펫 침대/사료 그릇) ───────────────────────
+
+        // 색 선택을 지원하는 품목 — 카드에 스와치 버튼이 붙고, 구매 시 선택 색이 입혀진다
+        private static readonly string[] TINTABLE_ITEMS = { "Pet_Bed", "Pet_FoodBowl" };
+
+        private static readonly Color[] TINT_OPTIONS =
+        {
+            new Color(0.8f, 0.35f, 0.3f),   // 빨강
+            new Color(0.35f, 0.5f, 0.8f),   // 파랑
+            new Color(0.85f, 0.75f, 0.35f), // 노랑
+            new Color(0.45f, 0.7f, 0.45f),  // 초록
+        };
+
+        // 품목별 선택 색 — 항목이 없으면 기본색으로 구매된다
+        private readonly Dictionary<string, Color> _selectedTints = new Dictionary<string, Color>();
+
+        private static bool IsTintable(CatalogEntry entry)
+        {
+            if (entry.prefab == null)
+            {
+                return false;
+            }
+            foreach (string tintableName in TINTABLE_ITEMS)
+            {
+                if (entry.prefab.name == tintableName)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 썸네일 하단에 색 스와치 버튼을 얹는다 — 클릭해 색을 고르고(흰 테두리 표시),
+        /// 같은 색을 다시 클릭하면 기본색으로 돌아간다.
+        /// </summary>
+        private void BuildTintSwatches(RectTransform inner, CatalogEntry entry)
+        {
+            string itemName = entry.prefab.name;
+            var frames = new Image[TINT_OPTIONS.Length];
+
+            System.Action refreshFrames = () =>
+            {
+                for (int i = 0; i < frames.Length; i++)
+                {
+                    bool selected = _selectedTints.TryGetValue(itemName, out Color current)
+                        && current == TINT_OPTIONS[i];
+                    frames[i].enabled = selected;
+                }
+            };
+
+            for (int i = 0; i < TINT_OPTIONS.Length; i++)
+            {
+                int index = i;
+                float x = -33f + i * 22f;
+
+                // 선택 표시용 흰 테두리(바깥) + 색 스와치(안쪽)
+                RectTransform frameRect = CreateRect("TintFrame", inner, new Vector2(0.5f, 1f),
+                    new Vector2(x, -102f), new Vector2(24f, 24f));
+                Image frame = frameRect.gameObject.AddComponent<Image>();
+                frame.color = Color.white;
+                frames[i] = frame;
+
+                RectTransform swatchRect = CreateRect("Tint", frameRect, new Vector2(0.5f, 0.5f),
+                    Vector2.zero, new Vector2(20f, 20f));
+                Image swatch = swatchRect.gameObject.AddComponent<Image>();
+                swatch.color = TINT_OPTIONS[i];
+
+                Button button = swatchRect.gameObject.AddComponent<Button>();
+                button.onClick.AddListener(() =>
+                {
+                    if (_selectedTints.TryGetValue(itemName, out Color current) && current == TINT_OPTIONS[index])
+                    {
+                        _selectedTints.Remove(itemName); // 같은 색 재클릭 = 기본색으로
+                    }
+                    else
+                    {
+                        _selectedTints[itemName] = TINT_OPTIONS[index];
+                    }
+                    refreshFrames();
+                });
+            }
+
+            refreshFrames();
+        }
+
+        // 즉석 촬영 썸네일 캐시 — 프리팹당 1회만 렌더링한다 (탭 전환/재오픈마다 재촬영 방지)
+        private static readonly Dictionary<GameObject, Sprite> _generatedThumbnails = new Dictionary<GameObject, Sprite>();
+
+        /// <summary>프리팹(코드 조립 템플릿)의 3D 모습을 촬영한 썸네일을 돌려준다. 실패 시 null.</summary>
+        private static Sprite GetGeneratedThumbnail(GameObject prefab)
+        {
+            if (prefab == null)
+            {
+                return null;
+            }
+            if (_generatedThumbnails.TryGetValue(prefab, out Sprite cached))
+            {
+                return cached;
+            }
+
+            // 펫은 쿼터뷰 대신 얼굴이 보이는 3/4 앞모습으로 촬영한다
+            // (정중앙 정면은 꼬리가 머리 위 막대처럼 겹쳐 보여 살짝 비껴 잡는다)
+            bool isPet = prefab.name.StartsWith("Pet_Dog") || prefab.name.StartsWith("Pet_Cat");
+
+            // 앞뒤가 뚜렷한 가구도 앞면이 화면을 보게 촬영한다.
+            // 기본 쿼터뷰는 (1,1,-1) — 카메라가 -z 쪽에 서는데 이 가구들의 앞면은 +z라서
+            // 소파·의자는 등받이만, 책장은 뒤판만 찍혀 무슨 물건인지 알아보기 어려웠다.
+            bool isFrontFacing = prefab.name.StartsWith("Furniture_Sofa")
+                || prefab.name.StartsWith("Furniture_Chair")
+                || prefab.name.StartsWith("Furniture_Bookshelf");
+
+            Texture2D icon;
+            if (isPet)
+            {
+                icon = Scripts.UI.ItemIconGenerator.GetIcon(prefab, new Vector3(0.35f, 0.5f, 1f));
+            }
+            else if (isFrontFacing)
+            {
+                icon = Scripts.UI.ItemIconGenerator.GetIcon(prefab, new Vector3(1f, 1f, 1f)); // 앞쪽 쿼터뷰
+            }
+            else
+            {
+                icon = Scripts.UI.ItemIconGenerator.GetIcon(prefab);
+            }
+            Sprite sprite = icon != null
+                ? Sprite.Create(icon, new Rect(0f, 0f, icon.width, icon.height), new Vector2(0.5f, 0.5f))
+                : null;
+            _generatedThumbnails[prefab] = sprite;
+            return sprite;
         }
 
         private void ShowNotice(string message, bool success)

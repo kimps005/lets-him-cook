@@ -48,8 +48,10 @@ namespace Gameplay
                 new ItemInfo { name = "Furniture_CurtainYellow", displayName = "커튼 (노랑)", price = 25, tint = CURTAIN_YELLOW, category = FURNITURE },
                 new ItemInfo { name = "Furniture_CurtainPurple", displayName = "커튼 (보라)", price = 25, tint = CURTAIN_PURPLE, category = FURNITURE },
                 new ItemInfo { name = "Furniture_TrashBin", displayName = "쓰레기통", price = 10, tint = new Color(0.45f, 0.48f, 0.5f), category = FURNITURE },
-                new ItemInfo { name = "Pet_Dog", displayName = "강아지", price = 100, tint = new Color(0.72f, 0.55f, 0.38f), category = PET },
+                new ItemInfo { name = "Pet_Dog", displayName = "강아지", price = 100, tint = new Color(0.93f, 0.91f, 0.87f), category = PET },
+                new ItemInfo { name = "Pet_DogCorgi", displayName = "웰시코기", price = 100, tint = CORGI_FUR, category = PET },
                 new ItemInfo { name = "Pet_Cat", displayName = "고양이", price = 100, tint = new Color(0.6f, 0.6f, 0.65f), category = PET },
+                new ItemInfo { name = "Pet_CatBlack", displayName = "까만 고양이", price = 100, tint = BLACK_CAT_FUR, category = PET },
                 new ItemInfo { name = "Pet_FoodBowl", displayName = "사료 그릇", price = 5, tint = new Color(0.75f, 0.35f, 0.3f), category = PET },
                 new ItemInfo { name = "Pet_Bed", displayName = "펫 침대", price = 30, tint = new Color(0.5f, 0.45f, 0.55f), category = PET },
                 new ItemInfo { name = "Pet_Food", displayName = "펫 사료 (1끼)", price = 3, tint = new Color(0.62f, 0.45f, 0.28f), category = PET },
@@ -76,11 +78,48 @@ namespace Gameplay
             return entries;
         }
 
+        // 펫 털색 팔레트 — 카드 색과 실물 털 색을 같은 값으로 묶는다 (커튼과 동일 규약)
+        private static readonly Color CORGI_FUR = new Color(0.82f, 0.55f, 0.28f);      // 웰시코기 황갈색
+        private static readonly Color BLACK_CAT_FUR = new Color(0.17f, 0.16f, 0.19f);  // 완전한 검정은 실루엣이 뭉개져 살짝 들어올린다
+
         // 커튼 색상 팔레트 — 카드 색과 실물 천 색을 같은 값으로 묶는다
         private static readonly Color CURTAIN_RED = new Color(0.78f, 0.28f, 0.25f);
         private static readonly Color CURTAIN_BLUE = new Color(0.3f, 0.46f, 0.78f);
         private static readonly Color CURTAIN_YELLOW = new Color(0.9f, 0.78f, 0.32f);
         private static readonly Color CURTAIN_PURPLE = new Color(0.6f, 0.42f, 0.72f);
+
+        /// <summary>
+        /// 설치된 커튼의 천 색으로 원래 키트 품목 이름을 되찾는다 (팔레트에서 가장 가까운 색).
+        /// 커튼을 걷을 때 같은 색 키트를 돌려주기 위한 역방향 조회다 — 창문 세이브에 품목
+        /// 이름을 새로 저장하지 않아도 되므로 기존 저장 포맷을 건드리지 않는다.
+        /// </summary>
+        public static string FindCurtainTemplateName(Color color)
+        {
+            var palette = new[]
+            {
+                ("Furniture_CurtainRed", CURTAIN_RED),
+                ("Furniture_CurtainBlue", CURTAIN_BLUE),
+                ("Furniture_CurtainYellow", CURTAIN_YELLOW),
+                ("Furniture_CurtainPurple", CURTAIN_PURPLE),
+            };
+
+            string bestName = palette[0].Item1;
+            float bestDistance = float.MaxValue;
+            foreach ((string name, Color candidate) in palette)
+            {
+                // RGB 제곱거리 — 팔레트 4색은 충분히 떨어져 있어 단순 비교로 정확히 갈린다
+                float dr = candidate.r - color.r;
+                float dg = candidate.g - color.g;
+                float db = candidate.b - color.b;
+                float distance = dr * dr + dg * dg + db * db;
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    bestName = name;
+                }
+            }
+            return bestName;
+        }
 
         /// <summary>이름으로 템플릿을 찾는다 — 저장 복원(RoomDecor.FindPrefab)의 폴백 경로.</summary>
         public static GameObject FindTemplate(string templateName)
@@ -119,7 +158,10 @@ namespace Gameplay
             BuildCurtainKit("Furniture_CurtainPurple", CURTAIN_PURPLE);
             BuildTrashBin();
             BuildDog();
-            BuildCat();
+            BuildCorgi();
+            // 고양이 2종은 털색만 다르다 — 몸체 조립은 같은 함수를 색만 바꿔 재사용한다
+            BuildCat("Pet_Cat", new Color(0.58f, 0.58f, 0.63f), new Color(0.4f, 0.4f, 0.45f));
+            BuildCat("Pet_CatBlack", BLACK_CAT_FUR, new Color(0.28f, 0.27f, 0.32f));
             BuildFoodBowl();
             BuildPetBed();
             BuildPetFood();
@@ -164,7 +206,8 @@ namespace Gameplay
             AddPart(shelf, PrimitiveType.Cube, new Vector3(0f, 0.55f, 0f), new Vector3(0.82f, 0.05f, 0.3f), wood);    // 선반 2단
             AddPart(shelf, PrimitiveType.Cube, new Vector3(0f, 1.07f, 0f), new Vector3(0.82f, 0.05f, 0.3f), wood);
             AddPart(shelf, PrimitiveType.Cube, new Vector3(0f, 0.8f, -0.13f), new Vector3(0.82f, 1.48f, 0.03f), new Color(0.42f, 0.32f, 0.23f)); // 뒤판
-            // 책 몇 권 (색색 상자) — 층마다 다른 배열
+            // 책 몇 권 (색색 상자) — 선반 2단이 만드는 3칸을 모두 채운다.
+            // (예전에는 아랫단·중간단만 꽂혀 맨 윗칸이 비어 있었다)
             var bookColors = new[]
             {
                 new Color(0.75f, 0.3f, 0.28f), new Color(0.32f, 0.55f, 0.4f), new Color(0.85f, 0.7f, 0.35f),
@@ -174,6 +217,7 @@ namespace Gameplay
             {
                 AddPart(shelf, PrimitiveType.Cube, new Vector3(-0.3f + i * 0.15f, 0.34f, 0f), new Vector3(0.1f, 0.5f, 0.2f), bookColors[i]);          // 아랫단
                 AddPart(shelf, PrimitiveType.Cube, new Vector3(-0.3f + i * 0.15f, 0.83f, 0f), new Vector3(0.1f, 0.44f, 0.2f), bookColors[(i + 2) % 5]); // 중간단
+                AddPart(shelf, PrimitiveType.Cube, new Vector3(-0.3f + i * 0.15f, 1.32f, 0f), new Vector3(0.1f, 0.46f, 0.2f), bookColors[(i + 4) % 5]); // 윗단
             }
         }
 
@@ -193,56 +237,131 @@ namespace Gameplay
         private static void BuildDog()
         {
             GameObject dog = NewTemplate("Pet_Dog");
-            var fur = new Color(0.72f, 0.55f, 0.38f);
+            var fur = new Color(0.93f, 0.91f, 0.87f); // 말티즈 흰 털
+            var earFur = new Color(0.86f, 0.83f, 0.77f); // 귀는 살짝 어두워 얼굴과 구분된다
             var cream = new Color(0.9f, 0.83f, 0.7f);
             var dark = new Color(0.2f, 0.15f, 0.12f);
-            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.28f, 0f), new Vector3(0.24f, 0.22f, 0.46f), fur);          // 몸통
-            GameObject head = AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.46f, 0.27f), new Vector3(0.2f, 0.18f, 0.2f), fur);
+            // 아기 강아지 비율 — 전체 크기는 고양이보다 조금 작게, 머리는 몸에 비해 크고 다리·주둥이는 짧다
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.17f, -0.02f), new Vector3(0.2f, 0.16f, 0.3f), fur);          // 몸통
+            GameObject head = AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.33f, 0.16f), new Vector3(0.21f, 0.2f, 0.2f), fur); // 큰 머리
             head.name = "Head";
-            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.42f, 0.4f), new Vector3(0.1f, 0.09f, 0.12f), cream);        // 주둥이
-            AddPart(dog, PrimitiveType.Sphere, new Vector3(0f, 0.44f, 0.465f), new Vector3(0.045f, 0.04f, 0.04f), dark);   // 코
-            AddPart(dog, PrimitiveType.Sphere, new Vector3(-0.05f, 0.5f, 0.365f), new Vector3(0.035f, 0.035f, 0.02f), dark); // 눈
-            AddPart(dog, PrimitiveType.Sphere, new Vector3(0.05f, 0.5f, 0.365f), new Vector3(0.035f, 0.035f, 0.02f), dark);
-            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.09f, 0.56f, 0.24f), new Vector3(0.06f, 0.12f, 0.03f), fur, new Vector3(0f, 0f, 15f));  // 늘어진 귀
-            AddPart(dog, PrimitiveType.Cube, new Vector3(0.09f, 0.56f, 0.24f), new Vector3(0.06f, 0.12f, 0.03f), fur, new Vector3(0f, 0f, -15f));
-            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.08f, 0.09f, 0.16f), new Vector3(0.07f, 0.18f, 0.07f), fur);    // 다리 4개
-            AddPart(dog, PrimitiveType.Cube, new Vector3(0.08f, 0.09f, 0.16f), new Vector3(0.07f, 0.18f, 0.07f), fur);
-            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.08f, 0.09f, -0.16f), new Vector3(0.07f, 0.18f, 0.07f), fur);
-            AddPart(dog, PrimitiveType.Cube, new Vector3(0.08f, 0.09f, -0.16f), new Vector3(0.07f, 0.18f, 0.07f), fur);
-            GameObject tail = AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.42f, -0.27f), new Vector3(0.05f, 0.2f, 0.05f), fur, new Vector3(-35f, 0f, 0f));
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.28f, 0.29f), new Vector3(0.1f, 0.07f, 0.07f), cream);        // 짧은 주둥이
+            AddPart(dog, PrimitiveType.Sphere, new Vector3(0f, 0.29f, 0.33f), new Vector3(0.05f, 0.045f, 0.045f), dark);    // 코
+            // 눈 — 작고 아래쪽에 모아 순한 인상 + 흰 하이라이트 점으로 반짝임.
+            // 이름 규약: "Eye"/"EyeShine" — 펫이 잘 때 눈을 감는 표현(Pet.SetEyesClosed)이 이 이름으로 찾는다
+            GameObject dogEyeL = AddPart(dog, PrimitiveType.Sphere, new Vector3(-0.045f, 0.35f, 0.263f), new Vector3(0.034f, 0.034f, 0.02f), dark);
+            dogEyeL.name = "Eye";
+            GameObject dogEyeR = AddPart(dog, PrimitiveType.Sphere, new Vector3(0.045f, 0.35f, 0.263f), new Vector3(0.034f, 0.034f, 0.02f), dark);
+            dogEyeR.name = "Eye";
+            GameObject dogShineL = AddPart(dog, PrimitiveType.Sphere, new Vector3(-0.038f, 0.357f, 0.272f), new Vector3(0.011f, 0.011f, 0.008f), Color.white);
+            dogShineL.name = "EyeShine";
+            GameObject dogShineR = AddPart(dog, PrimitiveType.Sphere, new Vector3(0.052f, 0.357f, 0.272f), new Vector3(0.011f, 0.011f, 0.008f), Color.white);
+            dogShineR.name = "EyeShine";
+            // 말티즈 귀 — 큰 머리 옆으로 늘어진 짧은 귀
+            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.115f, 0.33f, 0.16f), new Vector3(0.025f, 0.12f, 0.08f), earFur, new Vector3(0f, 0f, -8f));
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0.115f, 0.33f, 0.16f), new Vector3(0.025f, 0.12f, 0.08f), earFur, new Vector3(0f, 0f, 8f));
+            // 짧은 다리 4개
+            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.07f, 0.05f, 0.08f), new Vector3(0.06f, 0.1f, 0.06f), fur);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0.07f, 0.05f, 0.08f), new Vector3(0.06f, 0.1f, 0.06f), fur);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.07f, 0.05f, -0.12f), new Vector3(0.06f, 0.1f, 0.06f), fur);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0.07f, 0.05f, -0.12f), new Vector3(0.06f, 0.1f, 0.06f), fur);
+            GameObject tail = AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.26f, -0.2f), new Vector3(0.04f, 0.11f, 0.04f), fur, new Vector3(-30f, 0f, 0f)); // 짤막한 꼬리
             tail.name = "Tail";
             dog.AddComponent<Pet>().Configure(Pet.PetKind.Dog);
         }
 
-        private static void BuildCat()
+        /// <summary>
+        /// 고양이 — 강아지와 같은 "아기 비율"(몸통 짧고, 머리 크고, 다리 짧게)로 조립한다.
+        /// 예전에는 몸통이 길고 머리가 작아 성묘처럼 보였다. 털색/줄무늬색만 바꿔 2종을 만든다.
+        /// </summary>
+        private static void BuildCat(string templateName, Color fur, Color stripe)
         {
-            GameObject cat = NewTemplate("Pet_Cat");
-            var fur = new Color(0.58f, 0.58f, 0.63f);
+            GameObject cat = NewTemplate(templateName);
             var pink = new Color(0.85f, 0.65f, 0.68f);
             var dark = new Color(0.15f, 0.13f, 0.13f);
-            AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.22f, 0f), new Vector3(0.19f, 0.18f, 0.4f), fur);           // 몸통
-            GameObject head = AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.38f, 0.24f), new Vector3(0.17f, 0.16f, 0.16f), fur);
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.165f, 0f), new Vector3(0.2f, 0.17f, 0.3f), fur);          // 짧고 통통한 몸통
+            // 등 줄무늬 3줄 — 몸통보다 살짝 넓고 높아 위·옆 어느 쪽에서도 보인다
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.22f, -0.09f), new Vector3(0.21f, 0.1f, 0.05f), stripe);
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.22f, 0f), new Vector3(0.21f, 0.1f, 0.05f), stripe);
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.22f, 0.09f), new Vector3(0.21f, 0.1f, 0.05f), stripe);
+            GameObject head = AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.34f, 0.17f), new Vector3(0.22f, 0.21f, 0.2f), fur); // 큰 머리
             head.name = "Head";
-            AddPart(cat, PrimitiveType.Sphere, new Vector3(0f, 0.35f, 0.33f), new Vector3(0.035f, 0.03f, 0.03f), pink);    // 코
-            AddPart(cat, PrimitiveType.Sphere, new Vector3(-0.045f, 0.41f, 0.315f), new Vector3(0.032f, 0.032f, 0.02f), dark); // 눈
-            AddPart(cat, PrimitiveType.Sphere, new Vector3(0.045f, 0.41f, 0.315f), new Vector3(0.032f, 0.032f, 0.02f), dark);
-            AddPart(cat, PrimitiveType.Cube, new Vector3(-0.06f, 0.5f, 0.22f), new Vector3(0.05f, 0.08f, 0.03f), fur, new Vector3(0f, 0f, 20f));   // 뾰족 귀
-            AddPart(cat, PrimitiveType.Cube, new Vector3(0.06f, 0.5f, 0.22f), new Vector3(0.05f, 0.08f, 0.03f), fur, new Vector3(0f, 0f, -20f));
-            AddPart(cat, PrimitiveType.Cube, new Vector3(-0.065f, 0.065f, 0.14f), new Vector3(0.055f, 0.13f, 0.055f), fur); // 다리 4개
-            AddPart(cat, PrimitiveType.Cube, new Vector3(0.065f, 0.065f, 0.14f), new Vector3(0.055f, 0.13f, 0.055f), fur);
-            AddPart(cat, PrimitiveType.Cube, new Vector3(-0.065f, 0.065f, -0.14f), new Vector3(0.055f, 0.13f, 0.055f), fur);
-            AddPart(cat, PrimitiveType.Cube, new Vector3(0.065f, 0.065f, -0.14f), new Vector3(0.055f, 0.13f, 0.055f), fur);
-            GameObject tail = AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.36f, -0.26f), new Vector3(0.04f, 0.26f, 0.04f), fur, new Vector3(-25f, 0f, 0f));
+            AddPart(cat, PrimitiveType.Sphere, new Vector3(0f, 0.3f, 0.268f), new Vector3(0.032f, 0.028f, 0.028f), pink); // 코
+            // 눈 — 작고 아래쪽에 모아 순한 인상. 이름 규약 "Eye"/"EyeShine": 잘 때 눈 감는 표현(Pet.SetEyesClosed)이 이 이름으로 찾는다
+            GameObject catEyeL = AddPart(cat, PrimitiveType.Sphere, new Vector3(-0.048f, 0.355f, 0.262f), new Vector3(0.034f, 0.034f, 0.02f), dark);
+            catEyeL.name = "Eye";
+            GameObject catEyeR = AddPart(cat, PrimitiveType.Sphere, new Vector3(0.048f, 0.355f, 0.262f), new Vector3(0.034f, 0.034f, 0.02f), dark);
+            catEyeR.name = "Eye";
+            GameObject catShineL = AddPart(cat, PrimitiveType.Sphere, new Vector3(-0.041f, 0.362f, 0.271f), new Vector3(0.011f, 0.011f, 0.008f), Color.white);
+            catShineL.name = "EyeShine";
+            GameObject catShineR = AddPart(cat, PrimitiveType.Sphere, new Vector3(0.055f, 0.362f, 0.271f), new Vector3(0.011f, 0.011f, 0.008f), Color.white);
+            catShineR.name = "EyeShine";
+            // 세모 귀 — 45° 돌린 마름모의 아래 절반을 머리에 묻어 위쪽 삼각형만 보이게 한다
+            AddPart(cat, PrimitiveType.Cube, new Vector3(-0.06f, 0.44f, 0.17f), new Vector3(0.075f, 0.075f, 0.025f), fur, new Vector3(0f, 0f, 45f));
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0.06f, 0.44f, 0.17f), new Vector3(0.075f, 0.075f, 0.025f), fur, new Vector3(0f, 0f, 45f));
+            AddPart(cat, PrimitiveType.Cube, new Vector3(-0.065f, 0.05f, 0.09f), new Vector3(0.055f, 0.1f, 0.055f), fur); // 짧은 다리 4개
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0.065f, 0.05f, 0.09f), new Vector3(0.055f, 0.1f, 0.055f), fur);
+            AddPart(cat, PrimitiveType.Cube, new Vector3(-0.065f, 0.05f, -0.11f), new Vector3(0.055f, 0.1f, 0.055f), fur);
+            AddPart(cat, PrimitiveType.Cube, new Vector3(0.065f, 0.05f, -0.11f), new Vector3(0.055f, 0.1f, 0.055f), fur);
+            GameObject tail = AddPart(cat, PrimitiveType.Cube, new Vector3(0f, 0.3f, -0.2f), new Vector3(0.04f, 0.22f, 0.04f), fur, new Vector3(-25f, 0f, 0f));
             tail.name = "Tail";
             cat.AddComponent<Pet>().Configure(Pet.PetKind.Cat);
+        }
+
+        /// <summary>
+        /// 웰시코기 — 말티즈와 같은 아기 비율에 품종 특징(긴 몸통·아주 짧은 다리·크게 선 삼각 귀·
+        /// 흰 가슴과 주둥이)을 얹었다. 행동은 강아지와 동일하므로 PetKind.Dog를 그대로 쓴다.
+        /// </summary>
+        private static void BuildCorgi()
+        {
+            GameObject dog = NewTemplate("Pet_DogCorgi");
+            Color fur = CORGI_FUR;
+            var white = new Color(0.96f, 0.94f, 0.9f);  // 가슴·주둥이·발의 흰 무늬
+            var dark = new Color(0.2f, 0.15f, 0.12f);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.13f, -0.02f), new Vector3(0.21f, 0.16f, 0.36f), fur);     // 길고 낮은 몸통
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.12f, 0.15f), new Vector3(0.17f, 0.11f, 0.1f), white);      // 흰 가슴
+            GameObject head = AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.3f, 0.2f), new Vector3(0.22f, 0.2f, 0.2f), fur); // 큰 머리
+            head.name = "Head";
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.255f, 0.315f), new Vector3(0.1f, 0.07f, 0.08f), white);    // 흰 주둥이
+            AddPart(dog, PrimitiveType.Sphere, new Vector3(0f, 0.265f, 0.36f), new Vector3(0.05f, 0.045f, 0.045f), dark); // 코
+            GameObject eyeL = AddPart(dog, PrimitiveType.Sphere, new Vector3(-0.048f, 0.32f, 0.303f), new Vector3(0.034f, 0.034f, 0.02f), dark);
+            eyeL.name = "Eye";
+            GameObject eyeR = AddPart(dog, PrimitiveType.Sphere, new Vector3(0.048f, 0.32f, 0.303f), new Vector3(0.034f, 0.034f, 0.02f), dark);
+            eyeR.name = "Eye";
+            GameObject shineL = AddPart(dog, PrimitiveType.Sphere, new Vector3(-0.041f, 0.327f, 0.312f), new Vector3(0.011f, 0.011f, 0.008f), Color.white);
+            shineL.name = "EyeShine";
+            GameObject shineR = AddPart(dog, PrimitiveType.Sphere, new Vector3(0.055f, 0.327f, 0.312f), new Vector3(0.011f, 0.011f, 0.008f), Color.white);
+            shineR.name = "EyeShine";
+            // 코기의 상징 — 크게 곧추선 삼각 귀 (고양이 귀와 같은 마름모 기법, 크기만 키웠다)
+            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.075f, 0.4f, 0.2f), new Vector3(0.095f, 0.095f, 0.028f), fur, new Vector3(0f, 0f, 45f));
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0.075f, 0.4f, 0.2f), new Vector3(0.095f, 0.095f, 0.028f), fur, new Vector3(0f, 0f, 45f));
+            // 아주 짧은 다리 4개 — 코기 특유의 낮은 자세
+            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.075f, 0.035f, 0.11f), new Vector3(0.06f, 0.07f, 0.06f), white);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0.075f, 0.035f, 0.11f), new Vector3(0.06f, 0.07f, 0.06f), white);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(-0.075f, 0.035f, -0.14f), new Vector3(0.06f, 0.07f, 0.06f), white);
+            AddPart(dog, PrimitiveType.Cube, new Vector3(0.075f, 0.035f, -0.14f), new Vector3(0.06f, 0.07f, 0.06f), white);
+            GameObject tail = AddPart(dog, PrimitiveType.Cube, new Vector3(0f, 0.2f, -0.21f), new Vector3(0.055f, 0.09f, 0.055f), fur, new Vector3(-30f, 0f, 0f)); // 뭉툭한 꼬리
+            tail.name = "Tail";
+            dog.AddComponent<Pet>().Configure(Pet.PetKind.Dog);
         }
 
         private static void BuildFoodBowl()
         {
             GameObject bowl = NewTemplate("Pet_FoodBowl");
-            AddPart(bowl, PrimitiveType.Cylinder, new Vector3(0f, 0.045f, 0f), new Vector3(0.3f, 0.045f, 0.3f), new Color(0.72f, 0.32f, 0.28f)); // 그릇
+            var shell = new Color(0.72f, 0.32f, 0.28f);
+            // 위가 실제로 뚫린 그릇 — 바닥판 + 둘레 벽(세그먼트 링)으로 조립해 안쪽이 비어 보인다
+            AddPart(bowl, PrimitiveType.Cylinder, new Vector3(0f, 0.012f, 0f), new Vector3(0.28f, 0.012f, 0.28f), shell); // 바닥판
+            const int WALL_SEGMENTS = 10;
+            const float WALL_RADIUS = 0.125f;
+            for (int i = 0; i < WALL_SEGMENTS; i++)
+            {
+                float angle = 360f / WALL_SEGMENTS * i;
+                float rad = angle * Mathf.Deg2Rad;
+                var wallPosition = new Vector3(Mathf.Sin(rad) * WALL_RADIUS, 0.05f, Mathf.Cos(rad) * WALL_RADIUS);
+                AddPart(bowl, PrimitiveType.Cube, wallPosition, new Vector3(0.085f, 0.08f, 0.03f), shell, new Vector3(0f, angle, 0f));
+            }
             // 담긴 사료 — 기본은 빈 그릇. 펫 사료(Pet_Food)로 밥을 주면 켜지고, 펫이 먹으면 꺼진다 (급식 상태 표시)
-            GameObject kibble = AddPart(bowl, PrimitiveType.Cylinder, new Vector3(0f, 0.08f, 0f), new Vector3(0.22f, 0.02f, 0.22f), new Color(0.5f, 0.35f, 0.2f));
+            GameObject kibble = AddPart(bowl, PrimitiveType.Cylinder, new Vector3(0f, 0.035f, 0f), new Vector3(0.2f, 0.02f, 0.2f), new Color(0.5f, 0.35f, 0.2f));
             kibble.name = "Kibble";
             kibble.SetActive(false);
         }
@@ -271,8 +390,11 @@ namespace Gameplay
         private static void BuildCurtainKit(string templateName, Color fabric)
         {
             GameObject kit = NewTemplate(templateName);
-            AddPart(kit, PrimitiveType.Cylinder, new Vector3(0f, 0.2f, 0f), new Vector3(0.05f, 0.28f, 0.05f), new Color(0.55f, 0.45f, 0.3f), new Vector3(0f, 0f, 90f)); // 봉
-            AddPart(kit, PrimitiveType.Cube, new Vector3(0f, 0f, 0f), new Vector3(0.34f, 0.3f, 0.16f), fabric);   // 접힌 천
+            // 천 파츠 이름 "Fabric" — 커튼 시공(RoomDecor)이 이 이름으로 천 색을 읽는다
+            // (첫 렌더러로 읽으면 봉 색이 커튼 색이 되는 버그가 있었다)
+            GameObject cloth = AddPart(kit, PrimitiveType.Cube, new Vector3(0f, 0f, 0f), new Vector3(0.34f, 0.3f, 0.16f), fabric);   // 접힌 천
+            cloth.name = "Fabric";
+            AddPart(kit, PrimitiveType.Cylinder, new Vector3(0f, 0.2f, 0f), new Vector3(0.08f, 0.28f, 0.08f), new Color(0.55f, 0.45f, 0.3f), new Vector3(0f, 0f, 90f)); // 봉
             AddPart(kit, PrimitiveType.Cube, new Vector3(0f, -0.14f, 0f), new Vector3(0.38f, 0.06f, 0.2f), fabric * 0.85f);
         }
 

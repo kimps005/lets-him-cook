@@ -304,9 +304,10 @@ namespace Scripts
                 new Vector2(0.5f, 0.5f), new Vector2(24f, 0f), new Vector2(pageWidth - 400f, 36f), TextAnchor.MiddleLeft);
             UpdateTotalText();
 
-            CreateButton(footer, "신청 확정", new Vector2(pageWidth * 0.5f - 220f, 0f), new Vector2(160f, 46f),
+            // 닫기 버튼 오른쪽 끝이 화면 밖으로 나가지 않도록 두 버튼을 화면 안쪽으로 배치한다
+            CreateButton(footer, "신청 확정", new Vector2(pageWidth * 0.5f - 244f, 0f), new Vector2(160f, 46f),
                 COLOR_BRAND, Confirm);
-            CreateButton(footer, "닫기", new Vector2(pageWidth * 0.5f - 50f, 0f), new Vector2(120f, 46f),
+            CreateButton(footer, "닫기", new Vector2(pageWidth * 0.5f - 86f, 0f), new Vector2(120f, 46f),
                 new Color(0.62f, 0.64f, 0.67f), Close);
         }
 
@@ -372,14 +373,51 @@ namespace Scripts
                 COLOR_BRAND, () => ChangeQuantity(row, +1), Color.white, topAnchor);
         }
 
-        /// <summary>재료명에 해당하는 썸네일 스프라이트를 Resources에서 불러온다. 없으면 null.</summary>
+        // 즉석 촬영으로 만든 썸네일 캐시 — 재생성 비용(카메라 렌더링)을 재료당 1회로 제한한다
+        private static readonly Dictionary<string, Sprite> _generatedThumbnails = new Dictionary<string, Sprite>();
+
+        /// <summary>
+        /// 재료명에 해당하는 썸네일 스프라이트를 돌려준다.
+        /// ① Resources의 전용 PNG → ② 없으면 창고 선반의 실물 3D를 즉석 촬영(ItemIconGenerator)해 폴백.
+        /// 브라우니·쿠키·새우·치킨처럼 전용 이미지가 없는 신규 재료도 빈 칸 없이 표시된다.
+        /// </summary>
         private static Sprite LoadThumbnail(string ingredientName)
         {
-            if (!THUMB_NAMES.TryGetValue(ingredientName, out string file))
+            if (THUMB_NAMES.TryGetValue(ingredientName, out string file))
             {
-                return null;
+                Sprite fromResources = Resources.Load<Sprite>("UI/Ingredients/" + file);
+                if (fromResources != null)
+                {
+                    return fromResources;
+                }
             }
-            return Resources.Load<Sprite>("UI/Ingredients/" + file);
+
+            if (_generatedThumbnails.TryGetValue(ingredientName, out Sprite cached))
+            {
+                return cached;
+            }
+
+            foreach (ShelfSlot slot in ShelfSlot.All)
+            {
+                if (slot == null || slot.IngredientName != ingredientName)
+                {
+                    continue;
+                }
+                GameObject sample = slot.GetDisplaySample();
+                if (sample == null)
+                {
+                    continue;
+                }
+                Texture2D icon = Scripts.UI.ItemIconGenerator.GetIcon(sample);
+                if (icon == null)
+                {
+                    continue;
+                }
+                Sprite generated = Sprite.Create(icon, new Rect(0f, 0f, icon.width, icon.height), new Vector2(0.5f, 0.5f));
+                _generatedThumbnails[ingredientName] = generated;
+                return generated;
+            }
+            return null;
         }
 
         private void ChangeQuantity(RowInfo row, int delta)

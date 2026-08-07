@@ -35,12 +35,20 @@ namespace Editor
         [MenuItem(MENU_ROOT + "스모크 10회 (oracle 힌트) 시작", priority = 2)]
         private static void RunSmokeOracle() => Launch(10, oracleHint: true);
 
-        [MenuItem(MENU_ROOT + "배관만 조립 (수동 확인용)", priority = 20)]
-        private static void AssembleOnly() => Assemble(out _, out _);
+        // X-VLA-FSM 평가(§FSM 파이프라인): 지시문 규약이 TASK_STAGE/VLM_RESULT라 V2와 배타다.
+        // 서버는 `serve_xvla_FSM.py`의 기본 포트 8766을 그대로 쓴다.
+        [MenuItem(MENU_ROOT + "FSM 스모크 10회 시작", priority = 10)]
+        private static void RunFsmSmoke() => Launch(10, oracleHint: false, fsm: true);
 
-        private static void Launch(int rollouts, bool oracleHint)
+        [MenuItem(MENU_ROOT + "FSM 게이트 100회 시작", priority = 11)]
+        private static void RunFsmGate() => Launch(100, oracleHint: false, fsm: true);
+
+        [MenuItem(MENU_ROOT + "배관만 조립 (수동 확인용)", priority = 20)]
+        private static void AssembleOnly() => Assemble(false, out _, out _);
+
+        private static void Launch(int rollouts, bool oracleHint, bool fsm = false)
         {
-            if (!Assemble(out TeleopEvalRunner runner, out TeleopEvalBatch batch))
+            if (!Assemble(fsm, out TeleopEvalRunner runner, out TeleopEvalBatch batch))
             {
                 return;
             }
@@ -49,17 +57,18 @@ namespace Editor
             // 켠 채로 두면 다음 일반 스모크가 oracle 상태를 물려받아 게이트 수치가 오염된다.
             SetField(runner, "_oracleHintEnabled", oracleHint);
 
-            string suffix = oracleHint ? "_oracle" : string.Empty;
+            string suffix = oracleHint ? "_oracle" : (fsm ? "_fsm" : string.Empty);
             string path = Path.Combine(
                 Application.persistentDataPath,
                 $"teleop_eval_{rollouts}회{suffix}_{System.DateTime.Now:yyyyMMdd_HHmmss}.json");
             batch.Configure(runner, rollouts, path);
             batch.StartBatch();
-            Debug.Log($"[EvalLauncher] {rollouts}회 배치 시작{(oracleHint ? " (oracle 힌트)" : "")} — 리포트 예정 경로: {path}");
+            string mode = oracleHint ? " (oracle 힌트)" : (fsm ? " (X-VLA-FSM)" : string.Empty);
+            Debug.Log($"[EvalLauncher] {rollouts}회 배치 시작{mode} — 리포트 예정 경로: {path}");
         }
 
         /// <summary>필요한 컴포넌트를 찾아 붙이고 참조를 연결한다.</summary>
-        private static bool Assemble(out TeleopEvalRunner runner, out TeleopEvalBatch batch)
+        private static bool Assemble(bool fsm, out TeleopEvalRunner runner, out TeleopEvalBatch batch)
         {
             runner = null;
             batch = null;
@@ -136,8 +145,31 @@ namespace Editor
             // 모델이 보는 프레임과 어긋나 힌트 의미가 학습 때와 달라진다.
             SetField(runner, "_hintCamera", observation);
 
-            Debug.Log($"[EvalLauncher] 조립 완료 — 리그={rig.name}, 카메라={observation.name}, 서버는 " +
-                      "serve_xvla 기본 주소(ws://127.0.0.1:8765/infer)를 사용합니다.");
+            // 지시문 규약 배관 — oracle 플래그와 같은 이유로 **매번 명시 설정**한다. 하네스가 플레이
+            // 세션 동안 살아남으므로, FSM 실행 뒤 V2를 돌리면 드라이버와 8766 포트를 그대로 물려받아
+            // 모든 관측이 반려된다(반대 방향도 마찬가지다).
+            string serverUrl;
+            if (fsm)
+            {
+                var bridge = harness.GetComponent<VlaInferenceFSMInstructionBridge>()
+                    ?? harness.AddComponent<VlaInferenceFSMInstructionBridge>();
+                var driver = harness.GetComponent<TeleopEvalFsmOracleDriver>()
+                    ?? harness.AddComponent<TeleopEvalFsmOracleDriver>();
+
+                SetField(driver, "_bridge", bridge);
+                SetField(driver, "_observationCamera", observation);
+                SetField(runner, "_fsmDriver", driver);
+                serverUrl = "ws://127.0.0.1:8766/infer";
+            }
+            else
+            {
+                SetField(runner, "_fsmDriver", null);
+                serverUrl = "ws://127.0.0.1:8765/infer";
+            }
+            SetField(policy, "_serverUrl", serverUrl);
+
+            Debug.Log($"[EvalLauncher] 조립 완료 — 리그={rig.name}, 카메라={observation.name}, " +
+                      $"서버={serverUrl} ({(fsm ? "serve_xvla_FSM" : "serve_xvla")}).");
             return true;
         }
 

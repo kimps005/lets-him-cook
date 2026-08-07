@@ -65,7 +65,7 @@ namespace Scripts
             if (_orderUi.IsOpen)
             {
                 // 열려 있는 동안 F/ESC로 닫기 (확정 없이 닫으면 신청 내역은 바뀌지 않는다)
-                if (Input.GetKeyDown(_interactKey) || Input.GetKeyDown(KeyCode.Escape))
+                if (Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) || Input.GetKeyDown(KeyCode.Escape))
                 {
                     _orderUi.Close();
                 }
@@ -74,7 +74,7 @@ namespace Scripts
 
             // 레시피 북이 펼쳐진 동안에는 F로 신청 창을 열지 않는다.
             // (위쪽 닫기 분기는 그대로 둔다 — 창이 떠 있는 상태를 되돌릴 길은 항상 열어 둔다)
-            if (!Input.GetKeyDown(_interactKey) || _itemPickup == null || RecipeBookUI.IsBookOpen)
+            if (!Input.GetKeyDown(KeyBindings.ResolveInteract(_interactKey)) || _itemPickup == null || RecipeBookUI.IsBookOpen)
             {
                 return;
             }

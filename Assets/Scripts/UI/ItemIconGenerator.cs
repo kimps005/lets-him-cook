@@ -33,6 +33,15 @@ namespace Scripts.UI
         /// </summary>
         public static Texture2D GetIcon(GameObject source)
         {
+            return GetIcon(source, new Vector3(1f, 1f, -1f)); // 기본 쿼터뷰
+        }
+
+        /// <summary>
+        /// 촬영 방향(피사체 → 카메라)을 지정하는 오버로드 — 펫 상점 카드처럼 정면 뷰가 필요할 때 쓴다.
+        /// 캐시는 오브젝트당 1장이므로, 같은 오브젝트를 서로 다른 방향으로 요청하지 않는 것이 전제다.
+        /// </summary>
+        public static Texture2D GetIcon(GameObject source, Vector3 viewDirection)
+        {
             if (source == null)
             {
                 return null;
@@ -44,7 +53,7 @@ namespace Scripts.UI
                 return cachedIcon;
             }
 
-            Texture2D icon = RenderIcon(source);
+            Texture2D icon = RenderIcon(source, viewDirection);
             _iconCache[source] = icon;
             return icon;
         }
@@ -53,7 +62,7 @@ namespace Scripts.UI
         /// 대상의 복제본을 화면 밖 스튜디오 위치에 잠시 생성하고,
         /// 투명 배경의 직교 카메라로 쿼터뷰 촬영한 뒤 Texture2D로 변환한다.
         /// </summary>
-        private static Texture2D RenderIcon(GameObject source)
+        private static Texture2D RenderIcon(GameObject source, Vector3 viewDirection)
         {
             // 원본은 손에 들려 있거나 비활성 상태일 수 있으므로, 복제본을 만들어 촬영한다.
             GameObject copy = Object.Instantiate(source, STUDIO_POSITION, Quaternion.identity);
@@ -90,9 +99,9 @@ namespace Scripts.UI
             iconCamera.backgroundColor = new Color(0f, 0f, 0f, 0f);
             iconCamera.orthographic = true;
 
-            // 대각선 위(쿼터뷰)에서 아이템 중심을 바라보도록 배치한다.
+            // 지정 방향(기본 쿼터뷰)에서 아이템 중심을 바라보도록 배치한다.
             float radius = bounds.extents.magnitude;
-            Vector3 viewDirection = new Vector3(1f, 1f, -1f).normalized;
+            viewDirection = viewDirection.normalized;
             iconCamera.transform.position = bounds.center + viewDirection * (radius * 3f + 1f);
             iconCamera.transform.rotation = Quaternion.LookRotation(bounds.center - iconCamera.transform.position);
             iconCamera.nearClipPlane = 0.01f;
@@ -125,16 +134,28 @@ namespace Scripts.UI
             studioLight.color = Color.white;
             studioLight.intensity = 1f;
             studioLight.shadows = LightShadows.None;
-            lightObject.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+            // 조명은 카메라 쪽에서 비춘다(헤드라이트) — 촬영 방향이 어느 쪽이든 보이는 면이
+            // 그늘지지 않는다. 입체감을 위해 약간 위·옆으로 튼다.
+            lightObject.transform.rotation =
+                Quaternion.LookRotation(-viewDirection) * Quaternion.Euler(20f, -15f, 0f);
 
+            // 주변광은 세기뿐 아니라 "색"도 시간대(낮/저녁)에 따라 달라진다 — 세기만 고정하면
+            // 같은 아이템이라도 집은 시점에 따라 아이콘 색조가 달라지므로, 촬영 동안은
+            // 모드를 Flat 고정색으로 교체해 언제 찍어도 같은 색이 나오게 한다.
             float previousAmbientIntensity = RenderSettings.ambientIntensity;
+            UnityEngine.Rendering.AmbientMode previousAmbientMode = RenderSettings.ambientMode;
+            Color previousAmbientLight = RenderSettings.ambientLight;
             RenderSettings.ambientIntensity = 1f;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.55f, 0.55f, 0.55f);
 
             iconCamera.Render();
 
             // 촬영 직후 조명 상태를 원상복구한다 — 지연 파괴(Destroy)를 쓰면 이 프레임의
             // 본 화면 렌더링에 스튜디오 조명이 새어 들어가므로 즉시 파괴한다.
             RenderSettings.ambientIntensity = previousAmbientIntensity;
+            RenderSettings.ambientMode = previousAmbientMode;
+            RenderSettings.ambientLight = previousAmbientLight;
             foreach (Light disabledLight in disabledLights)
             {
                 if (disabledLight != null)

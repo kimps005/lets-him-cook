@@ -228,9 +228,8 @@ namespace Scripts
                 return;
             }
 
-            float inputX = Input.GetAxisRaw("Horizontal");
-            float inputZ = Input.GetAxisRaw("Vertical");
-            bool wantsToMove = Mathf.Abs(inputX) > 0.01f || Mathf.Abs(inputZ) > 0.01f || Input.GetButtonDown("Jump");
+            Vector2 moveInput = ReadMoveInput();
+            bool wantsToMove = moveInput.sqrMagnitude > 0.01f || Input.GetButtonDown("Jump");
 
             if (wantsToMove)
             {
@@ -382,14 +381,42 @@ namespace Scripts
         }
 
         /// <summary>
-        /// WASD/방향키 입력으로 이동하고 Space 키로 점프한다. 실제로 걷고 있는지 여부를 반환한다.
+        /// 이동 입력(x=좌우, y=앞뒤)을 읽는다. 설정창에서 바꾼 이동 키(KeyBindings)를 따르고,
+        /// 방향키는 보조 입력으로 유지하되 레시피 북이 펼쳐진 동안에는 페이지 넘김 몫이라 제외한다.
+        /// </summary>
+        private static Vector2 ReadMoveInput()
+        {
+            float x = KeyAxis(KeyBindings.Right, KeyBindings.Left);
+            float z = KeyAxis(KeyBindings.Forward, KeyBindings.Backward);
+
+            if (!Gameplay.RecipeBookUI.IsBookOpen)
+            {
+                if (x == 0f)
+                {
+                    x = KeyAxis(KeyCode.RightArrow, KeyCode.LeftArrow);
+                }
+                if (z == 0f)
+                {
+                    z = KeyAxis(KeyCode.UpArrow, KeyCode.DownArrow);
+                }
+            }
+            return new Vector2(x, z);
+        }
+
+        /// <summary>두 키를 ±1 축 값으로 변환한다 (동시에 누르면 0).</summary>
+        private static float KeyAxis(KeyCode positive, KeyCode negative)
+        {
+            return (Input.GetKey(positive) ? 1f : 0f) - (Input.GetKey(negative) ? 1f : 0f);
+        }
+
+        /// <summary>
+        /// 이동 키/방향키 입력으로 이동하고 Space 키로 점프한다. 실제로 걷고 있는지 여부를 반환한다.
         /// 이동 방향은 (마우스로 회전하는) 캐릭터의 현재 정면을 기준으로 한다.
         /// </summary>
         private bool HandleMoveAndJump()
         {
-            float inputX = Input.GetAxis("Horizontal");
-            float inputZ = Input.GetAxis("Vertical");
-            Vector3 inputDirection = new Vector3(inputX, 0f, inputZ);
+            Vector2 moveInput = ReadMoveInput();
+            Vector3 inputDirection = new Vector3(moveInput.x, 0f, moveInput.y);
             bool isMoving = inputDirection.sqrMagnitude > 0.01f;
 
             // 대쉬는 "이동 중 + 대쉬 키 유지 + 스테미너 잔량 + 탈진 아님"이 모두 충족될 때만 발동한다.

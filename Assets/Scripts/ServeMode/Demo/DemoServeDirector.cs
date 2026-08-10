@@ -1194,14 +1194,40 @@ namespace Scripts.ServeMode.Demo
 
                     if (attempt < _vlaRetryCount)
                     {
-                        Debug.LogWarning($"[DemoServeDirector] VLA 타임아웃 — 앵커 복귀 후 재시도 ({attempt + 1}/{_vlaRetryCount}).");
-                        arrived = false;
-                        yield return NavigateTo(anchor, ok => arrived = ok);
-                        if (!arrived)
+                        // 후퇴하지 않았으면 복귀를 생략한다 (연출 개선, 2026-08-10 — **미측정**).
+                        //
+                        // 종전에는 타임아웃마다 무조건 앵커로 되돌아 걸었다. 모델이 손님 앞에
+                        // 붙어 있어도 물러났다 다시 오므로 "왔던 길을 되짚는" 동작이 판당 평균
+                        // 2회 보인다(성공 35판의 평균 시도 회차 3.1회, 50판 실측).
+                        //
+                        // 기준은 앵커가 아니라 **손님까지의 거리**다. 앵커 기준으로 재면 모델이
+                        // 접근에 성공할수록 앵커에서 멀어져 오히려 되돌아가는 뒤집힌 판정이 된다.
+                        // 자세는 다음 시도 시작 때 FaceTowardHorizontal이 다시 잡으므로 위치만 본다.
+                        Vector3 here = _movement.transform.position;
+                        Vector3 customerPos = navOrder.Customer != null
+                            ? navOrder.Customer.transform.position
+                            : anchor;
+                        float customerDistance = Vector3.Distance(
+                            new Vector3(here.x, 0f, here.z),
+                            new Vector3(customerPos.x, 0f, customerPos.z));
+
+                        if (customerDistance <= _handoffDistanceMeters)
                         {
-                            Debug.LogWarning("[DemoServeDirector] 앵커 복귀 실패 — 사이클 중단.");
-                            result.detail = "anchor_navigate_failed";
-                            yield break;
+                            Debug.Log($"[DemoServeDirector] VLA 타임아웃 — 손님까지 {customerDistance:F1}m로 " +
+                                      $"후퇴 아님. 복귀 생략하고 제자리 재시도 ({attempt + 1}/{_vlaRetryCount}).");
+                        }
+                        else
+                        {
+                            Debug.LogWarning($"[DemoServeDirector] VLA 타임아웃 — 손님까지 {customerDistance:F1}m로 " +
+                                             $"멀어져 앵커 복귀 후 재시도 ({attempt + 1}/{_vlaRetryCount}).");
+                            arrived = false;
+                            yield return NavigateTo(anchor, ok => arrived = ok);
+                            if (!arrived)
+                            {
+                                Debug.LogWarning("[DemoServeDirector] 앵커 복귀 실패 — 사이클 중단.");
+                                result.detail = "anchor_navigate_failed";
+                                yield break;
+                            }
                         }
                     }
                 }

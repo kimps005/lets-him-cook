@@ -1,171 +1,192 @@
-# 인수인계 — VLM 트랙 (2026-08-07 마감 시점)
+# 인수인계 — VLM 트랙 (2026-08-10 마감 시점)
 
-다음 세션은 이 문서부터 읽으면 된다. 상세 이력은 `prompts_dainyeyo.md` 12단계, 하루 요약은 `report_20260807_vlm_track.md`.
-
----
-
-## 1. 지금 당장 할 일
-
-> **⑥ 관측 배지 결함을 고친 직후 상태다. 그 효과를 아직 판수로 못 쟀다.**
-
-**서빙 15판을 완주해 새 성공률을 확보하는 것**이 다음 액션이다. 조건은 이미 세팅돼 있고 코드도 컴파일 통과 상태다.
-
-### 실행 절차
-
-```bash
-# 1. 추론 서버 (현재 죽어 있음 — 반드시 먼저)
-python vla_server/serve_xvla_FSM.py --checkpoint TeamMechu/xvla-FSM-serve-tray --port 8765
-```
-- conda 환경 `vla` (경로: `C:\Users\USER\miniforge3\envs\vla\python.exe`)
-- `ws://127.0.0.1:8765/infer 대기 중` 로그가 뜬 뒤에 Unity를 켠다
-
-```
-# 2. Unity
-Play → Tools → 데모 서빙 → 리허설 배치 시작
-```
-- `Tools → VLM → 현재 화면 API 스모크 테스트`는 **건너뛸 것** (호출을 낭비하고, 예전에 클라이언트를 잠근 전력이 있다)
-- **DashScope API 키**가 환경변수 `DASHSCOPE_API_KEY` 또는 `Tools → VLM → FSM 연결 설정`에 있어야 한다
-
-### 완주 후 나오는 것
-
-```
-===== 배치 완료 (15회, XX분) =====
-서빙 성공: N/15 | 오배달: N/15
-모델 픽업: M/15
-```
-JSON 리포트는 **완주 시에만** 저장된다 → `%LOCALAPPDATA%Low\DefaultCompany\mainproject\demo_rehearsal_15회_*.json`
+다음 세션은 이 문서부터 읽으면 된다. 상세 이력은 `prompts_dainyeyo.md` 13단계.
+발표(통합 리허설) **2026-08-13**.
 
 ---
 
-## 2. 현재 설정값 (전부 로컬, 미커밋)
+## 1. 지금 당장 할 일 — 회전 속도 실험
 
-| 항목 | 값 | 비고 |
+> **발표용 수치는 이미 확보돼 있다(70%). 아래는 개선 시도이고, 실패해도 발표에 지장이 없다.**
+
+브랜치 `vlm-track-smoothing`에서 진행한다. 기준선은 `vlm-track-fixes`의 `2fb84c61`(35/50 = 70%).
+
+### 가설
+
+```
+회전 최대 속도 180°/초, RTT 중앙값 749ms
+→ 모델이 "그만 돌아"라고 한 명령이 반영될 때까지 최대 135° 더 돌아간다
+→ 배지를 화면 중앙에 맞추려다 매번 크게 지나치고, 좌우로 헤맨다
+```
+
+**수집 때는 사람이 조작해 지연이 0이었다.** 같은 18°/틱이라도 지연 0과 750ms는 결과가 다르다.
+즉 **행동 스케일이 아니라 제어 루프 지연이 새 변수**다.
+
+### 시도할 값
+
+| 항목 | 현재 | 시도 | 위치 |
+|---|---|---|---|
+| `_maxYawSpeedDegPerSec` | 180 | **90** | `VlaInferenceClient` 인스펙터 (씬에서 변경 가능) |
+| `_vlaTimeoutSeconds` | 6초 | **9초** | `DemoServeDirector` |
+| `_vlaRetryCount` | 5 | **3** | 총 시간 유지 (6×6=36 → 9×4=36) |
+
+타임아웃을 늘리는 것이 이번엔 정당하다. 짧게 잡은 이유가 "방황하니 빨리 끊자"였는데,
+**방황의 원인을 줄였으면 시간을 줘야 한다.**
+
+### ⚠ 주의
+
+- `_maxYawSpeedDegPerSec`는 `TeleopActionApplier.MaxYawDeltaPerTick`과 맞춘 **학습 분포 값**이다.
+  낮추면 분포를 벗어난다 — 하나의 불일치(지연)를 다른 불일치(스케일)로 바꾸는 거래이며,
+  **어느 쪽이 덜 해로운지는 실측으로만 안다.**
+- `VlaInferenceClient`는 **main에 반영된 공용 코드**다. 값만 바꾸고 커밋하지 말 것.
+  팀 전체 트랙에 영향을 준다.
+- 근본 해법은 **RTT 749ms 개선**이다(서버 최적화). 회전 하향은 증상 보상이다.
+
+### 판정
+
+눈으로 몇 판 → 헤맴이 줄면 새 모델 쿼터로 50판 측정. 아니면 180으로 되돌린다(값 하나).
+
+---
+
+## 2. 확정 수치 (발표용) — 커밋 `2fb84c61`, 50판
+
+| 지표 | 값 | 95% CI |
 |---|---|---|
-| `_handoffPitchDownDegrees` | **0** | 배지가 프레임에 들어오게. 원래 10(학습 평균) — **미검증** |
-| `_handoffDistanceMeters` | 2.5 | 학습 분포. 건드리지 말 것 |
-| `_vlaTimeoutSeconds` / `_vlaRetryCount` | 6초 / 5 | 92% 구성과 동일(6창) |
-| `_suspendUntilVlmConfirm` / `_vlmConfirmWaitSeconds` | true / 2.5초 | 판정 올 때까지 자세 고정 |
-| `_modelPickup` | **true** | 픽업도 VLA가 |
-| `_pickupRandomStart` | false | **정위치**(배선대 앞) |
-| `_pickupStartYawSpreadDegrees` | 90 | 매트 정면 기준 ±90° 무작위 |
-| `_vlaPickupTimeoutSeconds` | 10초 | 30초면 사이클이 길어져 손님이 퇴장한다 |
-| `_cycles` / `_customersPerCycle` | 15 / 3 | 토큰 잔량에 맞춘 값 |
-| `_captureWidth` × `Height` (VLM) | 512×288 | 1024×576은 토큰 4배라 무료로는 불가 |
-| `_debugDumpFrames` | false | 켜면 `vlm_frames/`에 관측 프레임 저장 |
+| **시스템 서빙 성공률** | **35/50 = 70.0%** | 56.2 ~ 80.9% |
+| 오라클 기준선(좌표 주입) | 46/50 = 92.0% | 81.2 ~ 96.8% |
+| **창당 모델 성공률** | **35/195 = 17.9%** | 13.2 ~ 23.9% (오라클 32%) |
+| VLM 확정률 | 619/1265 = 48.9% | 46.2 ~ 51.7% |
+| **배선대 번호 판독** | **50/50 = 100%** | 92.9 ~ 100% |
+| 모델 픽업 | 1/50 | — |
+
+배치: 50회 / 72.4분 / `demo_rehearsal_50회_20260810_190420.json`
+구성: `qwen3-vl-plus`, 512×288, 앵커 4.5m, `ApproachAlreadyDone=false`, 6초×6, `_modelTargetSearch=false`
+
+### 파이프라인 — 구간별 담당
+
+| # | 구간 | 담당 | 실측 |
+|---|---|---|---|
+| ① | 배선대 주문번호 판독 | **VLM** | 50/50 |
+| ② | 배선대까지 이동 | 코드 (NavMesh) | — |
+| ③ | 트레이 집기 | VLA → 대본 폴백 | 1/50 |
+| ④ | 손님 좌석까지 이동 | 코드 (NavMesh, 4.5m) | — |
+| ⑤ | 마지막 4.5m 접근 | **VLA** | ⑦과 합산 |
+| ⑥ | 손님 배지 확인 | **VLM** | 확정률 48.9% |
+| ⑦ | 전달 (interact) | **VLA** | — |
+
+**AI 담당은 ①⑤⑥⑦.** 좌표·좌석 정보는 두 모델에 전달하지 않는다.
 
 ---
 
-## 3. 미커밋 변경 — 올릴 때 주의
+## 3. 브랜치 구조
 
 ```
-M Assets/Editor/DemoServeLauncher.cs           ApproachAlreadyDone 배선
-M Assets/Scripts/ServeMode/Demo/DemoRehearsalBatch.cs   배치 판수
-M Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs    pitch·픽업 조건·진단
-M Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs    ApproachAlreadyDone
-M Assets/Scripts/VLA/ObservationFrameCapture.cs         ⭐ 배지 규격 강제
-M Assets/Scripts/VLA/QwenVlmFsmClient.cs                해상도 되돌림·덤프 스위치
-M prompts_dainyeyo.md
-M Assets/SBAggroBSDF.asset                     ← 의도한 변경인지 확인 필요
-?? report_20260807_vlm_track.md / .pdf
+vlm-track-fixes       2fb84c61   ← 발표용 확정. 문제 생기면 여기로 복귀
+       └── vlm-track-smoothing  33501a2c   ← 실험용. 재시도 복귀 생략(미측정)
+oracle-track          3e0ea72d   ← 비상 계획. 절대 삭제 금지
 ```
 
-**⚠️ main 직행 금지.** `_handoffPitchDownDegrees = 0`, `_modelPickup = true`, `_cycles = 15`는 **검증 안 된 측정 조건**이라 올리면 팀 기준선이 말없이 바뀐다. **브랜치로 올릴 것.**
-
+**푸시 안 됨.** 필요 시:
 ```bash
-git checkout -b vlm-track-fixes
+git push -u origin vlm-track-fixes && git push -u origin vlm-track-smoothing
 ```
 
-**예외** — `ObservationFrameCapture.cs`는 **버그 수정**이라 우선순위가 높다. VLA·VLM 공용 경로이므로 팀 전체에 영향을 준다(4절 참조). 최민수님과 상의해 별도로 먼저 올려도 좋다.
-
-**이미 main 반영된 것**: `QwenVlmFsmClient`(WaitForEndOfFrame·ResetSession), `VlaInferenceClient`(ActionsSuspended), `plan_v2_track.md`
+`origin/main`에 전세연님 커밋(`13bc83dc`, `6ce964ac`)이 올라와 있다. 합칠 때 확인 필요.
 
 ---
 
-## 4. 팀에 전할 것 (우선순위)
+## 4. 발표에서 말하면 안 되는 것 (중요)
 
-### 🔴 관측 배지 결함 — 최민수님
+### 🔴 "오배달 0건"을 성과로 말하지 말 것
 
-`ObservationFrameCapture.CaptureJpg`가 `onPreCull` 발화에 의존해 관측 배지 규격이 적용된다고 가정했으나 **실측에서 적용되지 않았다**(게이지 링 노출·×1 크기·빌보드 미회전). VLM 확정률이 0.6%였고, **VLA도 같은 캡처를 쓰므로 학습 분포와 다른 그림을 받고 있었다.**
+리포트의 `오배달 0/50`은 **계측이 아니다.** `DisableWrongServeForcedDelivery()`가 강제 전달
+핸들러를 파괴해 **사건이 성립하지 않는** 결과다. 실제로는 **잘못된 손님에게 건네려 한 시도가
+7건** 있었고(로그: `주문과 다른 음식이 왔다`), 게임 규칙(번호 불일치 시 거절)이 매번 막았다.
 
-캡처 직전 `CustomerStatusUI.OrientToCamera`를 직접 호출하도록 우회 수정 → **확정률 48%.** 근본 수정(`CustomerStatusUI` 쪽)은 본편 코드라 협의 필요.
+**정확한 표현**: "잘못된 손님에게 시도한 사례가 7건 있었고, 게임 규칙상 거절돼 실제 오배달로
+이어지지 않았다. VLM이 다른 번호 손님을 **70회 명시적으로 거절**한 것이 실제 식별 성과다."
 
-증거 프레임 4장: `C:\Users\USER\mainproject_oracle_track\vlm_frames_badge_bug\`
+### 🔴 ③ 트레이 집기와 홀 탐색은 주장 불가
 
-> **창당 32%라는 수치가 이것 때문일 가능성이 있다. 재측정 가치가 크다.**
+- 모델 픽업 **1/50**
+- 홀 전체 탐색 **0/15** — 원인은 각도 문턱이 아니라 **모델이 손님 쪽을 보지 않는 것**
+  (탐색 중 최근접 손님 각도 **중앙값 100°**, 최소 75°, 75샘플). 재학습 영역.
 
-### 🟡 리플렉션 계약
+### 🟡 재시도 구조를 밝힐 것
 
-`TeleopEvalLauncher.Assemble` 시그니처가 바뀌면 데모 런처가 **실행 시점에** 죽는다(컴파일러가 못 잡는다). 오늘 실제로 당했고 `GetParameters().Length` 검증을 넣어뒀다.
-
-### ⚪ 위생
-
-- `Assets/_Recovery/0 (1).unity` (97,923줄) 커밋돼 있음 — 제거 권장
-- `vla_server/__pycache__/*.pyc` 추적 중 — `.gitignore` 누락
+성공 35판 중 **첫 시도 성공은 6판**이다(2회 10, 3회 7, 4회 4, 5회 6, 6회 2).
+재시도 5회가 70%를 만들었다. **시스템 성공률과 창당 성공률(17.9%)을 반드시 함께** 제시할 것.
 
 ---
 
-## 5. 오늘 배운 함정 (반복 금지)
+## 5. 토큰 상황
+
+**무료 쿼터는 모델별로 독립이다** (계정 공유가 아님 — 8/10 확인).
+
+| 모델 | 상태 |
+|---|---|
+| `qwen3-vl-plus` | **소진** (50판 완주에 사용) |
+| `qwen3-vl-flash` | **소진** |
+| `qwen3.7-flash` | 미사용 (1M 예상) |
+| `qwen-vl-max` | 미사용 — 단 **구세대**다. $0.80/M, 컨텍스트 131K |
+| `qwen2.5-vl` | 미사용 |
+
+**모델을 바꾸면 위 50판 수치가 그 모델의 것이 아니게 된다.** 새 모델로 가려면 50판 재측정
+(72분)이 필요하다. 결제(종량제) 등록 시 50판에 약 $0.42.
+
+새 모델은 **2~3판 스모크로 먼저 판정**할 것:
+```
+✅ 배선대 판독 채택 — VLM=1, 게임=1, 일치=True
+❌ 배선대 판독 실패 3회 연속 → 다음 후보로
+```
+배선대 판독이 가장 까다로우므로, 그게 되면 배지 판독은 대체로 따라온다.
+
+---
+
+## 6. 오늘 배운 함정 (반복 금지)
 
 | 함정 | 내용 |
 |---|---|
-| **Console 탭이 VLM을 죽인다** | `WaitForEndOfFrame`은 Game 뷰가 안 그려지면 재개되지 않는다. 지금은 고쳤지만, 다른 코루틴에도 같은 패턴이 있는지 주의 (`DatasetCapture.cs:95`에 하나 남아 있음) |
-| **10~20판으로 판단 금지** | 조건 비교는 **조건당 50판 이상**. 사후에 부분집합 골라 비교하지 말 것 |
-| **한 번에 한 변수만** | 조건을 바꾸면 판수가 리셋된다. 앞 배치와 합칠 수 없다 |
-| **추측하지 말고 프레임을 봐라** | 오늘 세 번(배지 잘림·관측 규격·천장 조준) 다 저장된 이미지를 열어보고 풀었다. `_debugDumpFrames`를 켜면 된다 (API 토큰 추가 소모 없음) |
-| **Unity 크래시 시 로그 회수 불가** | `Editor-prev.log`가 항상 직전 세션인 것은 아니다. 중간 결과는 즉시 `prompts_dainyeyo.md`로 옮길 것 |
-| **사이클이 길어지면 손님이 퇴장한다** | 판이 100초를 넘으면 게임 시간이 영업 마감에 도달한다. `영업 마감으로 퇴장`이 **판 도중**에 뜨면 재시도를 줄일 것 (판 종료 후 퇴장은 리셋 동작이라 정상) |
-| **학습에 없는 문자열은 조용히 성능을 깎는다** | `SERVE+UNCLEAR`로 47%까지 떨어진 전례. `ACQUIRE+CONFIRMED`도 학습에 없다 |
+| **드라이버 Tick만으로는 몸이 안 움직인다** | 실제 행동은 `_policy.StartInference()`가 만든다. 드라이버는 `policyRunning=False`면 **VLM 요청조차 보내지 않는다.** 30초 동안 아무 일도 안 일어났다 |
+| **배치 중 파일 저장 금지** | Unity가 포커스를 받는 순간 재컴파일하고 Play 중이면 배치가 죽는다. 로그 **읽기만** 할 것 |
+| **폰트 에셋이 반복 손상된다** | `SBAggroBSDF.asset`이 4.4MB → 139KB로 비워진다(글리프·문자 테이블 `[]`). 오늘 두 번 발생. **커밋 전마다 확인**하고 `git checkout --`로 되돌릴 것 |
+| **PowerShell에서 함수명 `R` 금지** | `Invoke-History` 별칭과 충돌한다 |
+| **로그 검색은 현재 배치 이후로 한정** | 전체를 훑으면 **이전 배치의 완료 로그**에 걸려 오알람이 난다 |
+| **거리 사다리 4.5m 1/10은 V2 모델 값** | FSM 모델 결과와 직접 비교 불가 (`plan_v2_track.md` 2.1) |
+| **추측하지 말고 프레임을 봐라** | 오늘도 배선대 판독을 저장 프레임으로 풀었다. `_debugDumpFrames` (토큰 추가 소모 없음) |
 
 ---
 
-## 6. 미해결 과제
+## 7. 미해결 과제
 
 | 순위 | 과제 | 메모 |
 |---|---|---|
-| 1 | **⑥ 적용 후 서빙 성공률** | 15판 완주. 오라클 92%와 비교 |
-| 2 | **픽업 초기 pitch** | 현재 수평(0°)인데 모델이 **천장을 본다**(조준 타깃 0/1175틱, 막은것=CeilingPlate). 배선대는 눈높이보다 아래라 아래로 기울여야 할 가능성 |
-| 3 | 핸드오프 pitch 0° 검증 | 학습 평균(10°)과 상충. 성공률로 판단 |
-| 4 | VLM 판독률 추가 개선 | 512×288 → 1024×576. **유료 키 필요**(무료 잔량으로 4판밖에 못 돔) |
-| 5 | 픽업에 VLM 판정 붙이기 | **재학습 필요** — `ACQUIRE`에는 `UNCLEAR` 라벨뿐 |
-
-### 토큰 실측 (DashScope 무료)
-
-```
-11 사이클 / VLM 호출 249회 / 334K
-→ 호출당 약 1.3K, 사이클당 약 31K
-```
-잔량은 DashScope 콘솔에서 확인할 것. **15판 ≈ 465K 필요.** 중간에 끊기면 그 판들은 무효이고 JSON도 안 남는다.
+| 1 | **RTT 749ms 개선** | 근본 원인. 200ms면 오버슈트가 135°→36°가 되고 회전 스케일을 건드릴 이유가 사라진다. 서버 최적화(모델 크기·전처리·직렬화·배칭) |
+| 2 | 회전 속도 실험 | 1절 참조 |
+| 3 | 오배달 시도 정식 집계 | 지금은 로그 문자열로만 센다. `Customer.IsGrumbling` 상승 에지로 `DemoCycleResult`에 넣으면 된다(설계까지 마침, 미구현) |
+| 4 | 트레이 집기 | 1/50. 화면 중앙 조준이 트레이에 안 걸린다 |
+| 5 | 홀 탐색 | 재학습 필요. 구현은 `_modelTargetSearch` 스위치로 존치 |
+| 6 | 판독률 개선 | 512×288 → 1024×576. 토큰 4배 |
 
 ---
 
-## 7. 비상 계획 — 반드시 유지
+## 8. 비상 계획 — 반드시 유지
 
 **`oracle-track` 브랜치를 삭제하지 말 것.**
 
-- 커밋 `3e0ea72d`
-- 백업 패치 `C:\Users\USER\mainproject_oracle_track\oracle-track.patch`
+- 커밋 `3e0ea72d`, 백업 패치 `C:\Users\USER\mainproject_oracle_track\oracle-track.patch`
 - 오라클 조건 **46/50 (92%)** 구성이 그대로 있다
 - **완전 오프라인** — VLM은 DashScope 클라우드 의존이라 발표장 네트워크 장애에 취약하다
-- **8/13까지 VLM 트랙이 안 풀리면 이것이 발표용 데모다**
+- 다만 오라클은 좌표를 주입하므로 **"AI가 화면만 보고 한다"는 서술을 뒷받침하지 못한다**
 
 ---
 
-## 8. 참고 파일
+## 9. 참고 파일
 
 | 위치 | 내용 |
 |---|---|
-| `prompts_dainyeyo.md` | 전체 이력 (12단계가 오늘) |
-| `report_20260807_vlm_track.md` / `.pdf` | 하루 작업 보고서 (7페이지) |
+| `prompts_dainyeyo.md` | 전체 이력 (13단계가 오늘) |
+| `report_20260807_vlm_track.md` / `.pdf` | 8/07 작업 보고서 |
 | `plan_v2_track.md` | V2(비FSM) 트랙 계획서 — 다른 팀원 담당 |
-| `C:\Users\USER\mainproject_oracle_track\` | oracle-track 패치, 배지 결함 증거 프레임, Editor 로그 백업 |
-
----
-
-## 9. 발표용 서술 (합의된 표현)
-
-> 이동은 NavMesh가, **타깃 식별과 서빙은 AI가 화면만 보고** 수행합니다. 로봇 시스템의 표준 분업(내비게이션 스택 + 비전 + 조작 정책)을 게임에 옮긴 구조이며, **좌표·좌석 정보는 VLM과 VLA에 일절 전달하지 않습니다.**
-
-- 수치는 **시스템 성공률과 모델 창당 성공률을 함께** 제시할 것 (오라클 조건: 시스템 92% / 창당 32%)
-- 픽업은 "못 한다"가 아니라 **"데모에 넣을 만큼 안정적이지 않다"** — 정위치 5/10(n=10)
-- "AI가 진짜 보고 하느냐"는 질문에는 코드 한 줄로 답할 수 있다:
-  `// 좌표·좌석·Transform은 VLM/FSM/VLA에 전달하지 않는다.`
+| `%LOCALAPPDATA%Low\DefaultCompany\mainproject\` | 배치 JSON 리포트, `vlm_frames/` 덤프 |
+| `C:\Users\USER\mainproject_oracle_track\` | oracle-track 패치, 8/07 배지 결함 증거 프레임 |

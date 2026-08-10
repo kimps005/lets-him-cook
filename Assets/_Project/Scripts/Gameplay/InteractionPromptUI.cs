@@ -35,6 +35,7 @@ namespace Gameplay
 
         private Player_ItemPickup _itemPickup;
         private UnityEngine.Camera _camera;
+        private Home_Entrance _home;
         private Text _promptText;
         private Image _background;
 
@@ -47,6 +48,7 @@ namespace Gameplay
         {
             _itemPickup = FindFirstObjectByType<Player_ItemPickup>();
             _camera = UnityEngine.Camera.main; // 매 프레임 탐색 금지 규칙에 따라 1회 캐싱
+            _home = FindFirstObjectByType<Home_Entrance>();
         }
 
         private void Update()
@@ -76,21 +78,39 @@ namespace Gameplay
         private string ResolvePrompt()
         {
             if (_camera == null || _itemPickup == null ||
-                KeyBindings.GameplayInputLocked || RecipeBookUI.IsBookOpen)
+                KeyBindings.GameplayInputLocked || RecipeBookUI.IsBookOpen ||
+                (SupplyKiosk.Instance != null && SupplyKiosk.Instance.IsOrderUiOpen))
             {
                 return null;
-            }
-
-            // ① 줍기 후보가 있으면 F는 줍기 몫이다 — 실제 처리 순서(Player_ItemPickup이 선점)와 일치시킨다
-            if (_itemPickup.CurrentPickupCandidate != null)
-            {
-                return "[F] 줍기";
             }
 
             Ray aimRay = _camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
             if (!Physics.Raycast(aimRay, out RaycastHit hit, _aimRayDistance, ~0, QueryTriggerInteraction.Ignore))
             {
                 return null;
+            }
+
+            // 사료는 가구 설치 대상이 아닌 F 소모품이다. 그릇이 줍기 후보여도 급식 안내를 우선한다.
+            PickupableItem held = _itemPickup.IsHoldingItem
+                ? _itemPickup.GetItemInSlot(_itemPickup.HeldSlotIndex)
+                : null;
+            PickupableItem aimedItem = hit.collider.GetComponentInParent<PickupableItem>();
+            if (held != null && held.name.StartsWith(RoomDecor.PET_FOOD_NAME)
+                && !held.name.StartsWith(RoomDecor.FOOD_BOWL_PREFIX)
+                && aimedItem != null && aimedItem.name.StartsWith(RoomDecor.FOOD_BOWL_PREFIX))
+            {
+                return "[F] 사료 그릇에 밥 주기";
+            }
+
+            if (_home != null && _home.IsInRoom && _home.IsRoomDoor(hit.collider))
+            {
+                return "[F] 집 밖으로 나가기";
+            }
+
+            // ① 줍기 후보가 있으면 F는 줍기 몫이다 — 실제 처리 순서(Player_ItemPickup이 선점)와 일치시킨다
+            if (_itemPickup.CurrentPickupCandidate != null)
+            {
+                return "[F] 줍기";
             }
 
             // 조준 지점이 상호작용 가능한 거리 안인지 — 스테이션들과 같은 수평 거리 규약
@@ -112,14 +132,25 @@ namespace Gameplay
                 return "[F] 재료 신청하기";
             }
 
+            Home_Entrance home = aimed.GetComponentInParent<Home_Entrance>();
+            if (home != null && !home.IsInRoom)
+            {
+                return "[F] 집 들어가기";
+            }
+
             if (aimed.GetComponentInParent<DeliveryBox>() != null)
             {
-                return "[F] 택배 상자 열기";
+                return "[F] 택배 상자 들기";
             }
 
             if (aimed.GetComponentInParent<TrashBin>() != null)
             {
                 return _itemPickup.IsHoldingItem ? "[Q] 쓰레기통에 버리기" : null;
+            }
+
+            if (aimed.GetComponentInParent<ServingMat>() != null)
+            {
+                return _itemPickup.IsHoldingItem ? "[F] 빨간 배선대에 올려 AI 직원에게 전달" : null;
             }
 
             // 번호표: 배선대에 오르기 전(잠기지 않은) 트레이만 번호를 고칠 수 있다

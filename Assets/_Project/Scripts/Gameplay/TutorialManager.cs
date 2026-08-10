@@ -23,15 +23,14 @@ namespace Gameplay
         {
             public readonly string Message;
             public readonly System.Func<TutorialManager, bool> IsDone;
-            public readonly string BlinkStationId; // InteractableId — null이면 아래 BlinkAllBins를 본다
-            public readonly bool BlinkAllBins;
+            public readonly System.Func<GameObject> ResolveBlinkTarget;
 
-            public Step(string message, System.Func<TutorialManager, bool> isDone, string blinkStationId, bool blinkAllBins = false)
+            public Step(string message, System.Func<TutorialManager, bool> isDone,
+                System.Func<GameObject> resolveBlinkTarget = null)
             {
                 Message = message;
                 IsDone = isDone;
-                BlinkStationId = blinkStationId;
-                BlinkAllBins = blinkAllBins;
+                ResolveBlinkTarget = resolveBlinkTarget;
             }
         }
 
@@ -42,31 +41,53 @@ namespace Gameplay
         private static readonly Step[] STEPS =
         {
             new Step("창고 선반에서 재료를 꺼내(F) 주방 재료 보관함에 넣어보세요",
-                self => self.GetTotalBinCount() > self._binBaselineCount, null, true),
+                self => self.GetTotalBinCount() > self._binBaselineCount,
+                () => GameObject.Find("Storage")),
 
             new Step("생패티·베이컨은 그릴에 올려(F) 구워야 합니다",
-                self => AnyItemStartsWith("Cooked_"), InteractionSystem.ID_GRILL),
+                self => AnyItemStartsWith("Cooked_"),
+                () => FindStation(InteractionSystem.ID_GRILL)),
 
-            new Step("치즈·토마토 같은 재료는 도마에 올려(F) 썰어야 합니다",
-                self => AnyItemStartsWith("Sliced_"), InteractionSystem.ID_CUTTING_BOARD),
+            new Step("치즈·토마토·양파는 도마에 올려(F) 썰어야 합니다",
+                self => AnyItemStartsWith("Sliced_SI_Food_Ingredients_Cheese",
+                    "Sliced_SI_Food_Ingredients_Tomato", "Sliced_SI_Food_Ingredients_Onion"),
+                () => FindStation(InteractionSystem.ID_CUTTING_BOARD)),
 
-            new Step("감자·치킨은 튀김기에 넣어(F) 튀겨야 합니다",
-                self => AnyItemStartsWith("Fried_"), InteractionSystem.ID_FRYER),
+            new Step("감자는 먼저 도마에 올려(F) 썰어주세요",
+                self => AnyItemStartsWith("Sliced_PotatoCut"),
+                () => FindStation(InteractionSystem.ID_CUTTING_BOARD)),
+
+            new Step("썬 감자를 튀김기에 넣어(F) 감자튀김을 만드세요",
+                self => AnyItemStartsWith("Fried_PotatoFried"),
+                () => FindStation(InteractionSystem.ID_FRYER)),
 
             new Step("튀긴 감자는 히터로 옮긴 뒤(F), 히터에서 F를 눌러 포장하세요",
-                self => AnyItemStartsWith("Packed_"), InteractionSystem.ID_HEATER),
+                self => AnyItemStartsWith("Packed_Fries"),
+                () => FindStation(InteractionSystem.ID_HEATER)),
 
-            new Step("트레이를 꺼내(F) 배선대 자리에 놓고, E로 주문 번호를 입력하세요",
-                self => AnyTrayNumbered(), InteractionSystem.ID_TRAY_STATION),
+            new Step("빈 컵을 음료 기계에 올리고(F) 콜라를 채우세요",
+                self => AnyItemStartsWith("Filled_Cola"),
+                () => FindStation(InteractionSystem.ID_SODA_DISPENSER)),
 
-            new Step("완성한 음식을 트레이에 올리면(F) 서빙 준비 끝입니다",
-                self => AnyTrayLoaded(), null),
+            new Step("트레이를 꺼내(F) 빈 자리에 놓고, 트레이를 조준해 E로 주문 번호를 직접 확정하세요",
+                self => AnyTrayNumberSetByPlayer(),
+                () => FindStation(InteractionSystem.ID_TRAY_STATION)),
+
+            new Step("완성한 음식과 콜라를 트레이에 올리세요(F)",
+                self => AnyTrayLoaded()),
+
+            new Step("트레이를 들어 오른쪽 빨간 배선대에 올리면(F) AI 직원이 서빙해줍니다",
+                self => IsTrayOnServingMat(),
+                () => FindFirstObjectByType<ServingMat>()?.gameObject),
         };
 
         private int _stepIndex = -1;      // -1 = 아직 시작 안 함, STEPS.Length = 완료
         private int _binBaselineCount;    // 1단계 시작 시점의 재료통 총 재고 (증가분으로 완료 판정)
         private float _pollTimer;
         private readonly List<GameObject> _blinkTargets = new List<GameObject>();
+        private bool _closingGuideShown;
+        private bool _homeGuideShown;
+        private bool _deliveryGuideShown;
 
         private void Start()
         {
@@ -88,6 +109,15 @@ namespace Gameplay
 
         private void Update()
         {
+            // 재료 신청 태블릿이 열려 있는 동안에는 안내 캔버스 전체를 숨겨 상품 카드와 버튼을 가리지 않는다.
+            // 텍스트 상태는 유지하므로 태블릿을 닫으면 현재 튜토리얼 안내가 그대로 복구된다.
+            bool supplyUiOpen = SupplyKiosk.Instance != null && SupplyKiosk.Instance.IsOrderUiOpen;
+            GuidePopupUI.SetSuppressed(supplyUiOpen);
+            if (supplyUiOpen)
+            {
+                return;
+            }
+
             UpdateHint();
 
             _pollTimer -= Time.deltaTime;
@@ -97,7 +127,12 @@ namespace Gameplay
             }
             _pollTimer = POLL_INTERVAL;
 
-            // 마감 후 안내가 튜토리얼보다 우선한다 — 장사가 끝난 뒤 할 일이 더 급하다
+            // 다음 날 배달 상자와 마감 후 행동 안내가 조리 튜토리얼보다 우선한다.
+            if (TryShowDeliveryGuide())
+            {
+                return;
+            }
+
             if (TryShowClosingGuide())
             {
                 return;
@@ -109,27 +144,110 @@ namespace Gameplay
         /// <summary>준비 시간(08~10시)에는 팝업 위에 [F8] 빨리 오픈 힌트를 작게 띄운다.</summary>
         private void UpdateHint()
         {
-            bool isPreparation = TimeManager.Instance != null && TimeManager.Instance.Phase == DayPhase.Preparation;
-            GuidePopupUI.SetHint(isPreparation ? "[F8] 준비를 마치고 바로 오픈하기" : null);
+            Home_Entrance home = FindFirstObjectByType<Home_Entrance>();
+            bool isInRoom = home != null && home.IsInRoom;
+            bool isPreparation = !isInRoom && TimeManager.Instance != null
+                                 && TimeManager.Instance.Phase == DayPhase.Preparation;
+            bool tutorialActive = _stepIndex >= 0 && _stepIndex < STEPS.Length;
+
+            if (tutorialActive && isPreparation)
+            {
+                GuidePopupUI.SetHint("[Tab] 레시피 확인  ·  [F8] 준비를 마치고 바로 오픈하기");
+            }
+            else if (tutorialActive && isInRoom)
+            {
+                GuidePopupUI.SetHint("[Tab] 가구 상점");
+            }
+            else if (tutorialActive)
+            {
+                GuidePopupUI.SetHint("[Tab] 레시피 확인");
+            }
+            else
+            {
+                GuidePopupUI.SetHint(isPreparation ? "[F8] 준비를 마치고 바로 오픈하기" : null);
+            }
         }
 
         /// <summary>
-        /// 마감 후 아직 재료를 신청하지 않았으면 안내를 띄우고 true를 반환한다.
-        /// (같은 조건에서 키오스크도 스스로 깜빡인다 — SupplyKiosk.UpdateBlink)
+        /// 마감 후에는 재료 신청을 먼저, 신청이 끝나면 귀가를 안내한다.
         /// </summary>
         private bool TryShowClosingGuide()
         {
-            bool needsSupplyOrder = TimeManager.Instance != null
-                                    && TimeManager.Instance.Phase == DayPhase.Closed
-                                    && SupplyKiosk.Instance != null
-                                    && !SupplyKiosk.Instance.HasPendingOrder;
-            if (!needsSupplyOrder)
+            bool isClosed = TimeManager.Instance != null && TimeManager.Instance.Phase == DayPhase.Closed;
+            if (!isClosed)
             {
+                if (_closingGuideShown || _homeGuideShown)
+                {
+                    _closingGuideShown = false;
+                    _homeGuideShown = false;
+                    RestoreCurrentStepPresentation();
+                }
                 return false;
             }
 
-            ClearBlink(); // 튜토리얼 대상 강조는 거두고 키오스크에 시선을 몰아준다
-            GuidePopupUI.SetGuide("내일 장사를 위해 깜빡이는 컴퓨터에서 재료를 신청하세요");
+            bool needsSupplyOrder = SupplyKiosk.Instance != null && !SupplyKiosk.Instance.HasPendingOrder;
+            if (needsSupplyOrder)
+            {
+                if (!_closingGuideShown)
+                {
+                    _closingGuideShown = true;
+                    _homeGuideShown = false;
+                    ClearBlink();
+                }
+                GuidePopupUI.SetGuide("내일 장사를 위해 컴퓨터에서 재료를 신청하세요");
+                return true;
+            }
+
+            Home_Entrance home = FindFirstObjectByType<Home_Entrance>();
+            if (home != null && home.IsInRoom)
+            {
+                if (_closingGuideShown || _homeGuideShown)
+                {
+                    _closingGuideShown = false;
+                    _homeGuideShown = false;
+                    ClearBlink();
+                }
+                GuidePopupUI.SetGuide(null);
+                return true;
+            }
+
+            if (!_homeGuideShown)
+            {
+                _closingGuideShown = false;
+                _homeGuideShown = true;
+                ClearBlink();
+                if (home != null)
+                {
+                    AddBlink(home.gameObject);
+                }
+            }
+            GuidePopupUI.SetGuide("오늘 영업을 마쳤습니다. 집으로 돌아가 하루를 마무리하세요");
+            return true;
+        }
+
+        /// <summary>다음 날 도착한 상자를 창고에 입고할 때까지 강조하고 실제 F 흐름을 안내한다.</summary>
+        private bool TryShowDeliveryGuide()
+        {
+            DeliveryBox box = FindFirstObjectByType<DeliveryBox>();
+            Home_Entrance home = FindFirstObjectByType<Home_Entrance>();
+            bool shouldShow = box != null && (home == null || !home.IsInRoom);
+            if (!shouldShow)
+            {
+                if (_deliveryGuideShown)
+                {
+                    _deliveryGuideShown = false;
+                    RestoreCurrentStepPresentation();
+                }
+                return false;
+            }
+
+            if (!_deliveryGuideShown)
+            {
+                _deliveryGuideShown = true;
+                ClearBlink();
+                AddBlink(box.gameObject);
+            }
+            GuidePopupUI.SetGuide("배달된 상자를 F로 들고 창고로 옮긴 뒤, 창고 앞에서 F를 눌러 입고하세요");
             return true;
         }
 
@@ -165,23 +283,37 @@ namespace Gameplay
         {
             _stepIndex = index;
             _binBaselineCount = GetTotalBinCount(); // 1단계 완료 판정 기준(증가분)
-            GuidePopupUI.SetGuide(STEPS[index].Message);
+            RestoreCurrentStepPresentation();
+        }
 
+        /// <summary>
+        /// 현재 튜토리얼 단계의 문구와 강조 대상을 다시 표시한다.
+        /// 재고 신청 안내가 끝난 뒤 돌아올 때 완료 판정 기준값은 건드리지 않는다.
+        /// </summary>
+        private void RestoreCurrentStepPresentation()
+        {
             ClearBlink();
-            if (STEPS[index].BlinkAllBins)
+            if (_stepIndex < 0 || _stepIndex >= STEPS.Length)
             {
-                foreach (IngredientBin bin in FindObjectsByType<IngredientBin>(FindObjectsSortMode.None))
-                {
-                    AddBlink(bin.gameObject);
-                }
+                GuidePopupUI.SetGuide(null);
                 return;
             }
 
-            InteractableId station = InteractableId.Find(STEPS[index].BlinkStationId);
-            if (station != null)
+            Step step = STEPS[_stepIndex];
+            GuidePopupUI.SetGuide(step.Message);
+
+            GameObject blinkTarget = step.ResolveBlinkTarget?.Invoke();
+            if (blinkTarget != null)
             {
-                AddBlink(station.gameObject);
+                AddBlink(blinkTarget);
             }
+        }
+
+        /// <summary>상호작용 ID에 해당하는 설비 오브젝트를 단계 강조 대상으로 변환한다.</summary>
+        private static GameObject FindStation(string stationId)
+        {
+            InteractableId station = InteractableId.Find(stationId);
+            return station != null ? station.gameObject : null;
         }
 
         private void AddBlink(GameObject target)
@@ -215,12 +347,28 @@ namespace Gameplay
             return total;
         }
 
-        /// <summary>이름이 접두사로 시작하는 아이템이 씬에 하나라도 있는지 — 가공 산출물 판정.</summary>
-        private static bool AnyItemStartsWith(string namePrefix)
+        /// <summary>주어진 접두사 중 하나로 시작하는 아이템이 씬에 있는지 — 가공 산출물 판정.</summary>
+        private static bool AnyItemStartsWith(params string[] namePrefixes)
         {
             foreach (PickupableItem item in FindObjectsByType<PickupableItem>(FindObjectsSortMode.None))
             {
-                if (item.name.StartsWith(namePrefix))
+                foreach (string prefix in namePrefixes)
+                {
+                    if (item.name.StartsWith(prefix))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>플레이어가 E로 번호를 직접 확정한 트레이가 하나라도 있는지.</summary>
+        private static bool AnyTrayNumberSetByPlayer()
+        {
+            foreach (TrayOrderTag tag in FindObjectsByType<TrayOrderTag>(FindObjectsSortMode.None))
+            {
+                if (tag.WasNumberSetByPlayer)
                 {
                     return true;
                 }
@@ -228,17 +376,11 @@ namespace Gameplay
             return false;
         }
 
-        /// <summary>주문 번호가 배정된 트레이가 하나라도 있는지.</summary>
-        private static bool AnyTrayNumbered()
+        /// <summary>오른쪽 빨간 배선대에 트레이가 올라갔는지.</summary>
+        private static bool IsTrayOnServingMat()
         {
-            foreach (TrayOrderTag tag in FindObjectsByType<TrayOrderTag>(FindObjectsSortMode.None))
-            {
-                if (tag.Number != TrayOrderTag.NUMBER_NONE)
-                {
-                    return true;
-                }
-            }
-            return false;
+            ServingMat servingMat = FindFirstObjectByType<ServingMat>();
+            return servingMat != null && servingMat.CurrentTray != null;
         }
 
         /// <summary>음식이 올라간 트레이가 하나라도 있는지.</summary>

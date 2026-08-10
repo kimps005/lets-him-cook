@@ -266,8 +266,8 @@ namespace Scripts
             SetTrayColliders(heldTray, true); // 배치된 트레이는 다시 조준(적재/줍기) 대상이 된다
             _placedTrays[spotIndex] = heldTray;
 
-            // 배치 자리에 놓이는 순간 번호표 활성화 — 번호가 비어 있으면 진행 중 주문에서 자동 배정되고,
-            // 플레이어가 놓은 경우 곧바로 숫자 입력칸이 열린다 (AI 배치는 입력 대기 없이 자동 배정만)
+            // 배치 자리에 놓이는 순간 번호표 활성화 — 번호가 비어 있으면 진행 중 주문에서 자동 배정된다.
+            // 수동 수정은 배치와 분리해 플레이어가 트레이를 조준하고 E를 눌렀을 때 시작한다.
             TrayOrderTag placedTag = heldTray.GetComponent<TrayOrderTag>();
             if (placedTag != null)
             {

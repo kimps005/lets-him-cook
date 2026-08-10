@@ -92,6 +92,18 @@ namespace Scripts
         /// 나눠 쓰기 위한 판정 기준이다.
         /// </summary>
         public bool IsInRoom => _isInRoom;
+
+        /// <summary>현재 콜라이더가 집 안쪽 출입문인지 판정한다.</summary>
+        public bool IsRoomDoor(Collider target)
+        {
+            if (target == null || _roomDoor == null || _roomDoor.parent == null)
+            {
+                return false;
+            }
+
+            Transform door = _roomDoor.parent.Find("Door");
+            return door != null && target.transform == door;
+        }
         private Canvas _summaryCanvas;
         private Canvas _exitConfirmCanvas; // "집 밖으로 나가시겠습니까?" 확인 팝업
         private Text _savingText;
@@ -148,6 +160,7 @@ namespace Scripts
             if (Gameplay.TimeManager.Instance != null)
             {
                 Gameplay.TimeManager.Instance.MidnightReached += HandleMidnightReached;
+                Gameplay.TimeManager.Instance.HomeMorningReached += HandleHomeMorningReached;
             }
         }
 
@@ -156,6 +169,7 @@ namespace Scripts
             if (Gameplay.TimeManager.Instance != null)
             {
                 Gameplay.TimeManager.Instance.MidnightReached -= HandleMidnightReached;
+                Gameplay.TimeManager.Instance.HomeMorningReached -= HandleHomeMorningReached;
             }
         }
 
@@ -168,6 +182,17 @@ namespace Scripts
             }
 
             StartCoroutine(CollapseRoutine());
+        }
+
+        /// <summary>집 안에서 시간이 다음 날 08:00에 도달하면 정산·저장을 진행하고 방에서 아침을 맞는다.</summary>
+        private void HandleHomeMorningReached()
+        {
+            if (_isTransitioning || !_isInRoom)
+            {
+                return;
+            }
+
+            StartCoroutine(EnterHomeRoutine());
         }
 
         private void Update()
@@ -206,7 +231,8 @@ namespace Scripts
                 // 잘 수 있는 밤(마감 + 잔여 주문 없음)에는 문이 열리지 않는다 — 침대에 누워야 하루가 넘어간다.
                 // 주문이 남아 아직 잘 수 없는 마감 시간대는 그대로 통과시킨다: 여기서까지 막으면
                 // 자지도 나가지도 못한 채 자정 노숙까지 갇힌다.
-                if (Gameplay.TimeManager.Instance != null && Gameplay.TimeManager.Instance.CanSleep)
+                if (Gameplay.TimeManager.Instance != null && Gameplay.TimeManager.Instance.CanSleep
+                    && !Gameplay.TimeManager.Instance.IsHomeOvernight)
                 {
                     Gameplay.ScreenToast.Show("밤에는 밖에 나갈 수 없습니다 — 침대에서 자세요");
                     return;
@@ -232,12 +258,10 @@ namespace Scripts
                 return;
             }
 
-            // 마감 전에는 취침 없이 방만 둘러보는 낮 방문으로 들어간다.
-            // 마감 후라도 방에 침대가 있으면 바로 재우지 않고 방으로 들여보낸다 —
-            // 침대에 직접 누워야 하루가 끝난다 (Player_Sitting → TrySleepFromBed).
-            // 침대가 없으면 기존처럼 현관 취침으로 하루를 마친다 (진행 막힘 방지).
+            // 침대 보유 여부와 무관하게 방으로 들어간다. 마감 후에는 방 안에서 야간 시계가
+            // 다음 날 08:00까지 흐르며, 그 전에 나오면 암전 중 즉시 다음 날로 정산한다.
             bool canSleep = Gameplay.TimeManager.Instance == null || Gameplay.TimeManager.Instance.CanSleep;
-            if ((!canSleep || HasBedInRoom()) && _roomSpawnPoint != null)
+            if (_roomSpawnPoint != null)
             {
                 StartCoroutine(VisitRoomRoutine());
                 return;
@@ -272,24 +296,6 @@ namespace Scripts
             return true;
         }
 
-        /// <summary>방(RoomDecor)에 배치된 침대(Furniture_Bed)가 있는지 검사한다. (입장 시 1회 호출)</summary>
-        private static bool HasBedInRoom()
-        {
-            var room = FindFirstObjectByType<Gameplay.RoomDecor>();
-            if (room == null)
-            {
-                return false;
-            }
-            foreach (Transform child in room.transform)
-            {
-                if (child.name.StartsWith("Furniture_Bed"))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         /// <summary>
         /// 집 출입 연출 전체 시퀀스:
         /// 페이드아웃 → 암전 중 플레이어 재배치 → 정산서 인쇄 연출 + 취침(자동 저장) →
@@ -306,7 +312,7 @@ namespace Scripts
             }
 
             yield return ShutterDownRoutine();
-            yield return SleepAndSummaryRoutine(false);
+            yield return SleepAndSummaryRoutine(false, false);
         }
 
         /// <summary>
@@ -343,6 +349,12 @@ namespace Scripts
             yield return FadeRoutine(0f, 1f);
             TeleportPlayer(_roomSpawnPoint);
             _isInRoom = true;
+
+            // 마감 후 귀가하면 침대 보유 여부와 무관하게 18:00 이후 시간이 다음 날 08:00까지 흐른다.
+            if (isAfterClosing && Gameplay.TimeManager.Instance != null)
+            {
+                Gameplay.TimeManager.Instance.BeginHomeOvernight();
+            }
             yield return FadeRoutine(1f, 0f);
 
             if (_movement != null)
@@ -490,7 +502,14 @@ namespace Scripts
         private void ConfirmExit()
         {
             CloseExitConfirm();
-            StartCoroutine(LeaveRoomRoutine());
+            if (Gameplay.TimeManager.Instance != null && Gameplay.TimeManager.Instance.IsHomeOvernight)
+            {
+                StartCoroutine(FinishNightAndExitRoutine());
+            }
+            else
+            {
+                StartCoroutine(LeaveRoomRoutine());
+            }
         }
 
         private void CloseExitConfirm()
@@ -526,6 +545,20 @@ namespace Scripts
             {
                 _movement.enabled = !locked;
             }
+            KeyBindings.GameplayInputLocked = locked;
+        }
+
+        /// <summary>08:00 이전에 집을 나가면 암전 중 정산·저장하고 다음 날 아침 현관 앞으로 이동한다.</summary>
+        private IEnumerator FinishNightAndExitRoutine()
+        {
+            _isTransitioning = true;
+            if (_movement != null)
+            {
+                _movement.enabled = false;
+            }
+
+            yield return ShutterDownRoutine();
+            yield return SleepAndSummaryRoutine(false, true);
         }
 
         /// <summary>
@@ -632,14 +665,14 @@ namespace Scripts
             }
 
             yield return CollapseFadeRoutine();
-            yield return SleepAndSummaryRoutine(true);
+            yield return SleepAndSummaryRoutine(true, true);
         }
 
         /// <summary>
         /// 암전 이후의 공통 시퀀스: 플레이어 재배치 → (강제 취침이면 잔여 주문 취소) →
         /// 정산서 인쇄 연출 + 취침(자동 저장) → F/좌클릭 대기 → 페이드인(아침).
         /// </summary>
-        private IEnumerator SleepAndSummaryRoutine(bool forcedByMidnight)
+        private IEnumerator SleepAndSummaryRoutine(bool forcedByMidnight, bool wakeOutside)
         {
             // 정산서를 닫고 집 밖으로 나올 때까지 시계를 멈춘다 — 플레이어가 F를 누르지 않는
             // 동안 혼자 시각이 흘러 아침을 넘기고 영업이 시작되던 버그를 막는다.
@@ -655,7 +688,7 @@ namespace Scripts
             if (!forcedByMidnight)
             {
                 // 내 방이 배선돼 있으면 방 안에서, 없으면 기존처럼 현관 앞에서 아침을 맞는다.
-                _isInRoom = _roomSpawnPoint != null;
+                _isInRoom = !wakeOutside && _roomSpawnPoint != null;
                 TeleportPlayer(_isInRoom ? _roomSpawnPoint : _exitPoint);
             }
 
@@ -715,7 +748,13 @@ namespace Scripts
             // 흑자로 회복하면 해제된다. (세이브 파일에 담아야 클라우드 동기화·새 게임 초기화에 함께 딸려간다)
             bool isBankruptcyEnding = false;
             int bankruptcySlot = SaveManager.CurrentSlot;
-            if (MoneyManager.Balance < 0f)
+            if (isFinalNight)
+            {
+                SaveManager.MarkCleared(bankruptcySlot);
+                yield return StampRoutine("CLEAR!", "10일간의 장사를 무사히 마쳤습니다",
+                    stampColorOverride: new Color(0.08f, 0.55f, 0.28f));
+            }
+            else if (MoneyManager.Balance < 0f)
             {
                 if (!SaveManager.GetBankruptcyWarned(bankruptcySlot))
                 {
@@ -739,7 +778,7 @@ namespace Scripts
             {
                 if (isFinalNight)
                 {
-                    _savingText.text = $"{Gameplay.TimeManager.FINAL_DAY}일차 영업 종료";
+                    _savingText.text = "CLEAR! 저장 완료";
                 }
                 else
                 {
@@ -1194,10 +1233,12 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 정산서 위에 붉은 고무도장이 쾅 찍히는 연출 — 크게 나타났다가 순식간에 축소되며
+        /// 정산서 위에 고무도장이 쾅 찍히는 연출 — 기본은 붉은색이며 CLEAR는 초록색을 주입한다.
+        /// 크게 나타났다가 순식간에 축소되며
         /// 착지하고, 착지 순간 셔터 충격음을 짧게 재생한다. 도장 아래에 사유 한 줄을 남긴다.
         /// </summary>
-        private IEnumerator StampRoutine(string title, string subtitle, Vector2? stampSizeOverride = null, int titleFontSize = 62)
+        private IEnumerator StampRoutine(string title, string subtitle, Vector2? stampSizeOverride = null,
+            int titleFontSize = 62, Color? stampColorOverride = null)
         {
             if (_summaryCanvas == null)
             {
@@ -1205,7 +1246,7 @@ namespace Scripts
             }
 
             var canvasRect = _summaryCanvas.GetComponent<RectTransform>();
-            var stampColor = new Color(0.78f, 0.08f, 0.06f);
+            Color stampColor = stampColorOverride ?? new Color(0.78f, 0.08f, 0.06f);
             Vector2 stampSize = stampSizeOverride ?? new Vector2(430f, 140f);
 
             // 도장판: 붉은 테두리 + 종이색 속판 + 붉은 굵은 글자, 살짝 기울여 고무도장 느낌

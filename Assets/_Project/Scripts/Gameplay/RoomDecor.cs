@@ -584,7 +584,7 @@ namespace Gameplay
         /// </summary>
         private void HandleFurnitureKey(PickupableItem held, bool isFurniture, bool inRoom)
         {
-            if (!Input.GetKeyDown(_furnitureKey))
+            if (Scripts.KeyBindings.GameplayInputLocked || !Input.GetKeyDown(_furnitureKey))
             {
                 return;
             }

@@ -103,13 +103,19 @@ namespace UI
 
                 // Load 모드에서만 빈 슬롯을 막는다. Save/NewGame 모드는 전부 선택 가능
                 // (NewGame 에서 채워진 슬롯은 클릭 시 덮어쓰기 확인을 거친다).
-                _slotButtons[i].interactable = _mode != PanelMode.Load || hasSave;
+                _slotButtons[i].interactable = _mode != PanelMode.Load
+                                               || (hasSave && !SaveManager.IsCleared(i));
             }
         }
 
         /// <summary>슬롯에 저장된 진행도를 "N일차 HH:MM" 형태로 요약한다.</summary>
         private string FormatSummary(int slot)
         {
+            if (SaveManager.IsCleared(slot))
+            {
+                return "CLEAR!";
+            }
+
             SaveManager.TryGetSavedProgress(slot, out int day, out float hour, out _);
             int h = Mathf.FloorToInt(hour);
             int m = Mathf.FloorToInt((hour - h) * 60f);

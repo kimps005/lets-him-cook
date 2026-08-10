@@ -29,6 +29,7 @@ namespace Gameplay
         private const float LAST_ORDER_HOUR = 17.5f;
         private const float CLOSE_HOUR = 18f;
         private const float MIDNIGHT_HOUR = 24f;
+        private const float HOME_MORNING_HOUR = 32f; // 다음 날 08:00을 연속 시간축으로 표현
 
         /// <summary>
         /// 플레이 분량의 마지막 날. 이 날의 영업을 마치고 잠들면 한 판이 끝난다.
@@ -99,9 +100,30 @@ namespace Gameplay
         /// <summary>자정(24:00) 도달 시 1회 발행 — 귀가 실패(노숙 쓰러짐) 연출이 구독한다.</summary>
         public event Action MidnightReached;
 
+        /// <summary>집에서 야간 시간이 다음 날 08:00에 도달했을 때 1회 발행.</summary>
+        public event Action HomeMorningReached;
+
         private bool _lastOrderNotified;
         private bool _midnightNotified;
         private bool _isClockPaused;
+        private bool _isHomeOvernight;
+        private Scripts.Home_Entrance _home;
+
+        /// <summary>마감 후 집 안에서 다음 날 아침까지 시간이 흐르는 상태.</summary>
+        public bool IsHomeOvernight => _isHomeOvernight;
+
+        /// <summary>귀가한 플레이어의 야간 시계를 다음 날 08:00까지 연속 진행시킨다.</summary>
+        public void BeginHomeOvernight()
+        {
+            if (Phase != DayPhase.Closed)
+            {
+                return;
+            }
+
+            _isHomeOvernight = true;
+            _midnightNotified = false;
+            _isClockPaused = false;
+        }
 
         /// <summary>
         /// 시계를 멈춘다/재개한다 — 취침 정산서를 띄운 동안처럼 "플레이어가 조작할 수 없는
@@ -136,6 +158,11 @@ namespace Gameplay
             // 정산서 손님 수가 실제보다 많게 표시되는 문제를 막는다.
             // (손님·주문 실물은 저장/복원 대상이 아니므로 통계도 씬 시작 기준이 맞다)
             DailyStats.ResetDay();
+        }
+
+        private void Start()
+        {
+            _home = FindFirstObjectByType<Scripts.Home_Entrance>();
         }
 
         /// <summary>
@@ -201,7 +228,8 @@ namespace Gameplay
             }
 
             // 테스트 키: F8 — 준비 단계를 건너뛰고 즉시 10:00으로 점프 (아래 전이 판정이 곧바로 오픈 처리한다)
-            if (Phase == DayPhase.Preparation && Input.GetKeyDown(_debugOpenKey))
+            if (Phase == DayPhase.Preparation && (_home == null || !_home.IsInRoom)
+                && Input.GetKeyDown(_debugOpenKey))
             {
                 CurrentHour = OPEN_HOUR;
                 Debug.Log("[TimeManager] (테스트) F8 — 10:00으로 점프");
@@ -258,19 +286,29 @@ namespace Gameplay
                 return; // 자정 도달 후에는 쓰러짐 연출(강제 취침)을 기다린다
             }
 
-            float hoursPerSecond = (MIDNIGHT_HOUR - CLOSE_HOUR) / (Mathf.Max(0.1f, _closedRealMinutes) * 60f);
+            float endHour = _isHomeOvernight ? HOME_MORNING_HOUR : MIDNIGHT_HOUR;
+            float hoursPerSecond = (endHour - CLOSE_HOUR) / (Mathf.Max(0.1f, _closedRealMinutes) * 60f);
             if (Input.GetKey(_debugClockFastKey))
             {
                 hoursPerSecond *= Mathf.Max(1f, _debugClockFastMultiplier); // F7 시계 배속은 마감 시간대에도 동작
             }
             CurrentHour += hoursPerSecond * Time.deltaTime;
 
-            if (CurrentHour >= MIDNIGHT_HOUR)
+            if (CurrentHour >= endHour)
             {
-                CurrentHour = MIDNIGHT_HOUR;
+                CurrentHour = endHour;
                 _midnightNotified = true;
-                Debug.Log("[TimeManager] 자정(24:00) — 플레이어 귀가 실패, 노숙 쓰러짐");
-                MidnightReached?.Invoke();
+                if (_isHomeOvernight)
+                {
+                    _isClockPaused = true;
+                    Debug.Log("[TimeManager] 귀가 후 다음 날 아침(08:00) 도달 — 시계 정지");
+                    HomeMorningReached?.Invoke();
+                }
+                else
+                {
+                    Debug.Log("[TimeManager] 자정(24:00) — 플레이어 귀가 실패, 노숙 쓰러짐");
+                    MidnightReached?.Invoke();
+                }
             }
         }
 
@@ -295,6 +333,7 @@ namespace Gameplay
             Phase = DayPhase.Preparation;
             _lastOrderNotified = false;
             _midnightNotified = false;
+            _isHomeOvernight = false;
 
             // 하루 통계 리셋 — 취침 정산서(Home_Entrance)는 이 호출 "전"에 오늘 값을 읽어 표시한다
             DailyStats.ResetDay();
@@ -310,8 +349,9 @@ namespace Gameplay
         /// <summary>HUD 표기용 "HH:MM" 문자열.</summary>
         public string GetClockText()
         {
-            int hour = Mathf.FloorToInt(CurrentHour);
-            int minute = Mathf.FloorToInt((CurrentHour - hour) * 60f);
+            float displayHour = CurrentHour >= MIDNIGHT_HOUR ? CurrentHour - MIDNIGHT_HOUR : CurrentHour;
+            int hour = Mathf.FloorToInt(displayHour);
+            int minute = Mathf.FloorToInt((displayHour - hour) * 60f);
             return $"{hour:D2}:{minute:D2}";
         }
     }

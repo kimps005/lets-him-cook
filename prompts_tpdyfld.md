@@ -2435,3 +2435,136 @@
   - **튜토리얼**: 창고→보관함 / 굽기 / 썰기 / 튀기기 / 히터 포장 / 트레이 배치+번호 / 트레이 적재 7단계, 각 단계 대상 설비 깜빡임. 1일차에만 진행하며 마감 안내가 우선순위를 가짐
   - **F8 힌트**: 준비 단계(08~10시) 동안 팝업 바로 위에 상시 표시
   - 컴파일 검증: `refresh_unity(force, compile)` 후 콘솔 에러/경고 0
+
+## 📌 10단계: 튜토리얼 및 트레이 수동 번호 확정 버그 수정
+
+### 사용자의 지시 프롬프트 원문
+
+> 버그들 찾았어 수정해줘.
+>
+> - E로 주문번호 입력하라고 할 때 입력 안되고 트레이 색이 보라색으로 변함.
+> - 감자도 썰어야하는데 안내 안되어있음.
+> - 치킨 아직 해금 전인데 튀기라고 안내됨.(스포 금지)
+> - 배선대는 빨간 부분을 말하는것임.(트레이를 깔고 다 된 음식은 배선대에 올리면 AI 직원이 서빙해준다고 뜨게하기)
+> - 콜라는 튜토리얼에 안 써져 있음.
+> - 내일 장사를 위해 '깜빡이는 컴퓨터'에서 재료를 신청하세요 -> 깜빡이는 빼고 '컴퓨터'로 수정.
+> - 그리고 컴퓨터 깜빡 거리는 색 파란색인데 노란색으로 수정하고 탭 눌러서 레시피 확인할 수 있는 것 알려주기
+> - 창고 재료 옮기는 튜토리얼에서 창고 자체가 깜빡거리게 수정.
+> - 컴퓨터 킨 상태에서 ui가 안 사라져서 태블릿을 가림.
+>
+> 아 배선대 입력하는거 수동 번호 확정도 완료 조건으로 해줘. 그대로 수정해줘.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 트레이 배치와 번호 편집 상태를 분리했다. 배치 시 임시 번호만 할당하고, 플레이어가 트레이를 조준해 E를 누른 뒤 직접 확정해야 `WasNumberSetByPlayer` 상태가 참이 되도록 했다.
+- 튜토리얼을 감자 썰기, 감자 튀기기, 감자튀김 포장, 콜라 준비, 트레이 수동 번호 확정, 음식 적재, 빨간 배선대 전달 단계로 세분화했다. 해금 전 치킨은 조건과 문구에서 제외했다.
+- 배선대 단계는 `ServingMat` 위의 트레이를 감지하며, 선행 단계 완료 조건은 임시 번호 존재 여부가 아닌 플레이어 수동 확정 상태로 판정한다.
+- 깜빡임은 머티리얼 인스턴스 및 셰이더 키워드를 변경하지 않고 `MaterialPropertyBlock`으로 원색과 노란색을 보간한다. 창고에서는 재료와 TextMesh를 제외한 구조 렌더러만 강조한다.
+- 재료 신청 UI가 열려 있는 동안 안내 팝업과 상호작용 프롬프트 Canvas를 억제하고, 닫히면 기존 튜토리얼 상태를 복원한다.
+
+### 🕒 [2026-08-10 14:44] - 튜토리얼·트레이 번호 입력·강조 UI 수정
+
+- **변경 목적**: 트레이 번호 입력 실패와 보라색 강조, 누락·스포일러 튜토리얼, 배선대 의미 오류, 신청 태블릿 UI 겹침을 수정하고 수동 번호 확정을 튜토리얼 완료 조건으로 반영한다.
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정)
+  - [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정)
+  - [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs) (수정)
+  - [TutorialManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TutorialManager.cs) (수정)
+  - [BlinkHighlight.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/BlinkHighlight.cs) (수정)
+  - [GuidePopupUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GuidePopupUI.cs) (수정)
+  - [InteractionPromptUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/InteractionPromptUI.cs) (수정)
+  - [prompts_tpdyfld.md](file:///C:/mainproject/prompts_tpdyfld.md) (수정)
+- **세부 변경점**:
+  - 트레이 설치 시 입력창 자동 진입을 제거하고, 조준 후 E 입력으로만 편집을 시작하도록 변경했다.
+  - 수동 번호 확정 전후의 튜토리얼 완료 판정이 `False → True`로 바뀌는 것을 플레이 모드에서 검증했다.
+  - 창고 강조는 구조 렌더러 6개만 대상으로 제한하고, 노란색 PropertyBlock 보간으로 마젠타 셰이더 오류 경로를 제거했다.
+  - 감자·콜라·트레이·빨간 배선대 안내를 추가하고 치킨 안내를 제거했으며 Tab 레시피 확인 힌트를 추가했다.
+  - Unity 스크립트 컴파일 오류 0건, EditMode 테스트 52/52 통과를 확인했다.
+
+## 📌 11단계: 귀가·야간 시간·가구 및 배달 안내 개선
+
+### 사용자의 지시 프롬프트 원문
+
+> 장사 이후 집 가서 쉬라고 안내 추가. (집 빤짝거리기)
+> 집 들어갈 때도 재료들처럼 F 를 눌러서 집 들어가는거 뜨게하기.
+> 집 오면 아침 8시로 되어있음(집 나가면 아침 8시 되게 하기.) 퇴근햇는데 밖이 밝음;;;;
+> 그리고 F8 준비를 마치고 바로 오픈하기 계속 뜸;; (집에서도)
+> 집에서 가구 사면 보관함에 들어간다고도 알려주기
+> 펫 신청하면 매일 밥을 줘야한다고 플레이어에게 알려주기 - 펫 밥 주려면 사료그릇 사고 사료 사서 F 눌러서 밥 줘야한다고도 알려주기.
+> 사료는 F로 넣는건데 E와 휠로 설치하라고 팝업 뜸; F라고 알려주기.
+> 집에서 나가는 팝업 뜰 땐 다른 키 입력 막기 Y, N 마우스 클릭만 허용
+> 집 나와선 배달된 상자가 깜빡 깜빡 하면서 F로 들고 주방으로 가서 F 눌러서 배치하게 안내하기
+> 방에 조명 하나 달기. 너무 어두움.
+>
+> 집에 가서 쉬세요 말고 다른 멘트없나 그리고 방 보관함이라고 하지말고 그냥 보관함이라고 해. 근데 침대를 사지 않은 날엔 어떻게 하지... 그냥 집 들어갔다가 나오면 아침 되게 해줘. 집 내에서도 계속 시간은 돌아가게 하고, 다음날 아침 8시까지 시간 쭉 흐르다가 8시에 딱 시계 멈추게 해줘. 대신 시간 흐르는 중간에 집 나오면 암전 중에 다음날 8시로 처리해주고.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 마감 후 집 안 시간을 연속 시간축 18:00~32:00으로 관리하고, HUD에는 24를 뺀 00:00~08:00으로 표시한다. 32:00 도달 시 정산·저장 후 다음 날 08:00에 정지한다.
+- 침대 보유 여부와 관계없이 마감 후 현관 F로 방에 들어가며, 08:00 이전 퇴장 시 암전 중 정산과 `SleepToNextDay`를 수행해 현관 밖에서 다음 날 아침을 맞는다.
+- 마감 안내는 재료 신청 후 `오늘 영업을 마쳤습니다. 집으로 돌아가 하루를 마무리하세요`로 전환하고 집을 노란색으로 강조한다. 다음 날에는 배달 상자를 강조해 F 운반·입고 흐름을 안내한다.
+- 출구 확인 UI는 `KeyBindings.GameplayInputLocked`를 사용해 Y/N 및 마우스 버튼 외 게임플레이 입력을 차단한다.
+- 펫 구매와 사료 급식 안내를 실제 보관함/F 조작과 일치시키고, 기존 `RoomLight`만 증강해 중복 조명을 만들지 않는다.
+
+### 🕒 [2026-08-10 15:01] - 귀가 및 다음 날 전환 UX 수정
+
+- **변경 목적**: 퇴근 후 귀가 동선, 집 안 야간 시간, 다음 날 배달, 가구·펫·사료 조작 안내와 방 조도를 실제 게임 흐름에 맞춘다.
+- **수정/추가된 파일**:
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+  - [TimeManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TimeManager.cs) (수정)
+  - [TutorialManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TutorialManager.cs) (수정)
+  - [InteractionPromptUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/InteractionPromptUI.cs) (수정)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정)
+  - [Maps.unity](file:///C:/mainproject/Assets/Scene/Maps.unity) (수정)
+  - [prompts_tpdyfld.md](file:///C:/mainproject/prompts_tpdyfld.md) (수정)
+- **세부 변경점**:
+  - 집 안 야간 시계에서 26.5 시간이 `02:30`으로 표시되고 귀가 야간 상태가 활성화되는 것을 플레이 모드에서 확인했다.
+  - 출구 팝업 입력 잠금이 활성화·해제 시 전역 플래그와 함께 정상 복구되는 것을 확인했다.
+  - 방 조명을 광량 1.5, 범위 24로 조정했다.
+  - Unity 컴파일 오류·플레이 모드 오류/경고 0건, EditMode 테스트 52/52 통과를 확인했다.
+
+### 🕒 [2026-08-10 15:21] - 독립 리뷰 지적 수정 및 파산 분기 검토
+
+- **변경 목적**: 리뷰 에이전트가 확인한 집 문 안내, 출구 팝업 입력 차단, 집 안 Tab 안내 오류를 수정하고 연속 적자 파산 상태 전이를 독립 검토한다.
+- **수정/추가된 파일**:
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+  - [RoomDecor.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomDecor.cs) (수정)
+  - [RoomShopUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/RoomShopUI.cs) (수정)
+  - [TutorialManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TutorialManager.cs) (수정)
+  - [prompts_tpdyfld.md](file:///C:/mainproject/prompts_tpdyfld.md) (수정)
+- **세부 변경점**:
+  - 집 안쪽 문의 실제 씬 구조(`RoomDoorPoint`의 형제 `Door`)와 상호작용 프롬프트 판정을 일치시켰다.
+  - 출구 확인 팝업의 전역 입력 잠금 상태에서 가구 E와 가구 상점 Tab 입력을 차단했다.
+  - 집 안 튜토리얼 힌트를 `[Tab] 가구 상점`으로 교체했다.
+  - 플레이 모드에서 문 판정과 집 안 힌트를 검증하고 EditMode 테스트 52/52 통과를 확인했다.
+  - 파산 리뷰 결과 일반 1~9일차의 `WARNING! → 다음 연속 적자 CLOSING DOWN` 흐름은 정상이나, 마지막 10일차 재플레이는 같은 날짜를 연속 적자로 오판할 수 있는 P2가 확인됐다. 해당 추가 문제는 보고만 하고 수정하지 않았다.
+
+## 📌 12단계: 10일차 CLEAR 완료 세이브
+
+### 사용자의 지시 프롬프트 원문
+
+> 10일차까지밖에 안 만들어놔서.. 걍 10일차 적자여도 10일차까지 잘 끝내면 CLAER! 뜨게 해줘. 아니면 다른 아이디어 있어?
+>
+> CLEAR하면 뭐.. CLEAR! 상태로 세이브 되게 하자.
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 1~9일차는 기존 연속 적자 파산 규칙을 유지하고, 최종 10일차는 잔액·기존 경고 상태보다 완주를 우선해 `CLEAR!` 엔딩으로 분기한다.
+- 세이브 JSON에 기본값 0인 `cleared` 필드를 추가해 기존 세이브 하위 호환성을 유지한다. 완료 시 최종 잔액·방 상태를 먼저 저장하고 경고 상태를 해제한 뒤 `cleared = 1`을 기록한다.
+- 완료 슬롯은 삭제하지 않고 메인 메뉴에 `CLEAR!`로 표시한다. 이어하기에서는 비활성화하지만 새 게임 덮어쓰기는 허용한다.
+- 기존 도장 코루틴에 선택적 색상 인자를 추가해 WARNING/CLOSING DOWN은 붉은색, CLEAR는 초록색으로 같은 연출 파이프라인을 재사용한다.
+
+### 🕒 [2026-08-10 15:30] - 최종일 CLEAR 상태 저장
+
+- **변경 목적**: 10일차 완주가 적자 여부와 무관하게 정상 엔딩으로 기록되고, 완료 슬롯이 메인 메뉴에 남도록 한다.
+- **수정/추가된 파일**:
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정)
+  - [SaveManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/SaveManager.cs) (수정)
+  - [SaveSlotPanel.cs](file:///C:/mainproject/Assets/Scripts/UI/SaveSlotPanel.cs) (수정)
+  - [prompts_tpdyfld.md](file:///C:/mainproject/prompts_tpdyfld.md) (수정)
+- **세부 변경점**:
+  - 10일차 정산은 파산 경고 분기보다 먼저 초록색 `CLEAR!` 도장과 완료 문구를 표시한다.
+  - `MarkCleared`가 최종 게임 상태 저장, 적자 경고 해제, 완료 플래그 기록을 한 진입점에서 처리한다.
+  - 슬롯 UI는 완료 슬롯을 `CLEAR!`로 표시하고 이어하기 선택을 차단한다.
+  - 기존 필드가 없는 JSON을 읽으면 `cleared = 0`이고 기존 `bankruptcyWarned` 값은 유지되는 것을 검증했다.
+  - Unity 컴파일 오류 0건, EditMode 테스트 52/52 통과를 확인했다.

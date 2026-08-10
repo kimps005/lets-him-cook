@@ -44,6 +44,7 @@ namespace Gameplay
             public float money = MoneyManager.STARTING_BALANCE;
             public string roomJson = string.Empty;
             public int bankruptcyWarned; // 1이면 "적자 경고" 상태 — 이틀 연속 적자 판정에 쓴다
+            public int cleared;           // 1이면 10일차 완주 — 슬롯에는 남지만 이어하기 대상에서는 제외
         }
 
         // 디스크 읽기 캐시. 슬롯 선택 UI 가 열릴 때마다 4슬롯을 훑으므로 매번 파일을 읽지 않는다.
@@ -109,6 +110,13 @@ namespace Gameplay
                 if (HasSave(i)) return true;
             }
             return false;
+        }
+
+        /// <summary>10일차를 완주해 CLEAR 상태로 저장된 슬롯인지.</summary>
+        public static bool IsCleared(int slot)
+        {
+            SlotData data = Load(slot);
+            return data != null && data.cleared == 1;
         }
 
         /// <summary>
@@ -245,6 +253,28 @@ namespace Gameplay
             }
             data.bankruptcyWarned = warned ? 1 : 0;
             Write(slot, data);
+        }
+
+        /// <summary>
+        /// 현재 10일차 최종 상태를 저장하고 슬롯을 CLEAR로 확정한다.
+        /// 완료 슬롯은 삭제하지 않아 메인 메뉴에서 완주 기록을 확인할 수 있다.
+        /// </summary>
+        public static bool MarkCleared(int slot)
+        {
+            if (!SaveToSlot(slot))
+            {
+                return false;
+            }
+
+            SlotData data = Load(slot);
+            if (data == null)
+            {
+                return false;
+            }
+
+            data.bankruptcyWarned = 0;
+            data.cleared = 1;
+            return Write(slot, data);
         }
 
         /// <summary>지정 슬롯의 세이브 파일을 삭제한다.</summary>

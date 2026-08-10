@@ -7,9 +7,9 @@ namespace Scripts
 {
     /// <summary>
     /// 서빙 트레이의 주문 번호표.
-    /// - 자동 배정 + 즉시 입력: 배선대 왼쪽 배치 자리(TraySpot)에 트레이가 놓이면
-    ///   (TrayStation.PlaceTrayFrom) 미배정 최오래 주문 번호가 자동 배정되고, 곧바로
-    ///   숫자 입력칸(편집 모드)이 열린다. 숫자키(0~9) 입력, Enter/E 확정, Backspace 지우기, ESC 취소.
+    /// - 자동 배정 + 수동 편집: 배치 자리(TraySpot)에 트레이가 놓이면
+    ///   (TrayStation.PlaceTrayFrom) 미배정 최오래 주문 번호가 자동 배정된다. 플레이어가
+    ///   트레이를 조준해 E를 누르면 편집이 열리고, 숫자키(0~9) 입력 후 Enter/E로 확정한다.
     /// - 선(先)배치 대기: 주문이 아직 하나도 없을 때 트레이를 놓으면 배정할 번호가 없으므로
     ///   "번호 대기" 상태로 두고 OrderManager.OrderCreated를 구독한다. 첫 주문이 접수되는 순간
     ///   그 번호가 임시로 배정되며, 플레이어가 직접 입력해 확정한 번호는 덮어쓰지 않는다.
@@ -53,6 +53,12 @@ namespace Scripts
 
         /// <summary>배선대에 오른 뒤 잠금 여부 — 잠기면 수정 불가, 라벨도 숨긴다.</summary>
         public bool IsLocked { get; private set; }
+
+        /// <summary>
+        /// 플레이어가 E로 편집을 시작해 숫자를 직접 확정했는지 여부.
+        /// 자동 배정 번호와 수동 입력 번호를 구분해야 하는 튜토리얼 완료 판정에서 사용한다.
+        /// </summary>
+        public bool WasNumberSetByPlayer => _numberSetByPlayer;
 
         // 편집 중인 태그는 전역에 하나만 — 두 트레이가 동시에 숫자 입력을 받는 것을 방지한다
         private static TrayOrderTag _activeEditor;
@@ -122,8 +128,8 @@ namespace Scripts
 
         /// <summary>
         /// 배치 자리(TraySpot)에 놓였을 때 — TrayStation.PlaceTrayFrom이 호출한다.
-        /// 번호가 아직 없으면 진행 중 주문에서 자동 배정하고, 플레이어의 배치라면
-        /// 곧바로 숫자 입력칸(편집 모드)을 연다.
+        /// 번호가 아직 없으면 진행 중 주문에서 자동 배정한다.
+        /// 편집은 배치와 분리해 플레이어가 트레이를 조준하고 E를 눌렀을 때만 연다.
         /// </summary>
         public void OnPlacedOnSpot(bool openEditor)
         {
@@ -145,11 +151,9 @@ namespace Scripts
                 StartAwaitingOrder();
             }
 
-            // 놓자마자 입력칸 표시 — AI가 배치한 트레이는 플레이어 입력을 기다리면 안 되므로 제외
-            if (openEditor)
-            {
-                StartEditing();
-            }
+            // 플레이어도 AI도 배치 순간에는 편집을 자동 시작하지 않는다.
+            // 플레이어가 트레이를 조준하고 E를 눌렀을 때만 StartEditing으로 진입해야
+            // E가 빈 입력을 곧바로 확정해 버리지 않고 "편집 시작" 키로 일관되게 동작한다.
         }
 
         /// <summary>

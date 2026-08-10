@@ -18,8 +18,8 @@ namespace Scripts
         /// <summary>씬의 키오스크 (마감 안내 문구가 신청 여부를 조회한다). 여러 대를 두는 설계가 아니다.</summary>
         public static SupplyKiosk Instance { get; private set; }
 
-        // 마감 후 안내용 깜빡임 색 — 단말기 화면이 켜진 듯한 청록빛
-        private static readonly Color BLINK_COLOR = new Color(0.35f, 0.85f, 1f);
+        // 마감 후 안내용 깜빡임 색 — 다른 튜토리얼 강조와 같은 노란색으로 통일한다
+        private static readonly Color BLINK_COLOR = new Color(1f, 0.85f, 0.25f);
 
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
@@ -44,6 +44,9 @@ namespace Scripts
 
         /// <summary>내일 배달될 신청 내역이 있는지 — 마감 후 안내 문구/깜빡임의 종료 조건이다.</summary>
         public bool HasPendingOrder => _pendingOrder.Count > 0;
+
+        /// <summary>재료 신청 태블릿이 열려 있는지 — 뒤쪽 안내 UI를 숨기는 조건으로 사용한다.</summary>
+        public bool IsOrderUiOpen => _orderUi != null && _orderUi.IsOpen;
 
         private void Awake()
         {

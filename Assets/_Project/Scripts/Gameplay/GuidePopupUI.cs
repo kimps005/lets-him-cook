@@ -22,6 +22,7 @@ namespace Gameplay
 
         private static GuidePopupUI _instance;
 
+        private Canvas _canvas;
         private Image _panel;
         private Text _guideText;
         private Text _hintText;
@@ -36,6 +37,16 @@ namespace Gameplay
         public static void SetHint(string message)
         {
             GetOrCreate().ApplyHint(message);
+        }
+
+        /// <summary>
+        /// 태블릿처럼 우선순위가 높은 UI가 열렸을 때 안내 전체를 임시로 숨긴다.
+        /// 자식 활성 상태와 문구는 유지하므로 해제하면 이전 안내가 그대로 복구된다.
+        /// </summary>
+        public static void SetSuppressed(bool suppressed)
+        {
+            GuidePopupUI popup = GetOrCreate();
+            popup._canvas.enabled = !suppressed;
         }
 
         private static GuidePopupUI GetOrCreate()
@@ -95,9 +106,9 @@ namespace Gameplay
         /// <summary>안내 팝업(반투명 패널 + 문구)과 그 위 작은 힌트 줄을 코드로 조립한다.</summary>
         private void BuildCanvas()
         {
-            Canvas canvas = gameObject.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 700; // 십자 에임/키 안내 위, 토스트(800) 아래
+            _canvas = gameObject.AddComponent<Canvas>();
+            _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            _canvas.sortingOrder = 700; // 십자 에임/키 안내 위, 토스트(800) 아래
 
             var scaler = gameObject.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;

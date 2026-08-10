@@ -144,7 +144,7 @@ namespace Gameplay
                 }
             }
 
-            if (!Input.GetKeyDown(_toggleKey))
+            if (Scripts.KeyBindings.GameplayInputLocked || !Input.GetKeyDown(_toggleKey))
             {
                 return;
             }
@@ -759,6 +759,11 @@ namespace Gameplay
             _roomDecor.AddToStorage(storedName, storedTint);
 
             ShowNotice($"{entry.displayName} 구매 완료 — 보관함에 담겼습니다", true);
+            bool isPet = storedName.StartsWith("Pet_Dog") || storedName.StartsWith("Pet_Cat");
+            if (isPet)
+            {
+                ScreenToast.Show("펫은 매일 밥을 줘야 합니다. 사료 그릇과 펫 사료를 사고, 사료를 든 채 그릇에 F를 누르세요");
+            }
             UpdateBalanceText();
             if (_category == ShopCategory.Storage)
             {

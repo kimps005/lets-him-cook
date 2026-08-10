@@ -48,6 +48,9 @@ namespace Scripts.ServeMode.Demo
         private const string STAGE_ACQUIRE_TRAY = "ACQUIRE_SERVING_TRAY";
         private const string RESULT_CONFIRMED = "TARGET_CONFIRMED";
         private const string RESULT_UNCLEAR = "TARGET_UNCLEAR";
+        // ④ 배지 검증에서 "다른 번호가 확실히 보인다"를 구분하려고 쓴다 — UNCLEAR(모르겠다)와
+        // 달리 이 값은 후보를 즉시 배제할 근거가 된다.
+        private const string RESULT_NOT_CONFIRMED = "TARGET_NOT_CONFIRMED";
 
         /// <summary>트레이 조준 높이(루트 기준) — 깔개 위 트레이는 낮아 오프셋이 작다.</summary>
         private const float TRAY_AIM_HEIGHT = 0.1f;
@@ -257,6 +260,12 @@ namespace Scripts.ServeMode.Demo
 
             /// <summary>판독값이 실제 주문 번호와 일치했는가 — 판독 정확도 집계용.</summary>
             public bool vlmReadMatched;
+
+            /// <summary>④ 타깃 탐색으로 손님을 잠갔는가. false면 시간 안에 못 찾았다.</summary>
+            public bool targetLocked;
+
+            /// <summary>잠근 손님이 실제 타깃과 같았는가 — 탐색 정확도 집계용.</summary>
+            public bool targetLockCorrect;
         }
 
         /// <summary>현재 사이클에서 오배달이 확정됐는가 — ServeCycle이 구독으로 세우고 RunVlaAttempt가 읽는다.</summary>
@@ -289,6 +298,38 @@ namespace Scripts.ServeMode.Demo
 
         [Tooltip("배선대 번호 판독 1회당 응답 대기 상한(초).")]
         [SerializeField] private float _vlmReadTimeoutSeconds = 5f;
+
+        [Header("④ 타깃 탐색 (PRD §2.1 원설계)")]
+        [Tooltip("켜면 좌석 정보를 쓰지 않고, 모델이 홀을 훑어 찾은 손님을 잠근 뒤 그쪽으로 이동한다. " +
+                 "끄면 종전처럼 NavMesh가 정답 좌석으로 직행한다(되돌리기 스위치).")]
+        // true → false (2026-08-10): 15판(5판×3배치) 전부 잠금 0. 원인은 각도 문턱이 아니라
+        // **모델이 손님 쪽을 아예 보지 않는 것**이었다 — 탐색 30초 동안 최근접 손님 각도가
+        // 중앙값 100°, 최소 75°로 문턱 30°에 한 번도 들어오지 않았다(75샘플).
+        // 픽업의 천장 조준(타깃 0틱), V2 거리 사다리 4.5m 1/10, 오라클 발화 18~25m와 같은
+        // 결함이다: 지시문대로 움직이긴 하나 **방향이 목표와 무관하다.**
+        // 프롬프트·파라미터로 풀 문제가 아니라 재학습 영역이다(PRD §8 사다리 "데이터 증량").
+        // 구현은 남겨둔다 — 재학습 후 스위치만 켜면 재측정된다.
+        [SerializeField] private bool _modelTargetSearch;
+
+        [Tooltip("타깃 탐색 제한 시간(초). 초과하면 좌석 직행 폴백 없이 판을 실패 처리한다 — " +
+                 "폴백을 넣으면 탐색 성공률이 측정되지 않는다.")]
+        [SerializeField] private float _targetSearchTimeoutSeconds = 30f;
+
+        [Tooltip("같은 손님이 이 프레임 수만큼 연속으로 중앙에 잡혀야 후보로 확정한다(노이즈 제거).")]
+        [SerializeField] private int _lockStableFrames = 3;
+
+        [Tooltip("중앙 조준으로 인정할 최대 각도(도). 카메라 정면과 손님 사이의 각.")]
+        // 12 → 30 (2026-08-10): 12°에서 5판 중 후보 포착이 1회뿐이었다. 좁혀 잡을 이유가
+        // 없다 — 잘못 고른 후보는 2단계 배지 검증이 걸러낸다(실측: not_confirmed 정상 동작).
+        // 좁게 두면 걸러낼 기회 자체가 생기지 않는다.
+        [SerializeField] private float _customerAimMaxAngleDegrees = 30f;
+
+        [Tooltip("손님 조준 기준 높이(m) — 발밑이 아니라 머리 위 배지 높이를 본다.")]
+        [SerializeField] private float _customerAimHeightMeters = 1.6f;
+
+        [Tooltip("후보에게 접근한 뒤 배지 판정을 기다리는 시간(초). VLM 왕복이 0.9~2.1초라 " +
+                 "여러 번 물어볼 여유를 준다. 초과하면 UNCLEAR로 보고 다음 후보로 넘어간다.")]
+        [SerializeField] private float _badgeVerifySeconds = 6f;
         private readonly List<ServingTray> _collectibleTrayBuffer =
             new List<ServingTray>();
 
@@ -1077,17 +1118,41 @@ namespace Scripts.ServeMode.Demo
                     yield break;
                 }
 
+                // ④ 타깃 탐색 — 모델이 홀을 훑어 배지 N인 손님을 찾는다 (PRD §2.1 원설계).
+                //
+                // 여기서 정해지는 것은 **목적지**이지 과제가 아니다. 손에 든 트레이는 여전히
+                // order의 것이므로, 모델이 엉뚱한 손님을 잠그면 그 판은 서빙 시점에 번호 불일치로
+                // 실패한다 — 그게 탐색 성능의 정직한 측정값이다. 좌석 직행 폴백을 넣지 않는 이유다.
+                Order navOrder = order;
+                if (_modelTargetSearch)
+                {
+                    Customer lockedCustomer = null;
+                    yield return SearchAndLockCustomer(order.Number, c => lockedCustomer = c);
+
+                    result.targetLocked = lockedCustomer != null;
+                    if (lockedCustomer == null || lockedCustomer.CurrentOrder == null)
+                    {
+                        result.detail = "target_search_failed";
+                        yield break;
+                    }
+
+                    result.targetLockCorrect = lockedCustomer.CurrentOrder.Number == order.Number;
+                    navOrder = lockedCustomer.CurrentOrder;
+                    Debug.Log($"[DemoServeDirector] ④ 이동 목적지 = 잠근 손님 " +
+                              $"#{navOrder.Number} (과제는 #{order.Number}, 일치={result.targetLockCorrect})");
+                }
+
                 // ② NAVIGATE 2/2 — 좌석 앞 핸드오프 앵커로. (픽업 사이 손님이 사라졌거나
                 // 퇴장 중일 수 있다 — 착석 검증 없이는 나가는 손님을 따라 매장 밖으로 간다)
                 if (order.State == OrderState.Cancelled ||
-                    !TryGetSeatedCustomerSeat(order, out Seat targetSeat))
+                    !TryGetSeatedCustomerSeat(navOrder, out Seat targetSeat))
                 {
                     Debug.LogWarning("[DemoServeDirector] 타깃 손님이 좌석에 없어 사이클 중단 (퇴장/취소).");
                     result.detail = "target_left";
                     yield break;
                 }
 
-                Vector3 anchor = ResolveHandoffAnchor(targetSeat, order.Customer);
+                Vector3 anchor = ResolveHandoffAnchor(targetSeat, navOrder.Customer);
                 arrived = false;
                 yield return NavigateTo(anchor, ok => arrived = ok);
                 if (!arrived)
@@ -1108,7 +1173,8 @@ namespace Scripts.ServeMode.Demo
                     }
 
                     bool served = false;
-                    yield return RunVlaAttempt(order, ok => served = ok);
+                    // 자세는 실제로 이동한 손님(navOrder) 기준, 과제 번호는 order 기준이다.
+                    yield return RunVlaAttempt(order, ok => served = ok, navOrder.Customer);
 
                     if (served)
                     {
@@ -1460,9 +1526,17 @@ namespace Scripts.ServeMode.Demo
         }
 
         /// <summary>핸드오프 1회: 자세 스냅 → 실제 VLM-FSM → VLA 추론 → 성공/타임아웃 관찰.</summary>
-        private IEnumerator RunVlaAttempt(Order order, Action<bool> onDone)
+        /// <param name="poseTarget">
+        /// 핸드오프 자세를 맞출 손님. ④ 타깃 탐색에서 모델이 잠근 손님과 과제의 손님이 다를 수 있어
+        /// **자세(어디에 서서 누구를 보는가)와 지시문(누구에게 배달하는 과제인가)을 분리**한다.
+        /// null이면 종전대로 <paramref name="order"/>의 손님을 본다.
+        /// </param>
+        private IEnumerator RunVlaAttempt(
+            Order order,
+            Action<bool> onDone,
+            Customer poseTarget = null)
         {
-            Customer customer = order.Customer;
+            Customer customer = poseTarget != null ? poseTarget : order.Customer;
             if (customer == null)
             {
                 onDone(false);
@@ -1851,6 +1925,449 @@ namespace Scripts.ServeMode.Demo
 
         /// <summary>목표 지점을 수평면에서 정면으로 바라보게 yaw를 즉시 스냅한다.</summary>
         /// <summary>
+        /// ④ 타깃 탐색 — 모델이 홀을 훑어 배지 N인 손님을 찾고, 게임은 그 선택을 읽어 잠근다.
+        ///
+        /// 종전에는 <c>TryGetSeatedCustomerSeat</c>로 **게임이 아는 정답 좌석**에 곧장 갔다.
+        /// 여기서는 좌석을 쓰지 않는다. 흐름은 이렇다:
+        ///
+        ///   VLA가 SEARCH_CUSTOMER 지시문으로 회전·이동하며 탐색
+        ///     → 중앙선에 같은 손님이 <c>_lockStableFrames</c>회 연속 잡히면 후보 확정
+        ///     → 같은 프레임에 대한 **드라이버의 VLM 판정이 TARGET_CONFIRMED**면 잠금
+        ///
+        /// VLM 질의를 직접 보내지 않고 드라이버의 판정을 읽는다 — 클라이언트가 한 번에 한 요청만
+        /// 처리하므로(IsRequestInFlight) 따로 보내면 두 경로가 서로를 막는다.
+        ///
+        /// 3프레임 연속 조건은 **노이즈 제거**다. 한 프레임만 보고 정하면 시야를 스쳐 지나간
+        /// 손님이 잡힌다. 확정 후에는 중앙에서 벗어나도 타깃을 유지한다.
+        /// </summary>
+        /// <param name="targetOrderNumber">지시문에 실을 주문 번호(배선대 판독값 또는 게임 값).</param>
+        /// <param name="onLocked">잠근 손님. 시간 안에 못 찾으면 null.</param>
+        private IEnumerator SearchAndLockCustomer(
+            int targetOrderNumber,
+            Action<Customer> onLocked)
+        {
+            Customer locked = null;
+
+            if (_fsmDriver == null)
+            {
+                Debug.LogWarning("[DemoServeDirector] 타깃 탐색 시작 실패 — FSM 드라이버 미연결.");
+                onLocked?.Invoke(null);
+                yield break;
+            }
+
+            Debug.Log($"[DemoServeDirector] ④ 타깃 탐색 시작 — serve customer {targetOrderNumber}, " +
+                      $"제한 {_targetSearchTimeoutSeconds:F0}초. 좌석 정보는 쓰지 않는다.");
+
+            // 이미 아니라고 판정된 손님은 다시 후보로 삼지 않는다 — 없으면 같은 손님을
+            // 무한히 오가며 시간만 태운다.
+            var rejected = new HashSet<Customer>();
+            float deadline = Time.time + _targetSearchTimeoutSeconds;
+            int round = 0;
+
+            while (Time.time < deadline && locked == null)
+            {
+                round++;
+
+                // ── 1단계: 모델이 홀을 훑어 후보를 고른다 (배지 확인 없음) ──
+                Customer candidate = null;
+                yield return ScanForCandidate(targetOrderNumber, rejected, deadline, c => candidate = c);
+                if (candidate == null)
+                {
+                    break;   // 시간 초과이거나 남은 후보가 없다
+                }
+
+                // ── 2단계: 후보에게 접근해 읽을 수 있는 거리에서 배지를 확인한다 ──
+                bool confirmed = false;
+                yield return ApproachAndVerifyBadge(
+                    targetOrderNumber, candidate, ok => confirmed = ok);
+
+                if (confirmed)
+                {
+                    locked = candidate;
+                    Debug.Log($"[DemoServeDirector] ④ 타깃 잠금 — {locked.name}, " +
+                              $"주문 #{(locked.CurrentOrder != null ? locked.CurrentOrder.Number : -1)}, " +
+                              $"{round}번째 후보에서 확정.");
+                }
+                else
+                {
+                    rejected.Add(candidate);
+                    Debug.Log($"[DemoServeDirector] ④ 후보 배제 — {candidate.name} " +
+                              $"(누적 {rejected.Count}명). 다시 탐색합니다.");
+                }
+            }
+
+            if (locked == null)
+            {
+                Debug.LogWarning($"[DemoServeDirector] ④ 타깃 탐색 실패 — {_targetSearchTimeoutSeconds:F0}초 안에 " +
+                                 $"배지 {targetOrderNumber}를 확정하지 못했습니다 (후보 {round}회 검증, " +
+                                 $"배제 {rejected.Count}명).");
+            }
+            onLocked?.Invoke(locked);
+        }
+
+        /// <summary>
+        /// ④-1단계: 모델이 홀을 훑는 동안 중앙선에 안정적으로 잡히는 손님을 후보로 고른다.
+        /// **배지는 여기서 확인하지 않는다** — 멀리서는 판독이 안 되기 때문이다
+        /// (2026-08-10 실측: 탐색 거리 확정률 3/85 = 3.5%, 2.5m 앵커에서는 32.6%).
+        /// 고르는 주체는 여전히 모델이고, 게임은 모델이 어디를 보는지 읽을 뿐이다.
+        /// </summary>
+        private IEnumerator ScanForCandidate(
+            int targetOrderNumber,
+            HashSet<Customer> rejected,
+            float deadline,
+            Action<Customer> onCandidate)
+        {
+            Customer candidate = null;
+            Customer stable = null;
+            int stableFrames = 0;
+
+            if (!_fsmDriver.TryBeginRollout(targetOrderNumber, out string error))
+            {
+                Debug.LogWarning($"[DemoServeDirector] ④ 탐색 롤아웃 시작 실패 — {error}");
+                onCandidate?.Invoke(null);
+                yield break;
+            }
+
+            try
+            {
+                _policy.StartInference();
+                float connectDeadline = Time.unscaledTime + _vlaConnectTimeoutSeconds;
+                while (!_policy.IsRunning && Time.unscaledTime < connectDeadline)
+                {
+                    yield return null;
+                }
+                if (!_policy.IsRunning)
+                {
+                    Debug.LogWarning("[DemoServeDirector] ④ 탐색 — 추론 서버 접속 실패.");
+                    yield break;
+                }
+
+                // 훑는 동안에는 행동을 얼리지 않는다 — 얼리면 시야가 고정된다.
+                _policy.ActionsSuspended = false;
+
+                // 진단: "각도가 좁아서 못 잡는가"와 "손님 쪽을 아예 안 보는가"를 가른다.
+                // 최선 각도가 30~50°에 머물면 전자, 계속 90° 이상이면 후자다.
+                float nextProbe = Time.time;
+                float bestAngleSeen = float.PositiveInfinity;
+
+                while (Time.time < deadline && candidate == null)
+                {
+                    _fsmDriver.Tick(holdingServingTray: true);
+                    if (_fsmDriver.HasFatalVlmError)
+                    {
+                        Debug.LogWarning("[DemoServeDirector] ④ 탐색 중 VLM 치명 오류 — 중단.");
+                        break;
+                    }
+
+                    // 2초마다 최근접 손님 각도를 찍는다 — 문턱을 넘겨 버려진 프레임은
+                    // FindAimedCustomer가 null만 돌려주므로, 그 값 없이는 원인을 못 가린다.
+                    if (Time.time >= nextProbe)
+                    {
+                        nextProbe = Time.time + 2f;
+                        float nearest = GetNearestCustomerAngleDegrees();
+                        if (nearest < bestAngleSeen)
+                        {
+                            bestAngleSeen = nearest;
+                        }
+                        Debug.Log($"[DemoServeDirector] ④ 탐색 진단 — 최근접 손님 {nearest:F0}° " +
+                                  $"(문턱 {_customerAimMaxAngleDegrees:F0}°), 라운드 최선 {bestAngleSeen:F0}°");
+                    }
+
+                    Customer aimed = FindAimedCustomer();
+                    if (aimed == null || rejected.Contains(aimed))
+                    {
+                        stable = null;
+                        stableFrames = 0;
+                        yield return null;
+                        continue;
+                    }
+
+                    if (aimed == stable)
+                    {
+                        stableFrames++;
+                    }
+                    else
+                    {
+                        stable = aimed;
+                        stableFrames = 1;
+                    }
+
+                    if (stableFrames >= _lockStableFrames)
+                    {
+                        candidate = stable;
+                        Debug.Log($"[DemoServeDirector] ④ 후보 포착 — {candidate.name}, " +
+                                  $"중앙 유지 {stableFrames}프레임. 접근해서 배지를 확인합니다.");
+                    }
+
+                    yield return null;
+                }
+            }
+            finally
+            {
+                _fsmDriver.EndRollout();
+                if (_policy.IsRunning)
+                {
+                    _policy.StopInference();
+                }
+                _movement.SetMoveInput(Vector2.zero);
+            }
+
+            onCandidate?.Invoke(candidate);
+        }
+
+        /// <summary>
+        /// ④-2단계: 후보에게 접근해 **읽을 수 있는 거리에서** 배지를 확인한다.
+        ///
+        /// 사람이 하는 방식과 같다 — 홀 건너편에서는 번호가 안 보이니 일단 가까이 가서 본다.
+        /// 접근 후 손님 정면으로 자세를 잡는 것까지가 조건이다(오늘 4/5를 낸 핸드오프 조건과 동일).
+        ///
+        /// 확인 구간에서는 <c>ActionsSuspended</c>로 **추론은 돌리되 행동만 멈춘다** — 판정을
+        /// 기다리는 동안 모델이 움직이면 구도가 무너져 판정 대상이 바뀐다(2026-08-07 ③번 문제).
+        /// </summary>
+        private IEnumerator ApproachAndVerifyBadge(
+            int targetOrderNumber,
+            Customer candidate,
+            Action<bool> onDone)
+        {
+            if (candidate == null || candidate.CurrentOrder == null ||
+                !TryGetSeatedCustomerSeat(candidate.CurrentOrder, out Seat seat))
+            {
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            Vector3 anchor = ResolveHandoffAnchor(seat, candidate);
+            bool arrived = false;
+            yield return NavigateTo(anchor, ok => arrived = ok);
+            if (!arrived)
+            {
+                Debug.LogWarning($"[DemoServeDirector] ④ 후보 접근 실패 — {candidate.name}");
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            // 배지가 화면 중앙에 오도록 자세를 잡는다.
+            FaceTowardHorizontal(candidate.transform.position);
+            _cameraRig.ExternalPitchControl = true;
+            _cameraRig.ApplyPitchDelta(-_handoffPitchDownDegrees - _cameraRig.PitchDegrees);
+
+            if (!_fsmDriver.TryBeginRollout(targetOrderNumber, out string error))
+            {
+                Debug.LogWarning($"[DemoServeDirector] ④ 검증 롤아웃 시작 실패 — {error}");
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            string verdict = "unclear";
+            try
+            {
+                _policy.StartInference();
+                float connectDeadline = Time.unscaledTime + _vlaConnectTimeoutSeconds;
+                while (!_policy.IsRunning && Time.unscaledTime < connectDeadline)
+                {
+                    yield return null;
+                }
+                if (!_policy.IsRunning)
+                {
+                    verdict = "vla_connect_failed";
+                    yield break;
+                }
+
+                // 판정만 받는다 — 행동을 적용하면 자세가 무너진다.
+                _policy.ActionsSuspended = true;
+
+                float verifyDeadline = Time.time + _badgeVerifySeconds;
+                while (Time.time < verifyDeadline)
+                {
+                    _fsmDriver.Tick(holdingServingTray: true);
+                    string instruction = _fsmDriver.CurrentInstruction ?? string.Empty;
+
+                    // NOT_CONFIRMED를 먼저 본다 — CONFIRMED는 그 문자열의 부분열이 아니지만
+                    // 순서를 명시해 의도를 남긴다("다른 번호가 확실히 보인다"가 더 강한 신호다).
+                    if (instruction.Contains(RESULT_NOT_CONFIRMED))
+                    {
+                        verdict = "not_confirmed";
+                        break;
+                    }
+                    if (instruction.Contains(RESULT_CONFIRMED))
+                    {
+                        verdict = "confirmed";
+                        break;
+                    }
+                    yield return null;
+                }
+            }
+            finally
+            {
+                Debug.Log($"[DemoServeDirector] ④ 배지 검증 — {candidate.name} → {verdict} " +
+                          $"(FSM=\"{_fsmDriver.CurrentInstruction}\")");
+                _fsmDriver.EndRollout();
+                if (_policy.IsRunning)
+                {
+                    _policy.StopInference();
+                }
+                _policy.ActionsSuspended = false;
+                _movement.SetMoveInput(Vector2.zero);
+            }
+
+            onDone?.Invoke(verdict == "confirmed");
+        }
+
+        /// <summary>
+        /// 관측 카메라 중앙선에 가장 가까운 대기 손님을 돌려준다 — ④ 타깃 탐색의 판정기.
+        ///
+        /// 본편 <c>ServingTray.FindAimedWaitingCustomer</c>와 같은 **각도 비교** 방식이다.
+        /// 손님 프리팹에 콜라이더가 없어 물리 레이캐스트가 통하지 않기 때문이다.
+        /// 다만 본편은 서빙 반경(2.5m) 안으로 제한하는데, 여기서는 **멀리 있는 손님을 식별**하는
+        /// 것이 목적이라 거리 제한을 두지 않는다. 본편 코드는 수정하지 않는다(프로젝트 관례).
+        ///
+        /// 게임이 손님을 고르는 것이 아니라 **모델이 조준한 것을 게임이 읽을 뿐**이다 —
+        /// 픽업의 <c>FindAimedItem</c>과 같은 구조다.
+        /// </summary>
+        /// <summary>
+        /// 배선대 모니터의 번호 텍스트 Transform을 돌려준다 — 판독 조준의 정확한 목표점.
+        /// <c>MonitorOrderDisplay</c>가 Awake에서 스크린 자식으로 만든 <c>TextMesh</c>다.
+        /// 모니터 루트가 아니라 텍스트를 겨눠야 한다 — 벽걸이라 루트를 겨누면 숫자가
+        /// 프레임 위쪽으로 벗어난다(2026-08-10 실측).
+        /// </summary>
+        private Transform ResolveOrderMonitorAimTarget()
+        {
+            MonitorOrderDisplay monitor = MonitorOrderDisplay.Instance;
+            if (monitor == null)
+            {
+                return null;
+            }
+
+            TextMesh text = monitor.GetComponentInChildren<TextMesh>(includeInactive: true);
+            return text != null ? text.transform : monitor.transform;
+        }
+
+        /// <summary>
+        /// 판독 시점에 모니터가 실제로 무엇을 표시 중인지 돌려준다 — 진단 전용.
+        /// 빈 문자열이면 <c>Clear()</c>가 호출된 상태(트레이를 집어간 뒤)라는 뜻이고,
+        /// 이 경우 판독 실패는 조준이나 해상도 문제가 아니라 **표시 자체가 없는 것**이다.
+        /// </summary>
+        private string ReadMonitorDisplayedText()
+        {
+            MonitorOrderDisplay monitor = MonitorOrderDisplay.Instance;
+            if (monitor == null)
+            {
+                return "(모니터 없음)";
+            }
+
+            TextMesh text = monitor.GetComponentInChildren<TextMesh>(includeInactive: true);
+            if (text == null)
+            {
+                return "(TextMesh 없음)";
+            }
+            return string.IsNullOrEmpty(text.text) ? "(빈 문자열 — 표시 꺼짐)" : text.text;
+        }
+
+        /// <summary>카메라 pitch를 목표 지점의 앙각에 맞춘다. ApplyPitchDelta는 위쪽이 양수다.</summary>
+        private void AimPitchToward(Vector3 worldPoint)
+        {
+            if (_cameraRig == null || _hintCamera == null)
+            {
+                return;
+            }
+
+            Vector3 delta = worldPoint - _hintCamera.transform.position;
+            float horizontal = new Vector2(delta.x, delta.z).magnitude;
+            if (horizontal < 0.01f)
+            {
+                return;
+            }
+
+            float desiredPitchUp = Mathf.Atan2(delta.y, horizontal) * Mathf.Rad2Deg;
+            _cameraRig.ExternalPitchControl = true;
+            _cameraRig.ApplyPitchDelta(desiredPitchUp - _cameraRig.PitchDegrees);
+        }
+
+        /// <summary>
+        /// 대기 손님 중 카메라 정면에 가장 가까운 각도(도)를 문턱 없이 돌려준다 — 탐색 진단 전용.
+        /// <see cref="FindAimedCustomer"/>는 문턱을 넘으면 null만 주므로 원인 분리가 안 된다.
+        /// 손님이 없으면 무한대를 돌려준다.
+        /// </summary>
+        private float GetNearestCustomerAngleDegrees()
+        {
+            if (_hintCamera == null)
+            {
+                return float.PositiveInfinity;
+            }
+
+            float best = float.PositiveInfinity;
+            Vector3 eye = _hintCamera.transform.position;
+            Vector3 forward = _hintCamera.transform.forward;
+
+            foreach (Customer customer in
+                     FindObjectsByType<Customer>(FindObjectsSortMode.None))
+            {
+                if (customer.State != CustomerState.WaitingForFood ||
+                    customer.CurrentOrder == null)
+                {
+                    continue;
+                }
+
+                Vector3 toCustomer =
+                    customer.transform.position + Vector3.up * _customerAimHeightMeters - eye;
+                if (toCustomer.sqrMagnitude < 0.0001f)
+                {
+                    continue;
+                }
+
+                float angle = Vector3.Angle(forward, toCustomer);
+                if (angle < best)
+                {
+                    best = angle;
+                }
+            }
+
+            return best;
+        }
+
+        private Customer FindAimedCustomer()
+        {
+            if (_hintCamera == null)
+            {
+                return null;
+            }
+
+            Customer best = null;
+            float bestAngle = _customerAimMaxAngleDegrees;
+            Vector3 eye = _hintCamera.transform.position;
+            Vector3 forward = _hintCamera.transform.forward;
+
+            foreach (Customer customer in
+                     FindObjectsByType<Customer>(FindObjectsSortMode.None))
+            {
+                // 음식을 기다리는 손님만 후보다 — 식사 중이거나 퇴장 중인 손님을 잠그면 헛돈다.
+                if (customer.State != CustomerState.WaitingForFood ||
+                    customer.CurrentOrder == null)
+                {
+                    continue;
+                }
+
+                // 조준 기준점은 발밑이 아니라 배지 높이 — 모델이 보는 것도 머리 위 배지다.
+                Vector3 aimPoint = customer.transform.position +
+                    Vector3.up * _customerAimHeightMeters;
+                Vector3 toCustomer = aimPoint - eye;
+                if (toCustomer.sqrMagnitude < 0.0001f)
+                {
+                    continue;
+                }
+
+                float angle = Vector3.Angle(forward, toCustomer);
+                if (angle < bestAngle)
+                {
+                    bestAngle = angle;
+                    best = customer;
+                }
+            }
+
+            return best;
+        }
+
+        /// <summary>
         /// 배선대 화면에서 주문 번호를 VLM으로 판독한다 (PRD §2.1: "N은 Qwen이 배선대 스크린을
         /// 카메라로 읽어 채운다"). 종전에는 <c>FindReadyTrayOnMat</c>이 게임 오브젝트에서 숫자를
         /// 직접 꺼냈다 — 그 경로를 대체하지 않고 **판독 주체만** 바꾼다.
@@ -1872,12 +2389,28 @@ namespace Scripts.ServeMode.Demo
                 yield break;
             }
 
-            // 판독 대상이 화면에 들어오도록 배선대를 향한다. 여기서 잡은 자세는 곧바로 픽업
-            // 시작 자세 로직이 덮어쓰므로 측정 조건에 영향을 주지 않는다.
-            GameObject servingMat = GameObject.Find(SERVING_MAT_NAME);
-            if (servingMat != null)
+            // 판독 대상(배선대 모니터)이 화면에 들어오도록 yaw와 **pitch를 함께** 맞춘다.
+            //
+            // 종전에는 ServingMat 쪽으로 yaw만 돌렸다. 모니터는 벽에 높이 걸려 있어 수평 시선으로는
+            // 화면 위쪽이 프레임 밖으로 잘리고, 숫자는 그 잘린 영역에 있다 — 저장된 프레임에서
+            // 확인했다(2026-08-10: 모니터 하단 테두리만 보이고 화면은 어둡게 나옴).
+            // VLM이 "모니터는 보이는데 화면이 비어 있다"고 한 것은 정확한 관찰이었다.
+            // 8/07의 ②번(핸드오프 pitch 10°로 배지가 상단으로 벗어남)과 같은 유형의 결함이다.
+            //
+            // 여기서 잡은 자세는 곧바로 픽업 시작 자세 로직이 덮어쓰므로 측정 조건에 영향이 없다.
+            Transform aimTarget = ResolveOrderMonitorAimTarget();
+            if (aimTarget != null)
             {
-                FaceTowardHorizontal(servingMat.transform.position);
+                FaceTowardHorizontal(aimTarget.position);
+                AimPitchToward(aimTarget.position);
+            }
+            else
+            {
+                GameObject servingMat = GameObject.Find(SERVING_MAT_NAME);
+                if (servingMat != null)
+                {
+                    FaceTowardHorizontal(servingMat.transform.position);
+                }
             }
 
             while (attempts < Mathf.Max(1, _vlmReadAttempts) && readNumber == 0)
@@ -1904,8 +2437,11 @@ namespace Scripts.ServeMode.Demo
                     readNumber = decision.ReadOrderNumber;
                 }
 
+                // 모니터의 실제 표시값을 함께 찍는다 — 판독 실패가 "안 보여서"인지
+                // "애초에 표시가 꺼져 있어서"인지 이 한 줄로 갈린다.
                 Debug.Log($"[DemoServeDirector] 배선대 판독 {attempts}회차 — " +
                           $"번호={(readNumber > 0 ? readNumber.ToString() : "판독실패")}, " +
+                          $"모니터표시=\"{ReadMonitorDisplayedText()}\", " +
                           $"사유={(decision != null ? decision.Reason : "응답 없음(타임아웃)")}");
             }
 

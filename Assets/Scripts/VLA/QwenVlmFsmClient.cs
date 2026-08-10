@@ -130,6 +130,15 @@ namespace Scripts.VLA
         // 저장된 프레임의 배지가 **관측 규격(네모·확대·게이지 없음)**인지 눈으로 확인해야 한다.
         // 파일 저장은 API 토큰을 쓰지 않는다 — 어차피 나가는 호출의 이미지를 디스크에 복사할 뿐이다.
         // 배지 렌더링 결함을 잡은 뒤 다시 OFF (2026-08-07). 필요할 때만 켤 것.
+        //
+        // 다시 ON (2026-08-10): 배선대 번호 판독이 0/15인 원인을 가른다. VLM은 화면을 보고도
+        // 'monitor shows green vertical bar only'라고만 답했다. 저장된 프레임에서
+        // **사람 눈에 숫자가 읽히는가**가 갈림길이다:
+        //   읽힌다   → 프롬프트 문제 (맥락 부족) — 프롬프트 보강으로 해결 가능
+        //   안 읽힌다 → 해상도·글자 크기 문제 — 프롬프트로는 불가, 512×288 상향 필요
+        // 확인 완료 후 다시 OFF (2026-08-10). 결론: 모니터가 화면 상단으로 잘려 픽셀이
+        // 들어오지 않았다(표시 자체는 켜져 있었다 — 로그의 모니터표시="1"로 확인).
+        // 조준 pitch 수정 + 프롬프트 맥락 보강으로 3/3 판독 성공.
         [SerializeField] private bool _debugDumpFrames;
         [SerializeField] private int _debugDumpFrameLimit = 20;
         private int _debugDumpCount;
@@ -708,14 +717,27 @@ namespace Scripts.VLA
         {
             return
                 "You are the vision module of a restaurant robot. This is the unmodified " +
-                "first-person frame used by its action model. The robot is standing at the " +
-                "serving counter. Read the order number shown on the counter monitor or on the " +
-                "order tag of the tray that is ready on the mat. " +
-                "Report a number only when you can read it with certainty. " +
-                "If nothing is legible, or several conflicting numbers are visible, " +
-                "report order_number=0. Never guess. " +
+                "first-person frame used by its action model. " +
+                // 맥락 ①: 사진이 아니라 게임 렌더다. 사진 기준의 선명도를 기대하지 않게 한다.
+                "This is a rendered 3D game frame, not a photograph. " +
+                // 맥락 ②: 어디에 무엇이 어떤 모습으로 나오는지 알려준다. 실측에서 모델은
+                // 화면을 보고도 'green vertical bar'로만 묘사했다 — 그것이 글자라는 사전
+                // 지식이 없으면 숫자로 해석할 근거가 없다.
+                "The robot is standing at the serving counter. A wall-mounted monitor above " +
+                "the counter displays the order number as bright text on a dark screen. " +
+                // 맥락 ③: 후보 공간을 좁힌다. '1'은 세로 획 하나라 막대와 형태가 같다.
+                "The number is a single digit from 1 to 9. A '1' appears as a single " +
+                "vertical stroke, which can look like a plain bar at this resolution. " +
+                // 맥락 ④: 저해상도를 정상으로 알리고, 형태 기반 판단을 허용한다.
+                "The frame is low resolution by design; identify the digit from its overall " +
+                "shape rather than from crisp edges. " +
+                // 추측 금지는 유지한다 — 오독이 곧 오배달이다. 다만 '형태로 식별 가능하면
+                // 보고하라'로 완화해, 정보를 보고도 규칙 때문에 0을 내는 경우를 줄인다.
+                "Report the digit when you can identify its shape. If the screen is blank, " +
+                "off, not visible, or shows no text-like mark at all, report order_number=0. " +
+                "Do not invent a number that you cannot see. " +
                 "Return JSON only: {\"order_number\":<integer>,\"confidence\":<0..1>," +
-                "\"reason\":\"<short explanation>\"}";
+                "\"reason\":\"<short explanation of what you see on the monitor>\"}";
         }
 
         private static string BuildServePrompt(int targetOrderNumber, VlmServePhase phase)

@@ -29,8 +29,18 @@ namespace Scripts.ServeMode.Demo
         // 않고(완주 시점에만 저장) ② 끊긴 뒤 판들은 VLM이 죽은 채 돌아 무효 데이터가 섞인다.
         // **완주하는 15판이 끊기는 30판보다 낫다.**
         // 15 → 5 (2026-08-10): 탐색 실측 스모크. 조건이 바뀌었으므로 앞선 15판과 합산 불가.
-        // 쓸 만하면 판수를 늘려 본배치를 돈다.
-        [SerializeField] private int _cycles = 5;
+        // 5 → 15 (2026-08-10): 탐색을 끄고 발표용 구성이 확정됐으므로 본배치 판수로 되돌린다.
+        // 15 → 50 (2026-08-10): 발표용 확정 수치. 근거 셋 —
+        //   ① 팀 기준이 "조건 비교는 조건당 50판 이상"(HANDOFF 5절)
+        //   ② 비교 대상 오라클이 46/50이라 같은 n으로 맞춰야 비교가 대칭이 된다
+        //   ③ 8/06에 50판 배치를 완주한 전례가 있다(demo_rehearsal_50회_20260806_201439.json)
+        // n=15는 80% 기준 신뢰구간 폭이 38%p로 너무 넓다(50판이면 22%p).
+        //
+        // 50 유지 (2026-08-10, 사용자 결정): 무료 토큰 잔량은 479.54K이고 사이클당 약 31K이므로
+        // **15판 안팎에서 소진된다.** 그 뒤 판들은 VLM이 죽은 채 돌아 무효이고, 완주하지 못하므로
+        // JSON 리포트도 저장되지 않는다. 다만 사이클별 결과는 콘솔 로그에 남으므로,
+        // **토큰 소진 시점을 로그에서 찾아 그 앞 구간만 수동 집계**한다.
+        [SerializeField] private int _cycles = 50;
 
         [Tooltip("사이클마다 소환할 손님 수 — 데모 실전 무대 구성과 동일하게 잰다.")]
         // 5→3 (2026-08-03): 5명 밀집은 스트레스 조건이었다 — 조준 혼선(오배달)의 지배 요인이
@@ -189,6 +199,21 @@ namespace Scripts.ServeMode.Demo
                 int misread = readAttempted - readMatched - readFailed;
                 sb.AppendLine($"배선대 판독: {readMatched}/{readAttempted} " +
                               $"(미판독 {readFailed}, 오독 {misread})");
+            }
+
+            // ④ 타깃 탐색도 별도 지표다. "못 찾음"과 "엉뚱한 손님을 잠금"은 원인이 달라
+            // (전자는 탐색·판독 실패, 후자는 배지 오판) 한 숫자로 묶으면 진단이 불가능해진다.
+            int lockedCount = 0, lockCorrect = 0;
+            foreach (var r in results)
+            {
+                if (r.targetLocked) lockedCount++;
+                if (r.targetLockCorrect) lockCorrect++;
+            }
+            int searchFailed = results.Count - lockedCount;
+            if (lockedCount > 0 || searchFailed > 0)
+            {
+                sb.AppendLine($"타깃 탐색: 잠금 {lockedCount}/{results.Count} " +
+                              $"(정확 {lockCorrect}, 오잠금 {lockedCount - lockCorrect}, 미발견 {searchFailed})");
             }
             foreach (var kv in byStrategy)
             {

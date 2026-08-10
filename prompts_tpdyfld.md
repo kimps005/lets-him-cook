@@ -2374,3 +2374,64 @@
   - Shelf_Dessert 라벨 4개(새우·치킨·쿠키·브라우니), ShelfUnlockGate 부착됨
   - companyName/productName = TeamMechu/Lets_Him_Cook, 콘솔 에러 0
 - **재발 방지 메모**: 씬(.unity)은 텍스트 병합이 사실상 불가능하므로(팀 규칙 6-5) 머지 충돌 시 한쪽을 통째로 선택하게 된다. Maps.unity를 여러 명이 동시 작업하지 않도록 사전 공지하고, 머지 후에는 작업분 생존 여부를 확인할 것
+
+### 🕒 [2026-08-07 18:20] - 세이브 슬롯 전량 삭제 (완전 초기화)
+- **변경 목적**: "다 치워버려" 지시의 범위에 본인 세이브도 포함됨을 확인 → 4슬롯 전부 삭제해 이어하기가 비어 있는 상태로 초기화
+- **수정/추가된 파일**: 없음 (코드 변경 없음 — 저장 데이터만 삭제)
+- **세부 변경점**:
+  - 삭제된 세이브(기록용): 슬롯1 2일차/$40, 슬롯2 8일차/$50/방JSON 480자, 슬롯3 3일차/$50, 슬롯4 3일차/$50
+  - `TeamMechu/Lets_Him_Cook`의 `save_slot*` 파일 4개 삭제, SaveManager 읽기 캐시도 함께 무효화
+  - 플레이 검증: `AnySave()=false`, 이어하기 패널 4칸 모두 "빈 슬롯" + 회색 비활성, 새 게임 패널 4칸 모두 "빈 슬롯" + 선택 가능(의도된 차이). 콘솔 에러 0
+
+---
+
+## 📌 31단계: 플레이 피드백 9건 일괄 수정 (번호표·인내심·정산·안내 UI·튜토리얼)
+
+**사용자 지시 프롬프트 원문**
+
+> 주문이 들어온 후에 트레이를 놔야 번호 입력 됨. 그 전에 둬서 만들면 틀린 주문이라 뜨는데 임시로 트레이 번호 지정 되고 플레이어가 바꾸지 않는 이상은 그 번호로 고정.
+> 인내심 게이지가 채워지는 방식이 아니라 줄어드는 방식으로 바꾸기
+> 매출에서 직원 일급이랑 일세 뺐는데 잔액이 계산이 잘못 되어있음.
+> 1. 메인메뉴 시작화면에서 글자가 다 보임(재료 글자 같은 거) 안 보이게 수정.
+> 3. 장사 끝나고 안내가 없음 화면 중앙에 뭘 하라고 안내가 필요 내일 장사를 위해 재고를 신청하세요 이런식으로 화면 팝업 뜨게 하고, 컴퓨터 깜빡깜빡 뜨게 하기. 그리고 상호 작용 할 수 있는 것마다 플레이어가 쉽게 알아볼 수 있도록 누를 키가 뜨게 하기.
+> 5. 집 밖으로 나가시겠습니까 Y,n 나 마우스로도 클릭할 수 있게 하기.
+> 오픈 준비 시간에 f8을 눌러 빨리 오픈하기 팝업 위에 작게 떠있게 하기.
+> 퇴근하고 집 들어왔는데 시간이 오전 8시라고 뜸. -> 집 들어왔을때도 계속 시간 흘러야할듯? 계속 흐르다가 오전 8시 되면 멈추기 or 침대에서 자고 일어나면 오전 8시로 되어있기
+> 1일차에 튜토리얼 형식으로 창고의 재료들을 재료 보관함으로 옮겨보세요 같은 식의 팝업 뜨게하기(고기나 구워야할 것들, 튀겨야할것들, 썰어야할것들은 굽고, 썰고, 튀기라고 따로 안내.) 감자튀김 같은것도 튀기면 히터로 옮기라, 히터에서 F를 눌러서 포장해라 라는 식으로도 뜨게 하고, 트레이에 담아라 같은것도 하나하나 다 튜토리얼 식으로 설명 팝업 뜨게 하고 재료가 깜빡깜빡 불빛이 들어오게하기.
+
+**아키텍처 의사결정(ADR)**
+
+- **ADR-1 (트레이 번호 — 이벤트 대기)**: 주문 0건 상태에서 배정에 실패하면 `NUMBER_NONE`으로 방치하던 것을 `OrderManager.OrderCreated` **구독 대기 상태**로 바꿨다. 폴링 대신 이벤트를 쓴 이유는 주문 접수가 저빈도 이산 사건이기 때문. 플레이어 입력 확정 여부(`_numberSetByPlayer`)를 별도 플래그로 두어 "자동 배정 < 수동 입력" 우선순위를 코드로 못박았다.
+- **ADR-2 (정산서 — 회계 항등식 역산)**: 낮 지출(재료 신청·가구 구매)을 집계하려면 `SupplyKiosk`/`RoomShopUI`/`RoomDecor` 세 곳의 결제 지점에 집계 호출을 심어야 했다. 대신 `시작잔액 + 매출 − 구매 − 도난 − 일급 − 일세 = 현재잔액` 항등식에서 구매액을 **역산**했다. 지출 경로가 늘어도 정산 코드가 따라갈 필요가 없어 결합도가 낮다(`DailyStats.StartBalance` 하나만 추가).
+- **ADR-3 (튜토리얼 — 관찰형 FSM)**: 각 단계 완료를 스테이션 콜백이 아니라 **산출물 이름 규약**(`Cooked_`/`Sliced_`/`Fried_`/`Packed_`) 폴링(0.3초)으로 판정했다. 조리 파이프라인 코드를 한 줄도 건드리지 않고 단계 진행이 가능해진다. 대상 수가 수십 개라 O(n) 선형 탐색 비용은 무시할 수준.
+- **ADR-4 (안내 UI 설치 — 씬 게이팅 부트스트랩)**: `.unity` 병합 불가 문제(팀 규칙 6-5)와 **관측 프레임 오염 방지**(vla_spec §1.1)를 동시에 해결하기 위해, 씬 파일을 고치지 않고 `[RuntimeInitializeOnLoadMethod]` + `sceneLoaded`로 본편 씬(`Maps`)에만 안내 컴포넌트를 설치한다. ServeMode/AI_Maps에는 절대 들어가지 않는다.
+- **ADR-5 (깜빡임 공용화 — DRY)**: 키오스크 안내와 튜토리얼 대상 강조가 같은 요구라 `BlinkHighlight` 하나로 묶었다. `Player_PickupHighlighter`의 재질 인스턴스 규약(공유 머티리얼 불변 + 명시적 Destroy)을 그대로 승계한다.
+- **ADR-6 (집 안 시계)**: 사용자가 제시한 두 안이 서로 다른 설계라 확인 후 "마감 후엔 방에서도 시계가 흐름"을 채택. 마감 **전** 낮 방문은 기존대로 정지시킨다 — 방 구경하다 영업시간을 통째로 날리는 것을 막기 위함이다.
+
+### 🕒 [2026-08-07 18:50] - 플레이 피드백 9건 일괄 수정
+- **변경 목적**: 위 9개 항목의 버그 수정 및 신규 안내/튜토리얼 시스템 구축
+- **수정/추가된 파일**:
+  - [TrayOrderTag.cs](file:///C:/mainproject/Assets/Scripts/TrayOrderTag.cs) (수정 — 선배치 트레이의 번호 대기)
+  - [CustomerStatusUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/CustomerStatusUI.cs) (수정 — 인내심 게이지 감소형)
+  - [DailyStats.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/DailyStats.cs) (수정 — StartBalance 추가)
+  - [Home_Entrance.cs](file:///C:/mainproject/Assets/Scripts/Home_Entrance.cs) (수정 — 정산서 회계 열, 나가기 버튼, 마감 후 시계)
+  - [MainMenuBackgroundLoader.cs](file:///C:/mainproject/Assets/Scripts/Camera/MainMenuBackgroundLoader.cs) (수정 — 배경 월드 글자 숨김)
+  - [OpenCloseAnnounceUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/OpenCloseAnnounceUI.cs) (수정 — 마감 부제)
+  - [SupplyKiosk.cs](file:///C:/mainproject/Assets/Scripts/SupplyKiosk.cs) (수정 — 깜빡임, Instance/HasPendingOrder)
+  - [BlinkHighlight.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/BlinkHighlight.cs) (신규 — 공용 에미션 깜빡임)
+  - [InteractionPromptUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/InteractionPromptUI.cs) (신규 — 조준 대상 키 안내)
+  - [GuidePopupUI.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GuidePopupUI.cs) (신규 — 상시 안내 팝업 + 작은 힌트 줄)
+  - [TutorialManager.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/TutorialManager.cs) (신규 — 1일차 7단계 튜토리얼)
+  - [GameplayGuideBootstrap.cs](file:///C:/mainproject/Assets/_Project/Scripts/Gameplay/GameplayGuideBootstrap.cs) (신규 — Maps 씬 전용 설치)
+- **세부 변경점**:
+  - **번호표**: `StartAwaitingOrder`/`StopAwaitingOrder`/`HandleOrderCreated` 추가. 반납·배선대 진입·파괴 시 반드시 구독 해제(파괴 인스턴스 호출 방지)
+  - **인내심**: `fillAmount = 1f - patience` → `= patience`, 그라데이션 링 스프라이트 폐기 후 단색 링 + HSV 보간(0=빨강 ↔ 1/3=초록). 고아가 된 `GetGradientRingSprite`/gradient 분기 제거
+  - **정산서**: `시작 잔액` / `재료·물품 구매(-)` 두 줄 추가로 뺄셈 열이 실제로 맞아떨어짐. 구매액 ≤ 0.005면 줄 생략
+  - **메인메뉴**: 배경 씬엔 `WorldTextOcclusion`이 없어 TextMesh가 ZTest Always로 벽을 뚫고 렌더되던 것이 원인. Additive 로드 후 2프레임에 걸쳐 렌더러 off (스테이션 Start의 지연 라벨 생성 대응)
+  - **마감 안내**: `CLOSED!` 부제(3.5초) + `GuidePopupUI` 상시 안내 + 키오스크 깜빡임 — 셋 다 "신청 완료" 시 동시에 해제
+  - **키 안내**: 조준 대상별 문구(줍기/굽기/썰기/튀기기/포장/조립/트레이/재료통/신청/택배/번호입력/버리기). 판별 우선순위를 실제 F 처리 순서(Player_ItemPickup 선점)와 일치시켜 안내와 동작이 어긋나지 않게 함
+  - **나가기 확인창**: Button + GraphicRaycaster + EventSystem, 커서 해제/이동 잠금(재료 신청 UI와 동일 규약). Y/N 키 병행 유지
+  - **시계**: 마감 후 방 입장 시 `SetClockPaused` 미호출 + 매장 프리즈 생략. 방 안에서 자정을 맞으면 노숙 도난 15%는 미적용(제 집이므로)
+  - **튜토리얼**: 창고→보관함 / 굽기 / 썰기 / 튀기기 / 히터 포장 / 트레이 배치+번호 / 트레이 적재 7단계, 각 단계 대상 설비 깜빡임. 1일차에만 진행하며 마감 안내가 우선순위를 가짐
+  - **F8 힌트**: 준비 단계(08~10시) 동안 팝업 바로 위에 상시 표시
+  - 컴파일 검증: `refresh_unity(force, compile)` 후 콘솔 에러/경고 0

@@ -20,6 +20,12 @@ namespace Gameplay
         /// <summary>오늘 벌어들인 매출($).</summary>
         public static float Revenue { get; private set; }
 
+        /// <summary>
+        /// 오늘 아침을 시작할 때의 보유 현금($) — 전날에서 이월된 잔액.
+        /// 정산서가 "시작 잔액 + 매출 - 지출 = 잔액" 뺄셈 열을 실제로 맞추기 위해 필요하다.
+        /// </summary>
+        public static float StartBalance { get; private set; }
+
         public static void AddCustomer()
         {
             CustomerCount++;
@@ -45,13 +51,17 @@ namespace Gameplay
             Revenue += amount;
         }
 
-        /// <summary>새 하루를 시작하며 모든 집계를 0으로 되돌린다.</summary>
+        /// <summary>
+        /// 새 하루를 시작하며 모든 집계를 0으로 되돌리고, 그 시점의 잔액을 이월 잔액으로 기록한다.
+        /// (취침 정산은 일급·일세를 차감한 "뒤에" 이 함수를 부르므로 다음날 시작 잔액이 정확히 잡힌다)
+        /// </summary>
         public static void ResetDay()
         {
             CustomerCount = 0;
             CompletedOrderCount = 0;
             FailedOrderCount = 0;
             Revenue = 0f;
+            StartBalance = MoneyManager.Balance;
         }
 
         // 에디터에서 도메인 리로드를 꺼둔 경우에도 플레이를 시작할 때마다

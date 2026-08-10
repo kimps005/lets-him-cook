@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using Gameplay;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace Scripts
@@ -309,9 +310,11 @@ namespace Scripts
         }
 
         /// <summary>
-        /// 낮 방문 시퀀스: 취침 없이 방으로 들어간다 (짧은 암전 → 방 안 이동 → 밝아짐).
-        /// 방 안에 있는 동안 시계를 멈춘다 — 아침 방과 같은 규약이며, 문으로 나갈 때
-        /// (LeaveRoomRoutine) 재개된다. 단, 홀의 손님 진행(인내심 등)은 실시간이라 계속 흐른다.
+        /// 방 입장 시퀀스: 취침 없이 방으로 들어간다 (짧은 암전 → 방 안 이동 → 밝아짐).
+        /// 마감(18시) 전 낮 방문이면 방에 있는 동안 시계와 매장을 함께 멈춘다 —
+        /// 방을 구경하는 사이에 영업시간이 통째로 날아가지 않게 하기 위함이다.
+        /// 마감 후 퇴근 방문이면 시계를 멈추지 않는다: 밤 시간은 계속 흘러야 하며
+        /// (침대에서 자야 다음날 08:00), 그대로 두면 "집에 들어오자마자 시간이 얼어버리는" 문제가 된다.
         /// </summary>
         private IEnumerator VisitRoomRoutine()
         {
@@ -322,14 +325,20 @@ namespace Scripts
                 _movement.enabled = false;
             }
 
-            if (Gameplay.TimeManager.Instance != null)
-            {
-                Gameplay.TimeManager.Instance.SetClockPaused(true);
-            }
+            bool isAfterClosing = Gameplay.TimeManager.Instance != null
+                                  && Gameplay.TimeManager.Instance.Phase == Gameplay.DayPhase.Closed;
 
-            // 방에 있는 동안 매장도 함께 얼린다 — 시계만 멈추면 손님 인내심·쥐 도주는
-            // 실시간으로 계속 흘러 "방에 들어갔다 나왔더니 다 망해 있는" 불합리가 생긴다
-            SetStoreActorsFrozen(true);
+            if (!isAfterClosing)
+            {
+                if (Gameplay.TimeManager.Instance != null)
+                {
+                    Gameplay.TimeManager.Instance.SetClockPaused(true);
+                }
+
+                // 낮 방문 한정: 시계만 멈추면 손님 인내심·쥐 도주는 실시간으로 계속 흘러
+                // "방에 들어갔다 나왔더니 다 망해 있는" 불합리가 생기므로 매장도 함께 얼린다
+                SetStoreActorsFrozen(true);
+            }
 
             yield return FadeRoutine(0f, 1f);
             TeleportPlayer(_roomSpawnPoint);
@@ -404,7 +413,9 @@ namespace Scripts
 
         /// <summary>
         /// "집 밖으로 나가시겠습니까?" 확인 팝업을 띄운다.
-        /// 실수로 하루를 시작해 버리는 일이 없도록 예를 눌러야만 나간다 (Y/F = 예, N/Esc = 아니오).
+        /// 실수로 하루를 시작해 버리는 일이 없도록 예를 눌러야만 나간다.
+        /// 키보드(Y = 예, N/Esc = 아니오)와 마우스 클릭을 모두 받으며, 열려 있는 동안에는
+        /// 커서를 풀고 이동/시점 조작을 잠근다 (재료 신청 UI와 동일 규약).
         /// </summary>
         private void ShowExitConfirm()
         {
@@ -412,6 +423,8 @@ namespace Scripts
             {
                 return;
             }
+
+            EnsureEventSystem();
 
             if (_font == null)
             {
@@ -428,24 +441,44 @@ namespace Scripts
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.matchWidthOrHeight = 0.5f;
+            canvasGo.AddComponent<GraphicRaycaster>(); // 버튼 클릭 판정에 필요
 
             var canvasRect = _exitConfirmCanvas.transform as RectTransform;
-            RectTransform box = CreateRect("Box", canvasRect, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560f, 220f));
+            RectTransform box = CreateRect("Box", canvasRect, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560f, 240f));
             box.gameObject.AddComponent<Image>().color = new Color(0.12f, 0.13f, 0.16f, 0.96f);
 
             CreateText(box, "집 밖으로 나가시겠습니까?", 32, FontStyle.Bold, new Color(0.94f, 0.94f, 0.96f),
-                new Vector2(0f, -70f), new Vector2(500f, 44f), TextAnchor.MiddleCenter);
-            CreateText(box, "[Y] 예        [N] 아니오", 26, FontStyle.Normal, new Color(0.66f, 0.70f, 0.76f),
-                new Vector2(0f, -140f), new Vector2(500f, 36f), TextAnchor.MiddleCenter);
+                new Vector2(0f, -72f), new Vector2(500f, 44f), TextAnchor.MiddleCenter);
+
+            // 마우스로도 고를 수 있도록 실제 버튼을 둔다 — 키보드(Y/N)는 그대로 병행 지원한다
+            CreateConfirmButton(box, "예 (Y)", new Vector2(-110f, -160f), new Color(0.24f, 0.46f, 0.30f), ConfirmExit);
+            CreateConfirmButton(box, "아니오 (N)", new Vector2(110f, -160f), new Color(0.34f, 0.24f, 0.26f), CloseExitConfirm);
+
+            SetPlayerControlLocked(true);
         }
 
-        /// <summary>확인 팝업이 떠 있는 동안의 입력 처리 — 예/아니오만 받는다.</summary>
+        /// <summary>확인 팝업의 버튼 하나(색 박스 + 가운데 글자 + 클릭 처리)를 만든다.</summary>
+        private void CreateConfirmButton(RectTransform parent, string label, Vector2 position, Color color, UnityEngine.Events.UnityAction onClick)
+        {
+            RectTransform buttonRect = CreateRect("Button_" + label, parent, new Vector2(0.5f, 1f), position, new Vector2(180f, 56f));
+            Image background = buttonRect.gameObject.AddComponent<Image>();
+            background.color = color;
+
+            Button button = buttonRect.gameObject.AddComponent<Button>();
+            button.targetGraphic = background; // 런타임 생성 버튼은 타겟을 직접 지정해야 hover 틴트가 동작한다
+            button.onClick.AddListener(onClick);
+
+            // CreateText는 부모 상단 앵커 기준이라, 버튼 높이의 절반만큼 내려야 글자가 정중앙에 온다
+            CreateText(buttonRect, label, 26, FontStyle.Bold, new Color(0.96f, 0.96f, 0.98f),
+                new Vector2(0f, -28f), new Vector2(180f, 40f), TextAnchor.MiddleCenter);
+        }
+
+        /// <summary>확인 팝업이 떠 있는 동안의 입력 처리 — 키보드 예/아니오만 받는다 (클릭은 버튼이 처리).</summary>
         private void UpdateExitConfirm()
         {
             if (Input.GetKeyDown(KeyCode.Y))
             {
-                CloseExitConfirm();
-                StartCoroutine(LeaveRoomRoutine());
+                ConfirmExit();
             }
             else if (Input.GetKeyDown(KeyCode.N) || Input.GetKeyDown(KeyCode.Escape))
             {
@@ -453,12 +486,45 @@ namespace Scripts
             }
         }
 
+        /// <summary>"예" 선택 — 팝업을 닫고 방을 나가는 연출을 시작한다. (버튼/Y 키 공용 진입점)</summary>
+        private void ConfirmExit()
+        {
+            CloseExitConfirm();
+            StartCoroutine(LeaveRoomRoutine());
+        }
+
         private void CloseExitConfirm()
         {
-            if (_exitConfirmCanvas != null)
+            if (_exitConfirmCanvas == null)
             {
-                Destroy(_exitConfirmCanvas.gameObject);
-                _exitConfirmCanvas = null;
+                return;
+            }
+
+            Destroy(_exitConfirmCanvas.gameObject);
+            _exitConfirmCanvas = null;
+            SetPlayerControlLocked(false);
+        }
+
+        /// <summary>uGUI 버튼 클릭에 필요한 EventSystem이 씬에 없으면 만든다 (재료 신청 UI와 동일 규약).</summary>
+        private static void EnsureEventSystem()
+        {
+            if (FindFirstObjectByType<EventSystem>() == null)
+            {
+                var eventSystemGo = new GameObject("EventSystem");
+                eventSystemGo.AddComponent<EventSystem>();
+                eventSystemGo.AddComponent<StandaloneInputModule>();
+            }
+        }
+
+        /// <summary>확인 팝업이 떠 있는 동안 커서를 풀고 이동/시점 조작을 잠근다.</summary>
+        private void SetPlayerControlLocked(bool locked)
+        {
+            Cursor.lockState = locked ? CursorLockMode.None : CursorLockMode.Locked;
+            Cursor.visible = locked;
+
+            if (_movement != null)
+            {
+                _movement.enabled = !locked;
             }
         }
 
@@ -606,8 +672,9 @@ namespace Scripts
 
             // 노숙한 날은 잠든 사이 보유 현금의 15%를 도둑맞는다. 정산서 조립 "전"에 차감해야
             // 정산서가 도난액을 인쇄할 수 있고, 이어지는 자동 저장에도 반영된다.
+            // 방 안에서 자정을 맞은 경우는 길이 아니라 제 집이므로 도난은 없다 (그대로 잠들 뿐).
             _stolenAmount = 0f;
-            if (forcedByMidnight)
+            if (forcedByMidnight && !_isInRoom)
             {
                 // Mathf.Round는 .5에서 짝수로 반올림(banker's rounding)하므로 사사오입을 직접 계산한다
                 // (잔액 $5의 15%인 0.75는 $1, $4의 15%인 0.6은 $1로 올림)
@@ -924,12 +991,29 @@ namespace Scripts
             AddRevealItem(CreateText(panel, dots, 22, FontStyle.Normal, faint,
                 new Vector2(0f, TakeRow(ref cursor, 16f, DOTS_HEIGHT)), new Vector2(PANEL_WIDTH - 80f, DOTS_HEIGHT), TextAnchor.MiddleCenter));
 
+            // 회계 열의 첫 줄 — 어제에서 이월된 잔액. 이 줄이 없으면 "매출 - 일급 - 일세"와
+            // 맨 아래 잔액(지갑 총액)이 맞지 않아 계산이 틀린 것처럼 보인다.
+            AddRevealItem(CreateStatRow(panel, "시작 잔액", $"${DailyStats.StartBalance:0.##}",
+                TakeRow(ref cursor, 22f, ROW_HEIGHT), ink, false));
+
             // 매출 줄: 0에서 시작해 RevealSummaryRoutine이 실제 값까지 다라락 올린다
             _revenueTarget = DailyStats.Revenue;
-            RectTransform revenueRow = CreateStatRow(panel, "오늘 매출", "$0", TakeRow(ref cursor, 22f, ROW_HEIGHT), ink, true);
+            RectTransform revenueRow = CreateStatRow(panel, "오늘 매출", "$0", TakeRow(ref cursor, 10f, ROW_HEIGHT), ink, true);
             _revenueRow = revenueRow.gameObject;
             _revenueValueText = revenueRow.Find("Value").GetComponent<Text>();
             AddRevealItem(revenueRow);
+
+            // 낮 동안 쓴 돈(재료 신청·가구 구매)은 지갑에서 이미 빠져나갔지만 정산서에는 항목이 없어,
+            // 열의 합이 맞지 않는 원인이었다. 개별 지출을 따로 집계하는 대신 회계 항등식으로 역산한다:
+            //   시작 잔액 + 매출 - 구매 - 도난 - 일급 - 일세 = 현재 잔액
+            // 이렇게 하면 새로운 지출 경로가 생겨도 집계 코드를 손대지 않아도 열이 항상 맞는다.
+            float purchaseAmount = DailyStats.StartBalance + DailyStats.Revenue
+                                   - _stolenAmount - _wageAmount - _rentAmount - MoneyManager.Balance;
+            if (purchaseAmount > 0.005f)
+            {
+                AddRevealItem(CreateStatRow(panel, "재료·물품 구매", $"-${purchaseAmount:0.##}",
+                    TakeRow(ref cursor, 10f, ROW_HEIGHT), expense, false));
+            }
 
             // 매출 아래로 차감 항목을 붉은 잉크로 인쇄한다 —
             // 돈이 이유 없이 줄어든 것처럼 보이지 않도록 플레이어에게 사유를 알린다

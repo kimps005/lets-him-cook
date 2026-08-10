@@ -5,8 +5,9 @@ namespace Gameplay
 {
     /// <summary>
     /// 손님 머리 위 상태 표시 담당 — 어두운 배지 안에 원형 인내심 게이지, 게이지 안에 주문번호.
-    /// 게이지는 왼쪽(초록)에서 시작해 위를 지나 오른쪽(빨강)으로 호 자체가 차오르는 방식이며
-    /// (바늘 없음), 인내심이 소모될수록 채워진다. 화나서 퇴장 중에는 붉은 화남 표시(!!)를 띄운다.
+    /// 게이지는 처음에 링 전체가 가득 찬 상태로 시작해 인내심이 소모될수록 호가 줄어들며(바늘 없음),
+    /// 남은 인내심에 따라 색이 초록 → 노랑 → 빨강으로 변해 급한 정도를 한눈에 알린다.
+    /// 화나서 퇴장 중에는 붉은 화남 표시(!!)를 띄운다.
     /// 월드 스페이스 캔버스를 코드로 조립하며, 매 프레임 Customer 상태를 폴링해 갱신한다.
     /// </summary>
     [RequireComponent(typeof(Customer))]
@@ -30,9 +31,12 @@ namespace Gameplay
         [SerializeField] private float _aiObservationNumberScale = 1.6f;
 
         // 게이지 링/화남 마크 스프라이트 캐시 — 모든 손님이 공유한다 (각 1회 생성)
-        private static Sprite _gradientRingSprite;
         private static Sprite _trackRingSprite;
         private static Sprite _angerMarkSprite;
+
+        // 남은 인내심 → 게이지 색 (0 = 빨강, 1/3 = 초록). 사이 구간은 자연히 노랑을 지난다
+        private const float GAUGE_HUE_EMPTY = 0f;
+        private const float GAUGE_HUE_FULL = 1f / 3f;
 
         private Customer _customer;
         private Transform _canvasRoot;
@@ -113,8 +117,10 @@ namespace Gameplay
             // 불만 상태(기본 대기 초과/오답 서빙 직후)면 배지를 붉게 물들인다 (기획서 §5-④)
             _numberBadgeBackground.color = _customer.IsGrumbling ? _badgeGrumbleColor : _badgeNormalColor;
 
-            // 인내심이 소모될수록 게이지 호가 차오른다 — 초록(왼쪽)에서 빨강(오른쪽) 방향
-            _gaugeFill.fillAmount = 1f - _customer.PatienceNormalized;
+            // 인내심이 소모될수록 게이지 호가 줄어든다 — 남은 양에 따라 초록 → 노랑 → 빨강
+            float patience = _customer.PatienceNormalized;
+            _gaugeFill.fillAmount = patience;
+            _gaugeFill.color = Color.HSVToRGB(Mathf.Lerp(GAUGE_HUE_EMPTY, GAUGE_HUE_FULL, patience), 0.85f, 0.95f);
         }
 
         /// <summary>
@@ -203,16 +209,16 @@ namespace Gameplay
             trackImage.sprite = GetTrackRingSprite();
             trackImage.color = new Color(1f, 1f, 1f, 0.22f);
 
-            // 게이지 채움: 왼쪽(초록)→위→오른쪽(빨강) 그라데이션 링이 호 형태로 차오른다
+            // 게이지 채움: 가득 찬 링이 6시 방향을 향해 줄어든다 (색은 매 프레임 남은 인내심으로 칠한다)
             GameObject fillGo = CreateUiElement("GaugeFill", badgeRect, Vector2.zero, new Vector2(62f, 62f));
             _gaugeFillRoot = fillGo; // 〃
             _gaugeFill = fillGo.AddComponent<Image>();
-            _gaugeFill.sprite = GetGradientRingSprite();
+            _gaugeFill.sprite = GetTrackRingSprite(); // 흰 링 — 색은 틴트로 입힌다
             _gaugeFill.type = Image.Type.Filled;
             _gaugeFill.fillMethod = Image.FillMethod.Radial360;
             _gaugeFill.fillOrigin = (int)Image.Origin360.Bottom; // 6시 방향에서 시작
-            _gaugeFill.fillClockwise = true;                     // 시계 방향 = 왼쪽부터 차오른다
-            _gaugeFill.fillAmount = 0f;
+            _gaugeFill.fillClockwise = true;
+            _gaugeFill.fillAmount = 1f;
 
             // 주문번호: 게이지 안(중앙)에 표시
             GameObject numberGo = CreateUiElement("Number", badgeRect, Vector2.zero, new Vector2(44f, 40f));
@@ -254,20 +260,11 @@ namespace Gameplay
             }
         }
 
-        private static Sprite GetGradientRingSprite()
-        {
-            if (_gradientRingSprite == null)
-            {
-                _gradientRingSprite = GenerateRingSprite(true);
-            }
-            return _gradientRingSprite;
-        }
-
         private static Sprite GetTrackRingSprite()
         {
             if (_trackRingSprite == null)
             {
-                _trackRingSprite = GenerateRingSprite(false);
+                _trackRingSprite = GenerateRingSprite();
             }
             return _trackRingSprite;
         }
@@ -346,11 +343,10 @@ namespace Gameplay
         }
 
         /// <summary>
-        /// 링(도넛) 스프라이트를 절차 생성한다.
-        /// gradient=true면 6시 방향에서 시작해 시계 방향(왼쪽→위→오른쪽)으로
-        /// 초록→노랑→빨강 그라데이션을 입히고, false면 흰색 링(트랙용, 틴트로 색 조절)을 만든다.
+        /// 흰색 링(도넛) 스프라이트를 절차 생성한다 — 트랙과 게이지 채움이 공유하며,
+        /// 실제 색은 Image.color 틴트로 입힌다 (트랙은 반투명 흰색, 채움은 인내심 색).
         /// </summary>
-        private static Sprite GenerateRingSprite(bool gradient)
+        private static Sprite GenerateRingSprite()
         {
             const int SIZE = 128;
             const float OUTER_RADIUS = 62f;
@@ -379,18 +375,6 @@ namespace Gameplay
                     }
 
                     Color color = Color.white;
-                    if (gradient)
-                    {
-                        // 6시 방향이 0, 시계 방향(왼쪽→위→오른쪽)으로 1까지 증가하는 각도 비율
-                        float t = Mathf.Atan2(-dx, -dy) / (Mathf.PI * 2f);
-                        if (t < 0f)
-                        {
-                            t += 1f;
-                        }
-                        // 초록(H=1/3) → 노랑 → 빨강(H=0)
-                        color = Color.HSVToRGB(Mathf.Lerp(1f / 3f, 0f, t), 0.85f, 0.95f);
-                    }
-
                     color.a = alpha;
                     pixels[y * SIZE + x] = color;
                 }

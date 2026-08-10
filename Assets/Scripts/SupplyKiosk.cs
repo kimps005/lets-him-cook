@@ -8,12 +8,19 @@ namespace Scripts
     /// 재료 신청 키오스크 (카운터 옆 단말기).
     /// 조준-F로 신청 UI(SupplyOrderUI)를 열어 재료별 수량을 정해 확정하면,
     /// 다음날 아침(TimeManager.DayStarted) 가게 앞에 택배 상자(DeliveryBox)로 배달된다.
+    /// 마감 후 아직 신청하지 않았다면 단말기가 깜빡여(BlinkHighlight) 다음 할 일을 알린다.
     /// 실행 순서 200: Player_ItemPickup(150)이 같은 프레임의 F를 먼저 처리한 뒤 동작한다. (스테이션 공통 규약)
     /// </summary>
     [DefaultExecutionOrder(200)]
     [RequireComponent(typeof(SupplyOrderUI))]
     public class SupplyKiosk : MonoBehaviour
     {
+        /// <summary>씬의 키오스크 (마감 안내 문구가 신청 여부를 조회한다). 여러 대를 두는 설계가 아니다.</summary>
+        public static SupplyKiosk Instance { get; private set; }
+
+        // 마감 후 안내용 깜빡임 색 — 단말기 화면이 켜진 듯한 청록빛
+        private static readonly Color BLINK_COLOR = new Color(0.35f, 0.85f, 1f);
+
         [Header("상호작용 설정")]
         [SerializeField] private KeyCode _interactKey = KeyCode.F;
         [SerializeField] private float _interactRange = 2.5f;
@@ -33,6 +40,15 @@ namespace Scripts
         // 확정된 신청 내역 (재료명 → 수량) — 다음날 아침 배달로 소진된다
         private readonly Dictionary<string, int> _pendingOrder = new Dictionary<string, int>();
         private float _paidTotal; // 현재 신청 내역에 대해 이미 결제된 금액 — 재확정 시 차액만 청구/환불한다
+        private bool _isBlinking;  // 깜빡임 상태 — 매 프레임 Apply/Remove를 반복하지 않기 위한 캐시
+
+        /// <summary>내일 배달될 신청 내역이 있는지 — 마감 후 안내 문구/깜빡임의 종료 조건이다.</summary>
+        public bool HasPendingOrder => _pendingOrder.Count > 0;
+
+        private void Awake()
+        {
+            Instance = this;
+        }
 
         private void Start()
         {
@@ -54,6 +70,11 @@ namespace Scripts
 
         private void OnDestroy()
         {
+            if (Instance == this)
+            {
+                Instance = null;
+            }
+
             if (TimeManager.Instance != null)
             {
                 TimeManager.Instance.DayStarted -= DeliverPendingOrder;
@@ -62,6 +83,8 @@ namespace Scripts
 
         private void Update()
         {
+            UpdateBlink();
+
             if (_orderUi.IsOpen)
             {
                 // 열려 있는 동안 F/ESC로 닫기 (확정 없이 닫으면 신청 내역은 바뀌지 않는다)
@@ -88,6 +111,34 @@ namespace Scripts
             if (IsPlayerInRange() && IsAimedAt())
             {
                 OpenOrderUi();
+            }
+        }
+
+        /// <summary>
+        /// 마감 후 아직 신청하지 않았으면 단말기를 깜빡여 다음 할 일을 알린다.
+        /// 신청 창이 열려 있는 동안에는 이미 눈길이 여기 있으므로 끈다.
+        /// 상태가 바뀔 때만 강조를 붙였다 떼어 매 프레임 재질 인스턴스가 생기지 않게 한다.
+        /// </summary>
+        private void UpdateBlink()
+        {
+            bool shouldBlink = TimeManager.Instance != null
+                               && TimeManager.Instance.Phase == DayPhase.Closed
+                               && !HasPendingOrder
+                               && !_orderUi.IsOpen;
+
+            if (shouldBlink == _isBlinking)
+            {
+                return;
+            }
+
+            _isBlinking = shouldBlink;
+            if (shouldBlink)
+            {
+                BlinkHighlight.Apply(gameObject, BLINK_COLOR);
+            }
+            else
+            {
+                BlinkHighlight.Remove(gameObject);
             }
         }
 

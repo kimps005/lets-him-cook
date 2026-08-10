@@ -10,6 +10,9 @@ namespace Scripts
     /// - 자동 배정 + 즉시 입력: 배선대 왼쪽 배치 자리(TraySpot)에 트레이가 놓이면
     ///   (TrayStation.PlaceTrayFrom) 미배정 최오래 주문 번호가 자동 배정되고, 곧바로
     ///   숫자 입력칸(편집 모드)이 열린다. 숫자키(0~9) 입력, Enter/E 확정, Backspace 지우기, ESC 취소.
+    /// - 선(先)배치 대기: 주문이 아직 하나도 없을 때 트레이를 놓으면 배정할 번호가 없으므로
+    ///   "번호 대기" 상태로 두고 OrderManager.OrderCreated를 구독한다. 첫 주문이 접수되는 순간
+    ///   그 번호가 임시로 배정되며, 플레이어가 직접 입력해 확정한 번호는 덮어쓰지 않는다.
     /// - 자동 확정: 편집 도중 트레이를 집어들거나, 배선대에 올리거나, 플레이어가 멀어지면
     ///   입력값을 버리지 않고 그대로 확정한다 — 입력을 잃는 사고를 막는다 (ESC만 명시적 취소).
     /// - 수정: 배치 자리 위의 트레이를 조준해 E를 누르면 언제든 다시 편집할 수 있다.
@@ -58,6 +61,12 @@ namespace Scripts
         private bool _isEditing;
         private string _editBuffer = "";
 
+        // 플레이어가 숫자를 직접 입력해 확정한 번호인지 — true면 자동 배정이 절대 덮어쓰지 않는다
+        private bool _numberSetByPlayer;
+
+        // 주문이 없을 때 놓여 "첫 주문 번호를 기다리는" 상태인지 (OrderCreated 구독 중)
+        private bool _awaitingOrder;
+
         // 라운드 배지 스프라이트 캐시 — 모든 트레이가 공유한다 (1회 절차 생성)
         private static Sprite _badgeSprite;
 
@@ -85,6 +94,7 @@ namespace Scripts
             {
                 _activeEditor = null;
             }
+            StopAwaitingOrder(); // 파괴된 인스턴스가 이벤트로 호출되지 않도록 반드시 해제한다
         }
 
         private void Update()
@@ -128,6 +138,13 @@ namespace Scripts
                 AutoAssignNumber();
             }
 
+            // 아직 접수된 주문이 없어 배정에 실패했다면, 첫 주문이 들어올 때까지 기다린다.
+            // (주문 전에 미리 트레이를 깔고 조리를 시작하는 동선에서 번호가 비어 오답 처리되던 문제)
+            if (Number == NUMBER_NONE)
+            {
+                StartAwaitingOrder();
+            }
+
             // 놓자마자 입력칸 표시 — AI가 배치한 트레이는 플레이어 입력을 기다리면 안 되므로 제외
             if (openEditor)
             {
@@ -152,6 +169,7 @@ namespace Scripts
         public void LockOnServingMat()
         {
             ConfirmEditing();
+            StopAwaitingOrder(); // 배선대에 오른 뒤에는 번호가 바뀌면 안 된다
             _isOnSpot = false;
             IsLocked = true;
         }
@@ -160,9 +178,60 @@ namespace Scripts
         public void ResetTag()
         {
             CancelEditing();
+            StopAwaitingOrder();
             _isOnSpot = false;
             IsLocked = false;
+            _numberSetByPlayer = false;
             Number = NUMBER_NONE;
+        }
+
+        // ─────────────────────── 선(先)배치 트레이의 번호 대기 ───────────────────────
+
+        /// <summary>첫 주문이 접수되기를 기다린다 — 이미 대기 중이거나 번호가 있으면 아무 일도 하지 않는다.</summary>
+        private void StartAwaitingOrder()
+        {
+            if (_awaitingOrder || OrderManager.Instance == null)
+            {
+                return;
+            }
+
+            _awaitingOrder = true;
+            OrderManager.Instance.OrderCreated += HandleOrderCreated;
+        }
+
+        /// <summary>번호 대기를 끝내고 구독을 해제한다. (배정 완료·직접 입력·반납·파괴 시)</summary>
+        private void StopAwaitingOrder()
+        {
+            if (!_awaitingOrder)
+            {
+                return;
+            }
+
+            _awaitingOrder = false;
+            if (OrderManager.Instance != null)
+            {
+                OrderManager.Instance.OrderCreated -= HandleOrderCreated;
+            }
+        }
+
+        /// <summary>
+        /// 새 주문 접수: 아직 번호가 비어 있는 대기 트레이에 그 번호를 임시 배정한다.
+        /// 플레이어가 직접 입력해 확정한 번호(_numberSetByPlayer)는 절대 건드리지 않는다.
+        /// </summary>
+        private void HandleOrderCreated(Order order)
+        {
+            if (IsLocked || _numberSetByPlayer || Number != NUMBER_NONE)
+            {
+                StopAwaitingOrder();
+                return;
+            }
+
+            // 다른 대기 트레이와 번호가 겹치지 않도록 기존 배정 규칙(미사용 최소 번호)을 그대로 쓴다
+            AutoAssignNumber();
+            if (Number != NUMBER_NONE)
+            {
+                StopAwaitingOrder();
+            }
         }
 
         // ─────────────────────── 번호 자동 배정 ───────────────────────
@@ -270,6 +339,9 @@ namespace Scripts
             if (int.TryParse(_editBuffer, out int parsed))
             {
                 Number = parsed;
+                // 플레이어가 고른 번호는 이후 자동 배정이 덮어쓰지 않도록 잠근다
+                _numberSetByPlayer = true;
+                StopAwaitingOrder();
                 Debug.Log($"[TrayOrderTag] 번호 확정: No.{Number:D2} ({name})");
             }
             CancelEditing();

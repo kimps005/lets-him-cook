@@ -34,6 +34,12 @@ namespace Scripts.VLA
         public string Error = string.Empty;
         public float CapturedAtRealtime;
         public float LatencyMs;
+
+        /// <summary>
+        /// 배선대 번호 판독(<see cref="QwenVlmFsmClient.TryRequestOrderNumber"/>) 전용 결과.
+        /// 0이면 미판독 — 읽지 못했거나 신뢰도가 문턱 미만이다. 다른 도메인에서는 항상 0이다.
+        /// </summary>
+        public int ReadOrderNumber;
     }
 
     /// <summary>
@@ -48,7 +54,18 @@ namespace Scripts.VLA
             Serve = 0,
             EmptyServingTray = 1,
             TrayReturnStation = 2,
+
+            /// <summary>
+            /// 배선대 모니터·주문 태그에서 주문 번호를 판독한다 (PRD §2.1: "N은 Qwen이 배선대
+            /// 스크린을 카메라로 읽어 채운다"). CONFIRMED/UNCLEAR 판정이 아니라 숫자를 돌려주므로
+            /// 정규화 규약이 다르다 — <see cref="NormalizeOrderNumber"/>가 따로 처리한다.
+            /// </summary>
+            OrderNumberBoard = 3,
         }
+
+        /// <summary>판독 결과의 위생 범위 — 이 밖의 값은 오독으로 보고 미판독(0) 처리한다.</summary>
+        private const int MIN_READABLE_ORDER_NUMBER = 1;
+        private const int MAX_READABLE_ORDER_NUMBER = 99;
 
         public const string ApiKeyEnvironmentVariable = "DASHSCOPE_API_KEY";
         public const string BaseUrlEnvironmentVariable = "QWEN_VLM_BASE_URL";
@@ -275,6 +292,19 @@ namespace Scripts.VLA
             return TryStartDecisionRequest(
                 BuildCollectionPrompt(target),
                 domain,
+                completed);
+        }
+
+        /// <summary>
+        /// 배선대 앞 화면에서 주문 번호를 판독한다 (PRD §2.1 원설계 복원).
+        /// 성공 시 <see cref="VlmFsmDecisionResult.ReadOrderNumber"/>에 1 이상의 값이 들어가고,
+        /// 읽지 못했으면 0이다. 호출자는 0을 받으면 재시도하거나 게임 값으로 폴백해야 한다.
+        /// </summary>
+        public bool TryRequestOrderNumber(Action<VlmFsmDecisionResult> completed)
+        {
+            return TryStartDecisionRequest(
+                BuildOrderNumberPrompt(),
+                DecisionDomain.OrderNumberBoard,
                 completed);
         }
 
@@ -512,6 +542,14 @@ namespace Scripts.VLA
             DecisionDomain domain,
             VlmFsmDecisionResult target)
         {
+            // 배선대 번호 판독은 FSM 판정 규약(decision·stage·bbox)을 쓰지 않는다.
+            // 아래 공통 경로는 CONFIRMED에 bbox를 요구하므로 그대로 태우면 전부 UNCLEAR로 떨어진다.
+            if (domain == DecisionDomain.OrderNumberBoard)
+            {
+                NormalizeOrderNumber(source, target);
+                return;
+            }
+
             string decision = (source.decision ?? string.Empty).Trim().ToUpperInvariant();
             bool supported = decision == FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED ||
                 decision == FirstPersonFSMTaskStateMachine.RESULT_NOT_CONFIRMED ||
@@ -538,6 +576,34 @@ namespace Scripts.VLA
                 source.proposed_stage);
             target.Reason = string.IsNullOrWhiteSpace(source.reason)
                 ? $"{decision}, confidence={confidence:F2}"
+                : source.reason.Trim();
+        }
+
+        /// <summary>
+        /// 배선대 번호 판독 응답을 정규화한다. 위생 검사를 통과하지 못하면 미판독(0)으로 떨어뜨려
+        /// 호출자가 재시도·폴백을 타게 한다 — 애매한 숫자를 통과시키면 곧바로 오배달이 된다.
+        /// </summary>
+        private void NormalizeOrderNumber(
+            VlmFsmDecisionPayload source,
+            VlmFsmDecisionResult target)
+        {
+            float confidence = Mathf.Clamp01(source.confidence);
+            int number = source.order_number;
+            bool inRange = number >= MIN_READABLE_ORDER_NUMBER &&
+                number <= MAX_READABLE_ORDER_NUMBER;
+            bool trusted = inRange && confidence >= _minimumConfidence;
+
+            target.ReadOrderNumber = trusted ? number : 0;
+            target.Decision = trusted
+                ? FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED
+                : FirstPersonFSMTaskStateMachine.RESULT_UNCLEAR;
+            target.Confidence = confidence;
+            target.BoundingBox = Array.Empty<float>();
+            target.ReadyToInteract = false;
+            // 이 도메인은 FSM 단계를 제안하지 않는다 — 지시문에 실리지 않도록 중립값을 둔다.
+            target.ProposedStage = FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET;
+            target.Reason = string.IsNullOrWhiteSpace(source.reason)
+                ? $"order_number={number}, confidence={confidence:F2}"
                 : source.reason.Trim();
         }
 
@@ -631,6 +697,25 @@ namespace Scripts.VLA
             TotalTokens += total > 0
                 ? total
                 : Mathf.Max(0, usage.prompt_tokens) + Mathf.Max(0, usage.completion_tokens);
+        }
+
+        /// <summary>
+        /// 배선대 번호 판독 프롬프트. 서빙 판정과 달리 단계·bbox 개념이 없고 숫자 하나만 받는다.
+        /// **추측 금지를 명시한다** — 오독이 그대로 오배달로 이어지므로, 확신이 없으면 0을 돌려받아
+        /// 재시도·폴백 경로로 보내는 편이 안전하다.
+        /// </summary>
+        private static string BuildOrderNumberPrompt()
+        {
+            return
+                "You are the vision module of a restaurant robot. This is the unmodified " +
+                "first-person frame used by its action model. The robot is standing at the " +
+                "serving counter. Read the order number shown on the counter monitor or on the " +
+                "order tag of the tray that is ready on the mat. " +
+                "Report a number only when you can read it with certainty. " +
+                "If nothing is legible, or several conflicting numbers are visible, " +
+                "report order_number=0. Never guess. " +
+                "Return JSON only: {\"order_number\":<integer>,\"confidence\":<0..1>," +
+                "\"reason\":\"<short explanation>\"}";
         }
 
         private static string BuildServePrompt(int targetOrderNumber, VlmServePhase phase)
@@ -846,6 +931,9 @@ namespace Scripts.VLA
             public float confidence;
             public float[] bbox;
             public string reason;
+
+            /// <summary>OrderNumberBoard 도메인에서만 채워진다. 0 = 판독 불가.</summary>
+            public int order_number;
         }
     }
 }

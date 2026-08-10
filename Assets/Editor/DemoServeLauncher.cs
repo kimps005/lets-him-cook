@@ -132,7 +132,14 @@ namespace Editor
             // 끄고 두면 VLM이 ProposedStage=APPROACH_CUSTOMER를 계속 제안해 SERVE에 도달하지
             // 못하고 RECHECK_TARGET 루프에 빠진다 (2026-08-07 실측: SERVE 0회).
             // 평가 러너(모델 단독 트랙)는 접근부터 모델의 몫이므로 이 값을 켜지 않는다.
-            fsmDriver.ApproachAlreadyDone = true;
+            //
+            // ⚠ true → false (2026-08-10, PRD 원설계 복원 + 사다리 재측정): PRD §2.1은
+            // "X-VLA가 배지 <N> 손님을 탐색(필요 시 회전)해 접근·서빙"이다. 접근 단계를 끈 것은
+            // 거리 사다리(4.5m 1/10) 때문이었는데, 그 사다리는 관측 배지 결함 수정(8/07) 이전 값이다.
+            // 8/07의 RECHECK_TARGET 교착은 "NavMesh가 이미 2.5m에 데려다 놓았는데 모델이 더
+            // 접근하려" 한 모순 탓이었으므로, _handoffDistanceMeters를 4.5m로 함께 늘려 해소한다.
+            // **두 값은 반드시 짝으로 움직인다.** 되돌릴 때는 true + 2.5f.
+            fsmDriver.ApproachAlreadyDone = false;
 
             var director = harness.GetComponent<DemoServeDirector>()
                 ?? harness.AddComponent<DemoServeDirector>();
@@ -140,6 +147,9 @@ namespace Editor
             SetField(director, "_fsmDriver", fsmDriver);
             SetField(director, "_hintCamera", hintCamera);
             SetField(director, "_policyRig", policyRig);
+            // 배선대 번호 판독(PRD §2.1)용. 서빙 판정과 **같은 인스턴스**를 넘겨야 요청 잠금이
+            // 공유돼 두 경로가 동시에 요청하는 일이 없다. null이면 디렉터가 판독을 건너뛴다.
+            SetField(director, "_vlm", vlm);
             return director;
         }
 

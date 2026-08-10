@@ -28,7 +28,9 @@ namespace Scripts.ServeMode.Demo
         // 잔량이 495K라 16판이 한계다. 30판으로 두면 중간에 토큰이 끊겨 ① JSON 리포트가 저장되지
         // 않고(완주 시점에만 저장) ② 끊긴 뒤 판들은 VLM이 죽은 채 돌아 무효 데이터가 섞인다.
         // **완주하는 15판이 끊기는 30판보다 낫다.**
-        [SerializeField] private int _cycles = 15;
+        // 15 → 5 (2026-08-10): 탐색 실측 스모크. 조건이 바뀌었으므로 앞선 15판과 합산 불가.
+        // 쓸 만하면 판수를 늘려 본배치를 돈다.
+        [SerializeField] private int _cycles = 5;
 
         [Tooltip("사이클마다 소환할 손님 수 — 데모 실전 무대 구성과 동일하게 잰다.")]
         // 5→3 (2026-08-03): 5명 밀집은 스트레스 조건이었다 — 조준 혼선(오배달)의 지배 요인이
@@ -168,6 +170,25 @@ namespace Scripts.ServeMode.Demo
             if (pickupModel + pickupFallback > 0)
             {
                 sb.AppendLine($"모델 픽업: {pickupModel}/{pickupModel + pickupFallback}");
+            }
+
+            // 배선대 번호 판독(PRD §2.1)도 서빙과 별도 지표다 — 오독해도 게임 값으로 폴백해
+            // 사이클이 이어지므로 서빙 성공률에 섞이지 않는다. "AI가 몇 %를 스스로 읽었는가"를
+            // 그대로 보고하려고 판독 시도가 있었던 판만 분모로 센다.
+            int readMatched = 0, readAttempted = 0, readFailed = 0;
+            foreach (var r in results)
+            {
+                if (r.vlmReadAttempts <= 0) continue;
+                readAttempted++;
+                if (r.vlmReadMatched) readMatched++;
+                else if (r.vlmReadOrderNumber == 0) readFailed++;
+            }
+            if (readAttempted > 0)
+            {
+                // 오독(번호는 읽었으나 틀림)과 미판독(아예 못 읽음)은 성격이 다르므로 나눠 적는다.
+                int misread = readAttempted - readMatched - readFailed;
+                sb.AppendLine($"배선대 판독: {readMatched}/{readAttempted} " +
+                              $"(미판독 {readFailed}, 오독 {misread})");
             }
             foreach (var kv in byStrategy)
             {

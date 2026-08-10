@@ -78,7 +78,14 @@ namespace Scripts.ServeMode.Demo
         [Tooltip("좌석에서 핸드오프 앵커까지의 명목 거리(m). 리허설 성적에 따라 손님 쪽으로 당길 수 있는 조절 손잡이다.")]
         // 거리 사다리 실측(n=10씩): 4.5m 성공 1/10 → 3.0m 성공 3/10 → 2.5m(서빙 반경 턱밑, 최종 칸).
         // 2.5m에서 VLA의 몫은 사실상 "정면 발화"만 남는다 — V2가 검증받은 능력과 일치.
-        [SerializeField] private float _handoffDistanceMeters = 2.5f;
+        //
+        // ⚠ 2.5 → 4.5 (2026-08-10, 사다리 재측정): 위 사다리는 **8/03 측정**이고 관측 배지 결함을
+        // 고친 것은 8/07이다. 즉 저 1/10은 VLA가 게이지 링 달린 비스듬한 ×1 배지를 보던 상태의
+        // 값이다. 배지가 유일한 시각 근거인 과제(PRD §2.1)에서 그 배지가 학습 규격이 아니었으므로
+        // 사다리 자체를 신뢰할 수 없다. 관측 규격(×2·정면·링 제거)이 적용된 지금 다시 잰다.
+        // 짝: DemoServeLauncher의 ApproachAlreadyDone = false. **하나만 바꾸면 8/07 교착이 재발한다.**
+        // 데모 확정 구성으로 되돌릴 때는 2.5f + ApproachAlreadyDone = true.
+        [SerializeField] private float _handoffDistanceMeters = 4.5f;
 
         [Tooltip("핸드오프 순간 카메라를 아래로 숙일 각도(도, 의미론적 양수=아래). 학습 데이터 camera_pitch 평균 +10°에 맞춘 초기값.")]
         // 10 → 0 (2026-08-07): 아래로 10°를 보면 손님 머리 위 배지가 화면 위로 잘려 나간다
@@ -241,6 +248,15 @@ namespace Scripts.ServeMode.Demo
             /// script(모델 픽업 꺼짐) / carried(직전 사이클에서 이미 들고 있었음).
             /// 서빙 성공률과 분리해 집계하려고 따로 남긴다.</summary>
             public string pickupMode;
+
+            /// <summary>VLM이 배선대에서 읽어낸 주문 번호. 0이면 판독 실패(게임 값으로 폴백했다).</summary>
+            public int vlmReadOrderNumber;
+
+            /// <summary>배선대 판독에 쓴 시도 횟수 (재시도 포함).</summary>
+            public int vlmReadAttempts;
+
+            /// <summary>판독값이 실제 주문 번호와 일치했는가 — 판독 정확도 집계용.</summary>
+            public bool vlmReadMatched;
         }
 
         /// <summary>현재 사이클에서 오배달이 확정됐는가 — ServeCycle이 구독으로 세우고 RunVlaAttempt가 읽는다.</summary>
@@ -262,6 +278,17 @@ namespace Scripts.ServeMode.Demo
         private NavMeshPath _path;
         private ServeModeSeatGuard _seatGuard;
         private TrayStation _trayStation;
+
+        // 배선대 번호 판독(PRD §2.1) — 런처가 리플렉션으로 주입한다. null이면 판독 단계를 건너뛰고
+        // 게임 값을 그대로 쓴다(기존 동작). 서빙 판정에 쓰는 클라이언트와 같은 인스턴스여야
+        // 요청 잠금이 공유돼 두 경로가 동시에 요청하는 일이 없다.
+        [SerializeField] private QwenVlmFsmClient _vlm;
+
+        [Tooltip("배선대 번호 판독 시도 횟수(재시도 포함). 다 실패하면 게임 값으로 폴백한다.")]
+        [SerializeField] private int _vlmReadAttempts = 3;
+
+        [Tooltip("배선대 번호 판독 1회당 응답 대기 상한(초).")]
+        [SerializeField] private float _vlmReadTimeoutSeconds = 5f;
         private readonly List<ServingTray> _collectibleTrayBuffer =
             new List<ServingTray>();
 
@@ -922,6 +949,48 @@ namespace Scripts.ServeMode.Demo
                         Debug.LogWarning("[DemoServeDirector] 배선대 접근 실패 — 사이클 중단.");
                         result.detail = "mat_navigate_failed";
                         yield break;
+                    }
+
+                    // ①' 배선대 번호 판독 (PRD §2.1 원설계) — 아래 무작위 yaw보다 **먼저** 와야 한다.
+                    //
+                    // 판독값은 기록만 하는 게 아니라 **이 사이클의 타깃을 실제로 결정한다.**
+                    // 즉 여기서부터 파이프라인은 "게임이 아는 번호"가 아니라 "AI가 읽은 번호"로 돈다.
+                    // 오독하면 엉뚱한 손님에게 가고, 게임이 트레이 번호 == 주문 번호를 성공 조건으로
+                    // 검사하므로(PRD §2.1) 그 판은 실패하거나 오배달로 집계된다 — 의도한 대가다.
+                    //
+                    // 판독 자체가 안 되면(0) 사이클을 죽이지 않고 게임 값으로 폴백한다. 판독 실패와
+                    // 서빙 실패가 한 지표에 섞이면 둘 다 못 읽게 되기 때문이다.
+                    int gameOrderNumber = order.Number;
+                    yield return ReadOrderNumberWithVlm((number, tries) =>
+                    {
+                        result.vlmReadOrderNumber = number;
+                        result.vlmReadAttempts = tries;
+                        result.vlmReadMatched = number == gameOrderNumber;
+                    });
+
+                    if (result.vlmReadOrderNumber > 0)
+                    {
+                        // 판독한 번호로 주문을 다시 해석한다. 착석 검증까지 통과해야 채택한다 —
+                        // 존재하지 않거나 이미 퇴장한 번호를 타깃으로 잡으면 사이클이 헛돈다.
+                        Order readOrder = FindActiveOrder(result.vlmReadOrderNumber);
+                        if (readOrder != null && TryGetSeatedCustomerSeat(readOrder, out _))
+                        {
+                            order = readOrder;
+                            result.targetOrderNumber = order.Number;
+                            Debug.Log($"[DemoServeDirector] 배선대 판독 채택 — VLM={result.vlmReadOrderNumber}, " +
+                                      $"게임={gameOrderNumber}, 일치={result.vlmReadMatched}. " +
+                                      $"이후 지시문은 serve customer {order.Number}로 나간다.");
+                        }
+                        else
+                        {
+                            Debug.LogWarning($"[DemoServeDirector] 판독값 {result.vlmReadOrderNumber}에 해당하는 " +
+                                             $"착석 주문이 없어 게임 값 {gameOrderNumber}로 폴백합니다.");
+                        }
+                    }
+                    else
+                    {
+                        Debug.LogWarning($"[DemoServeDirector] 배선대 판독 실패({result.vlmReadAttempts}회 시도) — " +
+                                         $"게임 값 {gameOrderNumber}로 폴백합니다.");
                     }
 
                     // 모델이 집을 차례라면 시작 자세를 통제한다 — 위치는 정위치, yaw는 무작위, pitch 수평.
@@ -1781,6 +1850,68 @@ namespace Scripts.ServeMode.Demo
         // ──────────────────────────── 공통 유틸 ────────────────────────────
 
         /// <summary>목표 지점을 수평면에서 정면으로 바라보게 yaw를 즉시 스냅한다.</summary>
+        /// <summary>
+        /// 배선대 화면에서 주문 번호를 VLM으로 판독한다 (PRD §2.1: "N은 Qwen이 배선대 스크린을
+        /// 카메라로 읽어 채운다"). 종전에는 <c>FindReadyTrayOnMat</c>이 게임 오브젝트에서 숫자를
+        /// 직접 꺼냈다 — 그 경로를 대체하지 않고 **판독 주체만** 바꾼다.
+        ///
+        /// 반드시 픽업 시작 자세(무작위 yaw)를 적용하기 **전에** 불러야 한다. 뒤에 두면 화면이
+        /// 배선대에서 벗어나 판독이 구조적으로 불가능해진다.
+        ///
+        /// 실패해도 사이클을 죽이지 않는다 — 판독은 측정 대상이지 진행 조건이 아니다.
+        /// </summary>
+        /// <param name="onDone">(읽은 번호, 시도 횟수). 번호 0은 판독 실패를 뜻한다.</param>
+        private IEnumerator ReadOrderNumberWithVlm(Action<int, int> onDone)
+        {
+            int readNumber = 0;
+            int attempts = 0;
+
+            if (_vlm == null)
+            {
+                onDone?.Invoke(0, 0);
+                yield break;
+            }
+
+            // 판독 대상이 화면에 들어오도록 배선대를 향한다. 여기서 잡은 자세는 곧바로 픽업
+            // 시작 자세 로직이 덮어쓰므로 측정 조건에 영향을 주지 않는다.
+            GameObject servingMat = GameObject.Find(SERVING_MAT_NAME);
+            if (servingMat != null)
+            {
+                FaceTowardHorizontal(servingMat.transform.position);
+            }
+
+            while (attempts < Mathf.Max(1, _vlmReadAttempts) && readNumber == 0)
+            {
+                attempts++;
+                VlmFsmDecisionResult decision = null;
+                bool responded = false;
+
+                if (!_vlm.TryRequestOrderNumber(r => { decision = r; responded = true; }))
+                {
+                    // 클라이언트 미설정이거나 직전 요청이 아직 진행 중 — 폴백에 맡긴다.
+                    Debug.LogWarning("[DemoServeDirector] 배선대 판독 요청 미발생 — 게임 값으로 폴백합니다.");
+                    break;
+                }
+
+                float deadline = Time.time + Mathf.Max(1f, _vlmReadTimeoutSeconds);
+                while (!responded && Time.time < deadline)
+                {
+                    yield return null;
+                }
+
+                if (responded && decision != null && decision.ReadOrderNumber > 0)
+                {
+                    readNumber = decision.ReadOrderNumber;
+                }
+
+                Debug.Log($"[DemoServeDirector] 배선대 판독 {attempts}회차 — " +
+                          $"번호={(readNumber > 0 ? readNumber.ToString() : "판독실패")}, " +
+                          $"사유={(decision != null ? decision.Reason : "응답 없음(타임아웃)")}");
+            }
+
+            onDone?.Invoke(readNumber, attempts);
+        }
+
         private void FaceTowardHorizontal(Vector3 target)
         {
             Transform rig = _movement.transform;

@@ -805,3 +805,61 @@
   - `GetParameters().Length` 사전 검증 추가 — 다음에 시그니처가 또 바뀌면 조용한 런타임 파손 대신 원인이 적힌 콘솔 에러로 끊는다.
   - 부수 확인: 원격이 `SetField(policy, "_serverUrl", ...)`를 Assemble에 추가해, 종전에 코드 기본값으로만 결정되던 서버 주소에 주입 지점이 생겼다(팀 공유용 오버라이드 구현이 쉬워짐).
 - **병합 검증**: 파일 겹침 0건, `ServeMode.unity` 무변경(양쪽 모두), 데모 리플렉션 대상 4종·팀원 수정 파일의 공개 API 4종 전부 생존 확인, 변경 2파일 Roslyn 단독 컴파일 에러 0.
+
+## 📌 12단계: VLM(Qwen) 트랙 — 연쇄 차단 해소
+
+- **사용자 지시 프롬프트**: "vlm 붙인 걸로 50번 리허설 돌릴 거야" / "우리가 vlm으로 가기로 한 이유는 코드적으로 하는 게 아니라 ai로 실제 사람처럼 하고 싶어서" (2026-08-07)
+- **배경**: 팀원(최민수) 커밋 `e724efc1`로 Qwen3-VL-Flash 기반 VLM FSM 드라이버가 들어왔다. 서빙 단계의 판정 주체가 **기하 오라클 → 실제 VLM**으로 바뀐다. 채택 이유는 성능이 아니라 **"화면만 보고 판단한다"는 주장**을 성립시키기 위함이다(오라클은 지연 0·정확도 100%로 모든 지표에서 우위).
+- **기술적 해결책 및 ADR**: 붙이자마자 서빙이 전패했고, 원인이 **직렬로 5개** 겹쳐 있었다. 하나씩 벗겨낸 순서가 곧 진단 기록이다.
+
+  1. **`WaitForEndOfFrame` 영구 정지** — `QwenVlmFsmClient.RequestDecision` 첫 줄. 에디터에서 Game 뷰가 렌더링되지 않으면(Console/Scene 탭이 앞) 코루틴이 재개되지 않아 `IsRequestInFlight`가 true로 박히고 **이후 모든 요청이 조용히 거부**된다. 캡처는 `camera.Render()` + 전용 RenderTexture 방식이라 프레임 종료를 기다릴 이유가 없어 `yield return null`로 교체. **로그를 보려고 Console을 띄우는 순간 VLM이 멎는, 재현 조건이 관측 행위와 얽힌 형태였다.** 아울러 `ResetSession()`이 진행 중 요청을 취소하도록 수정(같은 잠금이 재발해도 롤아웃마다 복구).
+  2. **배지가 화면 밖으로 잘림** — 핸드오프 pitch가 아래 10°라 손님 머리 위 배지가 상단으로 벗어났다(관측 프레임 실물 확인). `_handoffPitchDownDegrees` 10 → 0으로 하자 **VLM이 conf 0.95로 '1'을 식별**. 근거: 학습 라벨러는 배지가 뷰포트 중앙 박스(가로 ±0.12 / 세로 ±0.18) 안에 있을 때만 `TARGET_CONFIRMED`를 붙였으므로, 배지가 잘린 화면은 VLA한테도 분포 밖이다. ⚠ 상충 근거 — 원래 10°는 "학습 camera_pitch 평균"에 맞춘 값이다. 성공률로 검증 필요.
+  3. **판정 대기 중 구도 붕괴** — VLM 왕복 0.86~2.1초 동안 정책은 `SEARCH_CUSTOMER+UNCLEAR`("계속 찾아라")를 듣고 움직여, 판정이 도착하기 전에 핸드오프 구도가 무너진다. `VlaInferenceClient.ActionsSuspended`(추론·수신은 돌고 행동 적용만 건너뜀) 신설 + `DemoServeDirector.WaitForVlmConfirm()`으로 첫 확정까지 자세를 얼린다. 대기 시간은 창에서 빼지 않는다.
+  4. **⭐ FSM이 `SERVE`에 도달 못 함 (최대 병목)** — 확정이 나와도 VLM이 `ProposedStage=APPROACH_CUSTOMER`를 제안해, 이미 2.5m 앞인데 더 접근 → 배지가 화면을 벗어남 → `UNCLEAR` → `NotifyCustomerLost()` → 처음으로. 실측 지시문 60회 중 `RECHECK_TARGET` 27회, **`SERVE` 0회**. 데모는 NavMesh가 앵커까지 운반하므로 접근 단계가 불필요하다(오라클 트랙은 `SERVE+CONFIRMED` 직행으로 92%). `TeleopEvalVlmFsmDriver.ApproachAlreadyDone`(기본 false, 데모 런처에서만 true) 신설 — 확정 즉시 Serve로 전이. **평가 트랙 동작은 무변화.**
+  5. **사이클 초과로 손님 퇴장** — 위 장치들이 사이클을 74초 → 103초로 늘려 게임 시간이 **영업 마감**에 도달, 손님이 전원 퇴장했다(VLM 판정: "only tables, chairs, wall posters" — 정확한 관찰이었다). `_modelPickup` 끄고(픽업은 전부 fallback이라 30초 순손실) 대기 4초 → 2.5초.
+
+- **집기 규칙 정정**: 데모/평가 경로의 집기는 "2m 최근접"이 아니라 **화면 정중앙 조준**이다(`AI_Movement.FindAimedItem` — 뷰포트 (0.5,0.5) 레이, 조준 거리 8m, 집기 거리 3m). 모델은 a4(interact) 비트만 올리고 **무엇이 집힐지는 게임이 조준으로 정한다**. 따라서 픽업 5/10은 "아무거나 집힌 것"이 아니라 실제 조준 성공이며, 실패 판은 손이 비어 있다(잘못 집은 게 아니라 못 집은 것).
+- **레이캐스트 3종 구분**: ① 가림 판정(오라클/라벨러, 카메라→타깃 한 점) ② 집기 조준(화면 중앙→8m). **픽업 성패를 가르는 건 ②인데 지금까지 진단은 ①의 NV 숫자로 해왔다.** 8/6의 "원거리 탐색 능력 부재" 결론은 잘못된 계측기 위에 세워졌을 수 있다. `RaycastAll`은 답이 아니다(벽투시 유발) — ①은 다중 조준점, ②는 SphereCast가 맞는 도구이며, ②는 본편 규칙이자 학습 조건이라 바꾸면 과제 난이도 하향임을 밝혀야 한다.
+
+### 🕒 [2026-08-07 16:32] - VLM 조건 첫 성공 + 로그 유실 대비 기록
+- **변경 목적**: 위 5개 차단 요인 해소 후 첫 유효 측정. Unity가 16:28에 크래시·재시작하며 `Editor.log`를 덮어써 원본 로그가 유실됐으므로, 추출해 둔 수치를 여기 보존한다.
+- **수정/추가된 파일**:
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (수정 — **main 반영 완료**)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정 — **main 반영 완료**)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (수정 — 로컬)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정 — 로컬)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정 — 로컬)
+  - [DemoRehearsalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoRehearsalBatch.cs) (수정 — 로컬)
+  - [plan_v2_track.md](file:///C:/mainproject/plan_v2_track.md) (신규 — **main 반영 완료**)
+- **세부 변경점 / 실측**:
+  - **VLM 조건 서빙 4/6** (배치 미완주, JSON 리포트 없음). 성공 소요 **36 / 16 / 16 / 23초**. 오배달 0.
+  - **`TASK_STAGE=SERVE` 6회 도달** — 접근 건너뛰기 이전엔 0회였다. 교착 해소 확인.
+  - **VLM 확정률 9/20 (45%)** — 2.5초 안에 `TARGET_CONFIRMED`. 다음 병목은 여기다(캡처 512×288 해상도, 배지 관측 확대 ×2가 손잡이).
+  - 발화 카운터 버그 수정: `firesBefore`를 `StartInference()` **뒤에** 읽는다. 리셋 전 값을 기준선으로 삼아 `발화=-3회` 같은 음수가 찍혀 진단이 무의미했다. 이제 실패 판에서 "안 누름(0회)"과 "눌렀는데 거절(1회 이상)"이 갈린다.
+  - 다음 실행: `_cycles = 30`, 앞선 6판과 조건 동일이라 합산 가능(목표 36판).
+  - **교훈 — Unity 크래시 시 `Editor.log`는 회수 불가**할 수 있다(`Editor-prev.log`가 항상 직전 세션인 것은 아니다). 배치 수치는 완주해 JSON으로 남기거나, 중간 결과를 즉시 이 파일에 옮길 것.
+
+### 🕒 [2026-08-07 17:32] - ⚠️ 미해결: 관측 배지가 학습 규격으로 렌더되지 않음
+- **변경 목적**: 픽업을 켠 뒤 VLM 확정률이 26% → 0.6%(163/164 UNCLEAR)로 무너져 원인을 추적. 결과적으로 **VLM만의 문제가 아닌 관측 렌더링 결함**을 발견했다.
+- **수정/추가된 파일**: 진단 목적의 스위치만 조정([QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) `_debugDumpFrames` 임시 ON). 원인 수정은 미착수.
+- **증거**: `C:\Users\USER\mainproject_oracle_track\vlm_frames_badge_bug\` (4장 보존)
+- **세부 내용**:
+  - **증상** — VLM에 보낸 프레임의 손님 번호 배지가 **관측 규격이 아니다**: ① 게이지 링이 보임(관측 모드는 스케일 0으로 감춰야 함) ② 배지가 작음(관측 모드는 ×2) ③ **빌보드가 카메라를 향하지 않아 비스듬함**. 팀 합의는 "수집 때도 AI가 볼 때도 네모 배지"인데 그 규격이 안 나온다.
+  - **VLM의 판정은 정확한 관찰이었다** — "No customer/order badge is visible in the frame". 저 상태의 배지는 실제로 판독 불가다.
+  - **정상 확인된 것들** — 렌더 파이프라인은 **빌트인**(URP 아님, `m_CustomRenderPipeline: {fileID: 0}`)이라 `Camera.onPreCull`은 수동 `camera.Render()`에서도 발화해야 한다. `CustomerStatusUI.OnEnable`의 `Camera.onPreCull += OrientToCamera` 구독 정상. 캡처 시점 `ObservationCameraRegistry.IsObservation(관측카메라)` = **True**(4프레임 전부). 즉 **코드상 조건은 모두 만족하는데 그림만 틀리다.**
+  - **⭐ 영향 범위 — VLM에 그치지 않는다**: VLA도 같은 관측 카메라를 본다. 수집은 `TeleopEpisodeRecorder`가 관측 등록한 상태(네모 배지)로 이뤄졌으므로, 지금 데모/평가 경로가 일반 배지를 렌더한다면 **VLA에게도 학습 분포 밖**이다. 창당 32%라는 수치가 이것 때문일 가능성을 배제할 수 없다.
+  - **다음 진단** — `CustomerStatusUI.OrientToCamera` 내부에 진입 여부와 `isObservation` 값을 찍어야 확정된다. 본편 코드라 팀(최민수) 협의 필요. 확인 지점: ① 콜백이 수동 Render에서 실제로 도는가 ② `renderCamera.cameraType` 게이트(128행)를 통과하는가 ③ 같은 프레임에 다른 카메라가 나중에 렌더하며 원복하는가.
+  - **이번 배치 실측(참고)** — 서빙 0/5, VLM 판정 164회 중 확정 1회. 픽업은 **조준 분해에서 타깃 0틱 / 천장(CeilingPlate) 458틱 / 허공 717틱**, 행동량 yaw 500~660°·이동 7~17m. 즉 **모델은 활발히 탐색하되 엉뚱한 높이를 본다** — 8/6의 "원거리 탐색 능력 부재" 결론은 정정이 필요하다. 초기 pitch를 수평(0°)으로 둔 것이 원인 후보다(배선대는 눈높이보다 아래).
+  - **토큰** — DashScope 무료 잔량 실측 소모: 11사이클 / VLM 호출 249회 / 334K → 호출당 약 1.3K, 사이클당 약 31K. 1024×576(픽셀 4배)은 호출당 약 5K로 남은 잔량에 감당 불가라 512×288로 되돌렸다. 판독률 개선은 유료 키 확보 후 재시도.
+
+### 🕒 [2026-08-07 17:41] - ⭐ 관측 배지 결함 해결 — VLM 확정률 0.6% → 48%
+- **변경 목적**: 직전 항목에서 미해결로 남긴 "배지가 관측 규격으로 렌더되지 않음"을 해결한다.
+- **수정/추가된 파일**:
+  - [ObservationFrameCapture.cs](file:///C:/mainproject/Assets/Scripts/VLA/ObservationFrameCapture.cs) (수정 — **VLA·VLM 공용 캡처 경로**)
+  - [report_20260807_vlm_track.md](file:///C:/mainproject/report_20260807_vlm_track.md) (신규 — 팀 공유용 보고서)
+- **세부 변경점**:
+  - **해법 — 렌더 순서 의존을 끊는다**: `CaptureJpg`가 `camera.Render()` **직전에** 씬의 모든 `CustomerStatusUI.OrientToCamera(관측카메라)`를 직접 호출한다. 원인이 ①콜백 미발화 ②`cameraType` 게이트 ③다른 카메라의 사후 원복 중 무엇이든 **셋 다 무력화**된다. 본편 코드는 수정하지 않고 private 메서드를 리플렉션으로 호출(프로젝트 관례). 타입·메서드는 1회 캐시하고 인스턴스는 매 캡처 탐색한다(손님이 사이클마다 생성·소멸하므로 캐시하면 MissingReference로 죽는다).
+  - **실측 효과** — 확정률 **0.6%(1/164) → 48%(12/25)**, 확정까지 대기 2.5초 소진(실패) → **1.1~1.6초**. 저장 프레임에서 배지가 네모·정면·게이지 없음으로 렌더됨을 눈으로 확인(팀 합의 규격과 일치).
+  - **VLM 판정문 변화**: `"No customer/order badge is visible in the frame"` → `"Customer with badge '1' is clearly visible and centered in the foreground..."`
+  - **⭐ 파급** — `ObservationFrameCapture`는 VLA와 VLM이 공유한다. 수집은 관측 등록 상태(네모 배지)로 이뤄졌으므로 **VLA도 그동안 학습 분포 밖의 그림을 받고 있었다.** 창당 32%가 이것 때문일 가능성이 있어 재측정 가치가 크다. 근본 수정(`CustomerStatusUI` 쪽)은 본편 코드라 팀 협의 필요.
+  - 프레임 덤프는 다시 OFF. 증거 4장은 `C:\Users\USER\mainproject_oracle_track\vlm_frames_badge_bug\`에 보존.

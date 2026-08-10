@@ -52,6 +52,12 @@ namespace Scripts.ServeMode.Demo
         /// <summary>트레이 조준 높이(루트 기준) — 깔개 위 트레이는 낮아 오프셋이 작다.</summary>
         private const float TRAY_AIM_HEIGHT = 0.1f;
 
+        /// <summary>
+        /// 조준 분해 진단이 쓰는 광선 길이(m) — 런처가 `EnableFirstPersonPickupTargeting`에 넘기는
+        /// `aimRayDistance`와 같은 값이어야 본편 집기 규칙을 정확히 복제한다.
+        /// </summary>
+        private const float AIM_RAY_DISTANCE = 8f;
+
         // ── 배선대 규약 — TeleopEvalRunner와 동일 지점(학습 시작 분포)을 쓴다 ──
         private const string SERVING_MAT_NAME = "ServingMat";
         private static readonly Vector2 STAND_OFFSET_FROM_MAT = new Vector2(1.1f, -1.1f);
@@ -75,7 +81,22 @@ namespace Scripts.ServeMode.Demo
         [SerializeField] private float _handoffDistanceMeters = 2.5f;
 
         [Tooltip("핸드오프 순간 카메라를 아래로 숙일 각도(도, 의미론적 양수=아래). 학습 데이터 camera_pitch 평균 +10°에 맞춘 초기값.")]
-        [SerializeField] private float _handoffPitchDownDegrees = 10f;
+        // 10 → 0 (2026-08-07): 아래로 10°를 보면 손님 머리 위 배지가 화면 위로 잘려 나간다
+        // (VLM에 보낸 관측 프레임 실물 확인 — 배지 테두리만 상단 가장자리에 걸림).
+        //
+        // 근거: 학습 라벨러(FirstPersonPipelineAutoLabeler)는 배지를 뷰포트에 투영해 중앙 박스
+        // (_centerHalfWidth 0.12 / _centerHalfHeight 0.18, 즉 세로 0.32~0.68) 안에 들어올 때만
+        // TARGET_CONFIRMED를 붙였다. 즉 학습의 CONFIRMED 프레임은 **배지가 화면 중앙에 있는 그림**이다.
+        // 지금 자세는 그 라벨을 받으면서 배지가 안 보이는 화면을 주고 있어, `SERVE+UNCLEAR`가
+        // 성능을 깎았던 것과 같은 종류의 분포 이탈이다(그때는 문자열, 이번은 그림).
+        // 기하: 배지는 눈높이보다 ~0.3m 위 → 2.5m에서 위로 약 7°. 아래로 10°를 보면 시야 중심에서
+        // 17° 위가 되어 프레임을 벗어난다. 0°면 중앙 박스 안으로 들어온다.
+        //
+        // ⚠ 상충하는 근거: 이 초기값 10°는 "학습 데이터 camera_pitch 평균 +10°"에 맞춘 것이다.
+        // 평균은 이동·픽업까지 포함한 전 구간 값이고, 우리가 재현하려는 것은 **서빙 순간의 구도**라
+        // CONFIRMED 프레임 기준을 택했다. 실측으로 확인할 것 — 저장된 관측 프레임에서 배지가
+        // 세로 0.32~0.68에 들어오는지, 그리고 창당 성공률이 32%에서 움직이는지.
+        [SerializeField] private float _handoffPitchDownDegrees;
 
         [Tooltip("좌석별 앵커 수동 오버라이드 — 리허설에서 자동 산출 지점이 나쁜 좌석만 등록한다.")]
         [SerializeField] private AnchorOverride[] _anchorOverrides = Array.Empty<AnchorOverride>();
@@ -98,15 +119,58 @@ namespace Scripts.ServeMode.Demo
         // 시선을 다시 맞춰주므로 매번 새 창이 열린다. 6초 × 6창 구성.
         [SerializeField] private float _vlaTimeoutSeconds = 6f;
 
+        [Tooltip("VLM이 첫 TARGET_CONFIRMED를 낼 때까지 정책의 행동을 보류해 핸드오프 자세를 유지한다.")]
+        // 신설(2026-08-07): VLM 왕복이 0.86~2.1초인데 그동안 정책은 SEARCH_CUSTOMER+UNCLEAR
+        // ("계속 찾아라")를 듣고 움직여, 판정이 도착하기 전에 핸드오프 구도가 무너졌다.
+        // 관측 프레임 실물에서 손님 등 뒤·벽을 찍은 화면이 확인됐고 VLM은 그걸 보고 판정했다.
+        // 자세를 얼려두면 VLM이 배지가 보이는 프레임을 판정하고(실측 conf 0.95), 정책도
+        // 처음부터 SERVE+CONFIRMED에서 출발해 학습 분포와 맞는다.
+        [SerializeField] private bool _suspendUntilVlmConfirm = true;
+
+        [Tooltip("위 보류의 상한(초). 이 시간 안에 확정이 없으면 그냥 진행한다.")]
+        // 4 → 2.5 (2026-08-07): 대기가 사이클을 늘려 영업 마감 전에 판이 안 끝나는 문제가 있었다.
+        // 실측 왕복 상한이 2.1초이므로 2.5초면 첫 응답은 받는다. 못 받으면 어차피 그 판은
+        // 판정 없이 도는 것이고, 4초를 더 기다려봐야 손님이 퇴장할 위험만 커진다.
+        [SerializeField] private float _vlmConfirmWaitSeconds = 2.5f;
+
         [Tooltip("픽업(ACQUIRE_SERVING_TRAY) 단계를 모델에게 맡긴다. 끄면 종전처럼 대본이 건네준다.")]
         // true → false (2026-08-06): 랜덤 시작(2~5m) 조건 실측에서 0~2/10. 방향 분해상 트레이가
         // 화면에 거의 안 잡혀(NV 3300~3500/3450틱) 원거리 탐색 능력이 원인으로 확인됐다.
         // 판당 30초를 소모하면서 데모에 쓸 수 없는 성적이라 대본 픽업으로 되돌린다.
         // 구현·측정 경로는 그대로 보존 — 모델 갱신이나 빠른 GPU 확보 시 스위치만 켜면 재측정된다.
-        [SerializeField] private bool _modelPickup;
+        // true → false (2026-08-07, 재차): VLM 트랙 진단 중에는 끈다. 모델 픽업이 전부 실패해
+        // (경로=fallback) 판당 30초를 태웠고, VLM 판정 대기(4초×6시도)와 합쳐 사이클이
+        // 74초 → 103초로 늘었다. 그 결과 게임 시간이 **영업 마감**에 도달해 손님이 전원 퇴장했고,
+        // VLM은 빈 가게를 보고 "손님이 없다"고 판정했다(실측: "only tables, chairs, wall posters").
+        // 서빙 측정이 끝나면 다시 켤 것 — 구현·측정 경로는 그대로 보존돼 있다.
+        //
+        // (이전) false → true: VLM 트랙에서 픽업도 모델(VLA)에게 맡긴다.
+        // ⚠ 주의 — 이 단계의 **판정**은 VLM이 아니라 기하 오라클(ResolvePickupOracleResult, 항상
+        // TARGET_UNCLEAR 상수)이다. VLM 드라이버(_fsmDriver.Tick)는 서빙과 빈 트레이 수거에만
+        // 붙어 있다. 즉 "배선대를 보고 번호를 비교해 집는다"는 아직 구현이 없으며, 지금 켜지는 것은
+        // "오라클 지시문 + VLA 행동"이다. ACQUIRE 단계 VLM 판정은 별도 작업이 필요하다.
+        // false → true (2026-08-07, 최종): 사용자 방침 — VLA·VLM을 최대한 쓰는 구성으로 측정한다.
+        // 픽업이 실패해도 대본 폴백이 트레이를 쥐여주므로 서빙 측정은 그대로 유효하고,
+        // pickupMode가 분리 집계돼 **한 배치에서 서빙·픽업 두 지표를 동시에** 얻는다.
+        [SerializeField] private bool _modelPickup = true;
 
         [Tooltip("모델 픽업 제한 시간(초). 초과하면 대본 폴백으로 넘어간다. 탐색·접근 시간을 포함한다.")]
-        [SerializeField] private float _vlaPickupTimeoutSeconds = 30f;
+        // 30 → 10 (2026-08-07): 30초는 실패 판마다 그대로 버려져 사이클을 74→103초로 늘렸고,
+        // 게임 시간이 영업 마감에 도달해 손님이 전원 퇴장했다. 정위치 조건에서 성공은 전부
+        // 3초 안에 났으므로 10초면 충분하다(랜덤 시작 조건으로 돌릴 때는 다시 늘릴 것).
+        [SerializeField] private float _vlaPickupTimeoutSeconds = 10f;
+
+        [Tooltip("모델 픽업 시작점을 랜덤화한다. 끄면 대본이 배선대 앞까지 데려다준 자리에서 넘긴다.")]
+        // 신설(2026-08-07): 종전 _modelPickup은 "쥐여주지 않는다"와 "시작점을 2~5m 흩는다"를 함께 했다.
+        // 후자는 보조를 빼는 게 아니라 난이도를 얹는 것이라(탐색·접근이 모델 몫) 두 조건이 뒤섞였다.
+        // 분리해서, 켜면 종전 2/30 조건이 복원되고 끄면 "쥐여주기만 뺀" 정위치 조건이 된다.
+        [SerializeField] private bool _pickupRandomStart;
+
+        [Tooltip("정위치 시작 시 yaw 무작위 폭(±도). 배선대 정면 기준. 180이면 사실상 전방위.")]
+        // 90 근거: 카운터로 막 걸어온 상황이라 대충 그쪽을 보는 것은 자연스럽고, 평균 45° 벗어나므로
+        // 타깃 트레이가 중앙에 오지 않는다 — 조준이 성립하지 않는다. 고정 방향으로 두면 1.56m에서
+        // 화면이 매트로 차 사실상 조준해 주는 셈이 되어 측정이 무의미해진다.
+        [SerializeField] private float _pickupStartYawSpreadDegrees = 90f;
 
         [Tooltip("모델 픽업 시작점 랜덤화 반경(최소~최대, m). 배선대 앞 대기 지점 기준.")]
         [SerializeField] private float _pickupStartMinRadius = 2f;
@@ -836,14 +900,16 @@ namespace Scripts.ServeMode.Demo
             {
                 // ② NAVIGATE 1/2 — 픽업 출발점으로.
                 //
-                // 모델 픽업일 때는 대본이 배선대 앞까지 데려다주지 않는다. 수집 때 시작점·방향을
-                // 랜덤화했으므로(사용자 확인, 2026-08-06) 평가도 같은 분포여야 한다 —
-                // 대기 지점에 세우고 트레이까지 조준해 주면 픽업이 "발화 1회"로 축소돼
-                // 측정이 무의미해진다(직전 배치 실측: 오라클 확정 127/1틱, 발화 0~1회, 9/9 성공).
-                // 랜덤 시작에서는 탐색·접근·조준·집기가 모두 모델 몫이 된다.
+                // 랜덤 시작(_pickupRandomStart)일 때만 대본이 배선대 앞까지 데려다주지 않는다.
+                // 수집 때 시작점·방향을 랜덤화했으므로 그 분포를 재려면 탐색·접근·조준·집기가
+                // 모두 모델 몫이어야 한다 — 실측 2/30.
+                //
+                // 끄면(기본) 대본 주행으로 배선대 앞까지 간 뒤 **트레이를 쥐여주는 것만** 뺀다.
+                // 조준까지 해 주면 픽업이 "발화 1회"로 축소돼 측정이 무의미해지므로(실측: 오라클
+                // 확정 127/1틱, 발화 0~1회, 9/9), yaw는 매트 정면 기준 ±90°로 흩는다.
                 Vector3 matStand = ResolveMatStand();
                 bool arrived = false;
-                if (_modelPickup)
+                if (_modelPickup && _pickupRandomStart)
                 {
                     ApplyRandomPickupStart(matStand);
                     arrived = true;   // 대본 이동이 없으므로 접근 실패도 없다
@@ -856,6 +922,30 @@ namespace Scripts.ServeMode.Demo
                         Debug.LogWarning("[DemoServeDirector] 배선대 접근 실패 — 사이클 중단.");
                         result.detail = "mat_navigate_failed";
                         yield break;
+                    }
+
+                    // 모델이 집을 차례라면 시작 자세를 통제한다 — 위치는 정위치, yaw는 무작위, pitch 수평.
+                    //
+                    // 대본 주행이 남기는 방향은 정의돼 있지 않다(초기화는 회전을 보존하고, 사이클 복귀는
+                    // 마지막 경로 구간의 진행 방향을 남기며, navigate_failed 복구는 초기 회전으로 되돌린다).
+                    // 그대로 두면 판마다 시작 방향이 달라 배치가 하나의 조건이 되지 못한다.
+                    // 그렇다고 매트 정면으로 **고정**하면 1.56m에서 화면이 매트로 차 사실상 조준이 된다.
+                    // 답은 고정이 아니라 **정의된 분포**다 — 정면을 중심으로 ±spread 안에서 흩는다.
+                    if (_modelPickup)
+                    {
+                        GameObject servingMat = GameObject.Find(SERVING_MAT_NAME);
+                        if (servingMat != null)
+                        {
+                            FaceTowardHorizontal(servingMat.transform.position);
+                            float yawOffset = UnityEngine.Random.Range(
+                                -_pickupStartYawSpreadDegrees, _pickupStartYawSpreadDegrees);
+                            _movement.RotateBy(yawOffset);
+                            Debug.Log($"[DemoServeDirector] 픽업 시작 자세 — 정위치, " +
+                                      $"yaw=배선대 정면 기준 {yawOffset:F0}° (±{_pickupStartYawSpreadDegrees:F0}°), pitch 수평.");
+                        }
+                        // pitch는 수평으로 — 트레이를 조준해 주면 픽업이 발화 1회로 축소된다.
+                        _cameraRig.ExternalPitchControl = true;
+                        _cameraRig.ApplyPitchDelta(-_cameraRig.PitchDegrees);
                     }
                 }
 
@@ -1109,11 +1199,19 @@ namespace Scripts.ServeMode.Demo
             // 방향 분해 집계 — "확정 0틱"이 조준 실패(left/right)인지 아예 안 보인 것(not_visible)인지
             // 가른다. 전자면 모델의 조준 문제, 후자면 가림·화면 밖 등 기하 문제다.
             int dirLeft = 0, dirCenter = 0, dirRight = 0, dirNotVisible = 0;
-            int firesBefore = _policy.InteractFireCount;
+            // 행동량 — 실패했을 때 "탐색을 아예 안 하고 서 있었나"와 "훑었는데 못 잡았나"를 가른다.
+            float yawTravelDegrees = 0f, moveTravelMeters = 0f;
+            float lastYaw = _movement.transform.eulerAngles.y;
+            Vector3 lastPos = _movement.transform.position;
+            // 조준 분해 — 십자선(화면 정중앙)이 매 틱 무엇을 향했는가. 집기의 성패는 여기서 갈린다.
+            int aimTargetTray = 0, aimOtherItem = 0, aimBlocked = 0, aimNothing = 0;
+            string lastBlockerName = "-";
+            int firesBefore = 0;   // StartInference가 리셋하므로 그 뒤에 읽는다 (음수 기준선 버그)
             string endReason = "timeout";
             try
             {
                 _policy.StartInference();
+                firesBefore = _policy.InteractFireCount;
 
                 string lastResult = pickupOracleResult;
                 float started = Time.time;
@@ -1140,6 +1238,14 @@ namespace Scripts.ServeMode.Demo
                     else if (direction == "right") dirRight++;
                     else dirNotVisible++;
 
+                    // 조준 분해(2026-08-07): 집기의 성패를 가르는 건 위의 가시성 판정이 아니라
+                    // **화면 정중앙 조준**이다 (AI_Movement.FindAimedItem — 뷰포트 (0.5,0.5) 레이).
+                    // 종전 진단은 "화면 어딘가에 보이나"(NV 카운터)만 봤기 때문에, 실패가
+                    // "못 찾아서"인지 "찾았는데 정중앙에 못 맞춰서"인지 구분되지 않았다.
+                    // 본편 규칙을 읽기 전용으로 복제해 십자선이 실제로 무엇을 향하는지 센다.
+                    TallyAimTarget(order.Number, ref aimTargetTray, ref aimOtherItem,
+                        ref aimBlocked, ref aimNothing, ref lastBlockerName);
+
                     string current = ResolvePickupOracleResult();
                     if (current == RESULT_CONFIRMED) { confirmedTicks++; } else { unclearTicks++; }
                     if (current != lastResult)
@@ -1148,6 +1254,14 @@ namespace Scripts.ServeMode.Demo
                             BuildFsmInstruction(order.Number, STAGE_ACQUIRE_TRAY, current));
                         lastResult = current;
                     }
+
+                    // 행동량 누적 — DeltaAngle로 정규화해야 359°→1° 랩어라운드가 358°로 잡히지 않는다.
+                    float nowYaw = _movement.transform.eulerAngles.y;
+                    Vector3 nowPos = _movement.transform.position;
+                    yawTravelDegrees += Mathf.Abs(Mathf.DeltaAngle(lastYaw, nowYaw));
+                    moveTravelMeters += Vector3.Distance(lastPos, nowPos);
+                    lastYaw = nowYaw;
+                    lastPos = nowPos;
 
                     yield return null;
                 }
@@ -1159,6 +1273,9 @@ namespace Scripts.ServeMode.Demo
                           $"오라클(확정/미확정)={confirmedTicks}/{unclearTicks}틱" +
                           $"{(_pickupOracleFixedConfirmed ? "(고정 확정)" : "")}, " +
                           $"트레이 방향(L/C/R/NV)={dirLeft}/{dirCenter}/{dirRight}/{dirNotVisible}, " +
+                          $"조준(타깃/다른물건/막힘/허공)={aimTargetTray}/{aimOtherItem}/{aimBlocked}/{aimNothing}" +
+                          $"(막은것={lastBlockerName}), " +
+                          $"행동량(yaw/이동)={yawTravelDegrees:F0}°/{moveTravelMeters:F1}m, " +
                           $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
                 _policy.StopInference();   // ExternalPitchControl은 StopInference가 반환한다
 
@@ -1172,7 +1289,106 @@ namespace Scripts.ServeMode.Demo
             onDone(picked);
         }
 
+        /// <summary>
+        /// 십자선(화면 정중앙)이 지금 무엇을 향하는지 분류해 센다 — 본편 `AI_Movement.FindAimedItem`의
+        /// 조준 규칙을 **읽기 전용으로 복제**한 것이다(본편 코드는 건드리지 않는다).
+        ///
+        /// 왜 필요한가: 집기의 성패를 가르는 건 "트레이가 화면 어딘가에 보이나"(가시성 판정)가 아니라
+        /// "화면 정중앙이 트레이에 맞았나"다. 종전 진단은 전자만 봤기 때문에, 실패가 탐색 실패인지
+        /// 조준 실패인지 구분되지 않았고 "원거리 탐색 능력 부재"라는 결론이 그 위에 세워졌다.
+        /// `막은것` 이름이 배선대류면 조준이 낮은 것이고, 그건 SphereCast로 완화 가능한 문제다.
+        /// </summary>
+        private void TallyAimTarget(
+            int orderNumber,
+            ref int aimTargetTray,
+            ref int aimOtherItem,
+            ref int aimBlocked,
+            ref int aimNothing,
+            ref string lastBlockerName)
+        {
+            if (_hintCamera == null)
+            {
+                aimNothing++;
+                return;
+            }
+
+            Ray aimRay = _hintCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            if (!Physics.Raycast(aimRay, out RaycastHit hit, AIM_RAY_DISTANCE, ~0,
+                    QueryTriggerInteraction.Ignore))
+            {
+                aimNothing++;
+                return;
+            }
+
+            PickupableItem item = hit.collider.GetComponentInParent<PickupableItem>();
+            if (item == null)
+            {
+                aimBlocked++;
+                lastBlockerName = hit.collider.name;   // 무엇이 십자선을 가로막았는지
+                return;
+            }
+
+            if (IsTargetTray(item, orderNumber))
+            {
+                aimTargetTray++;
+            }
+            else
+            {
+                aimOtherItem++;
+            }
+        }
+
         // ──────────────────────────── HANDOFF + VLA ────────────────────────────
+
+        /// <summary>
+        /// VLM이 첫 `TARGET_CONFIRMED`를 낼 때까지 정책의 **행동만** 보류해 핸드오프 자세를 유지한다.
+        ///
+        /// 드라이버는 정책이 돌고 있어야만 VLM에 요청을 보내므로(`Tick`의 `!_policy.IsRunning` 게이트),
+        /// "정책을 켜지 않고 VLM만 먼저 돌리기"는 불가능하다. 그래서 추론은 켜되 액션 적용만 끈다.
+        /// 보류 중에도 `Tick`을 계속 불러야 요청이 나간다 — 본 루프가 아직 시작 전이므로 여기서 돈다.
+        /// </summary>
+        private IEnumerator WaitForVlmConfirm()
+        {
+            if (!_suspendUntilVlmConfirm || _fsmDriver == null || _policy == null)
+            {
+                yield break;
+            }
+
+            _policy.ActionsSuspended = true;
+            float waitStarted = Time.time;
+            bool confirmed = false;
+            try
+            {
+                while (Time.time - waitStarted < _vlmConfirmWaitSeconds)
+                {
+                    // 본 루프와 같은 인자로 부른다 — 트레이 보유 여부가 드라이버의 단계 전이 조건이다.
+                    _fsmDriver.Tick(
+                        _movement.HeldItem != null &&
+                        _movement.HeldItem.GetComponent<ServingTray>() != null);
+
+                    if (_fsmDriver.HasFatalVlmError)
+                    {
+                        break;   // 치명 오류는 본 루프가 endReason=vlm_fatal로 처리한다
+                    }
+
+                    string instruction = _fsmDriver.CurrentInstruction;
+                    if (!string.IsNullOrEmpty(instruction) &&
+                        instruction.Contains(RESULT_CONFIRMED))
+                    {
+                        confirmed = true;
+                        break;
+                    }
+
+                    yield return null;
+                }
+            }
+            finally
+            {
+                _policy.ActionsSuspended = false;
+                Debug.Log($"[DemoServeDirector] VLM 판정 대기 종료 — 확정={confirmed}, " +
+                          $"{Time.time - waitStarted:F1}초 대기, FSM=\"{_fsmDriver.CurrentInstruction}\"");
+            }
+        }
 
         /// <summary>핸드오프 1회: 자세 스냅 → 실제 VLM-FSM → VLA 추론 → 성공/타임아웃 관찰.</summary>
         private IEnumerator RunVlaAttempt(Order order, Action<bool> onDone)
@@ -1201,11 +1417,19 @@ namespace Scripts.ServeMode.Demo
             }
 
             bool served = false;
-            int firesBefore = _policy.InteractFireCount;
+            // 버그 수정(2026-08-07): 기준선은 StartInference **뒤에** 읽는다.
+            // StartInference가 InteractFireCount를 0으로 리셋하는데(직전 롤아웃의 잔여 카운트를
+            // "t=0 유령 발화"로 오인하지 않기 위한 의도적 설계), 리셋 전 값을 기준선으로 삼으면
+            // 차이가 음수가 된다. 실측으로 `발화=-3회` 같은 값이 찍혀 진단이 통째로 무의미했다.
+            int firesBefore = 0;   // StartInference가 던지면 finally가 먼저 읽으므로 초기화가 필요하다
             string endReason = "timeout";
             try
             {
                 _policy.StartInference();
+                firesBefore = _policy.InteractFireCount;
+
+                // VLM 첫 판정까지 자세를 얼린다 — 대기 시간은 창에서 빼지 않는다(started를 뒤에 찍는다).
+                yield return WaitForVlmConfirm();
 
                 float started = Time.time;
                 while (Time.time - started < _vlaTimeoutSeconds)

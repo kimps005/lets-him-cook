@@ -128,6 +128,12 @@ namespace Editor
                 ?? harness.AddComponent<TeleopEvalVlmFsmDriver>();
             fsmDriver.Configure(bridge, policy, vlm, hintCamera);
 
+            // 데모는 NavMesh가 좌석 앞 앵커(2.5m)까지 운반한 뒤 모델에게 넘기므로 접근 단계가 없다.
+            // 끄고 두면 VLM이 ProposedStage=APPROACH_CUSTOMER를 계속 제안해 SERVE에 도달하지
+            // 못하고 RECHECK_TARGET 루프에 빠진다 (2026-08-07 실측: SERVE 0회).
+            // 평가 러너(모델 단독 트랙)는 접근부터 모델의 몫이므로 이 값을 켜지 않는다.
+            fsmDriver.ApproachAlreadyDone = true;
+
             var director = harness.GetComponent<DemoServeDirector>()
                 ?? harness.AddComponent<DemoServeDirector>();
             SetField(director, "_policy", policy);

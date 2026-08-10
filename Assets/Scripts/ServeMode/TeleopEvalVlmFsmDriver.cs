@@ -75,6 +75,23 @@ namespace Scripts.ServeMode
                 : GetComponent<QwenVlmFsmClient>();
         }
 
+        /// <summary>
+        /// 접근이 이미 끝난 구성인가 — 켜면 타깃 확정 즉시 SERVE 단계로 넘어간다.
+        ///
+        /// 데모 트랙은 NavMesh가 좌석 앞 앵커(2.5m)까지 운반한 뒤 모델에게 넘기므로 접근 단계가
+        /// 불필요하다. 반면 평가 트랙(모델 단독)은 접근부터 모델의 몫이라 이 스위치를 끈 채로 둔다.
+        /// **기본값 false — 평가 트랙 동작은 바뀌지 않는다.**
+        /// </summary>
+        [Tooltip("접근이 이미 끝난 구성(데모: NavMesh 운반)에서 확정 즉시 SERVE로 전이한다.")]
+        [SerializeField] private bool _approachAlreadyDone;
+
+        /// <summary>런처가 트랙별로 설정한다 — 데모는 true, 평가 러너는 false.</summary>
+        public bool ApproachAlreadyDone
+        {
+            get => _approachAlreadyDone;
+            set => _approachAlreadyDone = value;
+        }
+
         public void Configure(
             VlaInferenceFSMInstructionBridge bridge,
             VlaInferenceClient policy,
@@ -349,6 +366,22 @@ namespace Scripts.ServeMode
                             FirstPersonFSMTaskStateMachine.RESULT_CONFIRMED);
                         _bridge.NotifyCustomerApproachStarted();
                         _stage = RuntimeStage.ApproachCustomer;
+
+                        // 접근이 이미 끝난 구성(데모: NavMesh가 좌석 앞 앵커까지 운반)에서는
+                        // 확정 즉시 SERVE로 넘어간다. 접근 단계를 남겨두면 교착에 빠진다 —
+                        // VLM이 2.5m를 "아직 멀다"고 보아 ProposedStage=APPROACH_CUSTOMER를 계속
+                        // 제안하고, 모델이 다가가면 배지가 화면을 벗어나 UNCLEAR가 되어
+                        // NotifyCustomerLost()로 처음부터 반복된다 (2026-08-07 실측: 최근 지시문
+                        // 60회 중 RECHECK_TARGET 27회, SERVE 0회 — 서빙 발화 조건이 열리지 않았다).
+                        //
+                        // 오라클 트랙은 같은 자리에서 SERVE+CONFIRMED로 직행해 46/50(92%)을 냈다.
+                        // 브리지 전이는 건너뛰지 않고 Approach→Serve를 순서대로 밟는다 — 상태 기계가
+                        // 중간 단계를 빠뜨린 채 진행하지 않게 하기 위함이다.
+                        if (_approachAlreadyDone)
+                        {
+                            _bridge.NotifyServeInteractionStarted();
+                            _stage = RuntimeStage.Serve;
+                        }
                     }
                     else if (decision.Decision ==
                              FirstPersonFSMTaskStateMachine.RESULT_NOT_CONFIRMED)
@@ -366,9 +399,11 @@ namespace Scripts.ServeMode
                 else if (_stage == RuntimeStage.ApproachCustomer ||
                          _stage == RuntimeStage.Serve)
                 {
-                    if (confirmed && decision.ReadyToInteract &&
-                        decision.ProposedStage ==
-                            FirstPersonFSMTaskStateMachine.SERVE_INTERACT)
+                    if (confirmed &&
+                        (_approachAlreadyDone ||
+                         (decision.ReadyToInteract &&
+                          decision.ProposedStage ==
+                              FirstPersonFSMTaskStateMachine.SERVE_INTERACT)))
                     {
                         if (_stage != RuntimeStage.Serve)
                         {

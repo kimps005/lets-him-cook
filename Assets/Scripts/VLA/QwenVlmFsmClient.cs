@@ -66,6 +66,22 @@ namespace Scripts.VLA
 
         [Header("관측")]
         [SerializeField] private UnityEngine.Camera _observationCamera;
+        // 512×288 → 1024×576 (2026-08-07): VLM 판독률이 최대 병목이었다 — 시도 47회 중 확정 12회(26%)로,
+        // 74%가 "배지를 못 읽어서" 증발했다. 배지가 프레임 안에 들어와도(pitch 0으로 해결) 512×288에서는
+        // 숫자가 몇 픽셀이라 판독이 안 된다.
+        //
+        // **VLA 입력에는 영향이 없다** — VlaInferenceClient가 자체 캡처(512×288)를 쓰고 서버가 256×256으로
+        // 다시 줄이므로, 학습 분포를 건드리지 않고 VLM 쪽만 개선한다.
+        //
+        // 1024×576 → 512×288 되돌림 (2026-08-07): **무료 토큰으로 감당이 안 된다.**
+        // 실측 소모 — 11사이클 / VLM 호출 249회 / 토큰 334K → 호출당 약 1.3K, 사이클당 약 31K.
+        // 픽셀을 4배로 올리면 호출당 약 5K가 되어 남은 495K로 **4판**밖에 못 돈다(결론 불가).
+        // 같은 토큰으로 512×288이면 약 16판 — 판수가 훨씬 값지다.
+        //
+        // 판독률 개선(확정률 26%가 최대 병목)은 유료 키 확보 후 재시도할 것. 그때의 근거:
+        // 배지가 프레임 안에 들어와도(pitch 0으로 해결) 512×288에서는 숫자가 몇 픽셀뿐이다.
+        // ⚠ 대안으로 배지 관측 확대(_aiObservationScale ×2→×3)는 토큰 비용이 0이지만
+        // **같은 카메라를 VLA도 보므로 학습 분포(×2)에서 벗어난다** — 함부로 쓰지 말 것.
         [SerializeField] private int _captureWidth = 512;
         [SerializeField] private int _captureHeight = 288;
         [SerializeField, Range(1, 100)] private int _jpgQuality = 85;
@@ -92,8 +108,13 @@ namespace Scripts.VLA
 
         [Tooltip("VLM에 보낸 관측 프레임을 파일로 남긴다 (진단용). persistentDataPath/vlm_frames/")]
         // 기본 off — 켜면 실행마다 JPEG이 쌓인다. "VLM이 뭘 보고 있나"를 확인해야 할 때만 켠다.
+        // 2026-08-07 임시 ON: 픽업을 켠 뒤 VLM 확정률이 26% → 0.6%로 무너졌는데, VLM은 정상
+        // 호출·응답 중이고("배지가 안 보인다"고 답함) 관측 등록 논리도 코드상 정상이라 원인이 안 갈린다.
+        // 저장된 프레임의 배지가 **관측 규격(네모·확대·게이지 없음)**인지 눈으로 확인해야 한다.
+        // 파일 저장은 API 토큰을 쓰지 않는다 — 어차피 나가는 호출의 이미지를 디스크에 복사할 뿐이다.
+        // 배지 렌더링 결함을 잡은 뒤 다시 OFF (2026-08-07). 필요할 때만 켤 것.
         [SerializeField] private bool _debugDumpFrames;
-        [SerializeField] private int _debugDumpFrameLimit = 12;
+        [SerializeField] private int _debugDumpFrameLimit = 20;
         private int _debugDumpCount;
 
         public string ModelName => _resolvedModel;

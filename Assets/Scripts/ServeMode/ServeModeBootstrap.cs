@@ -486,6 +486,33 @@ namespace Scripts.ServeMode
             _automatedCollectPreparation = StartCoroutine(PrepareNextCollectRoutine());
         }
 
+        /// <summary>
+        /// VLM/VLA 수거 스모크가 사용할 단일 빈 트레이 장면을 런타임에 준비한다.
+        /// 녹화 자동 준비와 같은 본편 API를 사용하되, 배경 손님은 만들지 않는다.
+        /// </summary>
+        public IEnumerator PrepareSingleCollectSmokeScenario(System.Action<string> onDone)
+        {
+            yield return null;
+
+            if (!TryResetRecordingCollectScenario(out string error))
+            {
+                onDone?.Invoke(error);
+                yield break;
+            }
+
+            yield return new WaitForSeconds(0.35f);
+
+            if (!TryCreateRecordingCollectibleTray(out error))
+            {
+                onDone?.Invoke(error);
+                yield break;
+            }
+
+            Physics.SyncTransforms();
+            yield return null;
+            onDone?.Invoke(string.Empty);
+        }
+
         private IEnumerator PrepareNextCollectRoutine()
         {
             // 모든 매니저의 Start와 직전 편의 저장 완료 프레임을 먼저 끝낸다.

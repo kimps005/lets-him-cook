@@ -199,7 +199,14 @@ namespace Scripts.ServeMode.Demo
 
         [Header("빈 트레이 VLM 수거")]
         [Tooltip("빈 트레이 탐색부터 반납까지의 제한 시간(초).")]
-        [SerializeField] private float _collectTimeoutSeconds = 60f;
+        [SerializeField] private float _collectTimeoutSeconds = 30f;
+        [SerializeField] private float _collectAttemptTimeoutSeconds = 10f;
+        [Tooltip("빈 트레이에서 이 거리까지 NavMesh로 선행 접근한 뒤, 마지막 정밀 접근은 VLA가 수행합니다.")]
+        [SerializeField] private float _collectApproachDistanceMeters = 3f;
+        [Tooltip("반납 스테이션 앞에서 VLA에게 넘길 최종 접근 거리(미터).")]
+        [SerializeField] private float _collectReturnApproachDistanceMeters = 2f;
+        [Tooltip("반납 스테이션 3m 접근 이후 VLA가 최종 반납 interact를 수행할 수 있는 시간(초).")]
+        [SerializeField] private float _collectReturnTimeoutSeconds = 20f;
 
         [Tooltip("수거용 VLA 서버 연결 대기 시간(초).")]
         [SerializeField] private float _vlaConnectTimeoutSeconds = 10f;
@@ -870,7 +877,7 @@ namespace Scripts.ServeMode.Demo
                 // 좌표·좌석·Transform은 VLM/FSM/VLA에 전달하지 않는다.
                 if (TryGetCollectibleEmptyTray(out ServingTray emptyTray))
                 {
-                    yield return CollectEmptyTrayCycle(emptyTray);
+                    yield return CollectEmptyTrayCycle(emptyTray, null);
                     continue;
                 }
 
@@ -910,37 +917,248 @@ namespace Scripts.ServeMode.Demo
         }
 
         /// <summary>
+        /// 현재 준비된 빈 트레이 후보를 하나 수거·반납한다. 상시 데모 루프와 동일한
+        /// 수거 코루틴을 사용하므로 스모크가 별도 판정 경로를 만들지 않는다.
+        /// </summary>
+        public IEnumerator RunOneCollectionCycle(
+            float trayWaitTimeoutSeconds,
+            Action<string> onDone)
+        {
+            if (!EnsureReady())
+            {
+                onDone?.Invoke("setup_failed");
+                yield break;
+            }
+
+            float waitStarted = Time.unscaledTime;
+            ServingTray emptyTray;
+            while (!TryGetCollectibleEmptyTray(out emptyTray))
+            {
+                if (Time.unscaledTime - waitStarted > trayWaitTimeoutSeconds)
+                {
+                    onDone?.Invoke("tray_wait_timeout");
+                    yield break;
+                }
+
+                yield return null;
+            }
+
+            yield return CollectEmptyTrayCycle(emptyTray, onDone);
+        }
+
+        /// <summary>
         /// 빈 트레이 1개를 수거·반납한다. 후보 집합은 성공/오집기 판정에만 쓰며 VLM과 VLA에는
         /// 오브젝트 참조나 위치를 넘기지 않는다. 두 모델은 실제 1인칭 화면과 FSM 문자열만 받는다.
         /// </summary>
-        private IEnumerator CollectEmptyTrayCycle(ServingTray dispatchedTray)
+        private IEnumerator CollectEmptyTrayCycle(
+            ServingTray dispatchedTray,
+            Action<string> onDone)
         {
             _seatGuard.FillCollectibleEmptyTrays(_collectibleTrayBuffer);
             var eligibleTrays = new HashSet<ServingTray>(_collectibleTrayBuffer);
             if (dispatchedTray == null || !eligibleTrays.Contains(dispatchedTray))
             {
+                onDone?.Invoke("candidate_invalid");
                 yield break;
             }
             if (_movement.IsHoldingItem)
             {
                 Debug.LogWarning("[DemoServeDirector] 빈 트레이 수거 시작 시 손이 차 있어 이번 후보를 건너뜁니다.");
-                yield break;
-            }
-            if (!_fsmDriver.TryBeginCollection(out string fsmError))
-            {
-                Debug.LogWarning("[DemoServeDirector] VLM 트레이 수거 시작 실패: " + fsmError);
+                onDone?.Invoke("hand_not_empty");
                 yield break;
             }
 
+            var retryPolicy = new TrayCollectionRetryPolicy(
+                _collectTimeoutSeconds,
+                _collectAttemptTimeoutSeconds);
+            string finalReason = "timeout";
             _movement.DebugControlSuppressed = true;
+            try
+            {
+                if (!TryGetCollectionApproachPose(
+                        dispatchedTray,
+                        out Vector3 approachPosition,
+                        out Quaternion approachRotation))
+                {
+                    finalReason = "collect_approach_unavailable";
+                    yield break;
+                }
+
+                bool approached = false;
+                yield return NavigateTo(approachPosition, ok => approached = ok);
+                if (!approached)
+                {
+                    finalReason = "collect_approach_navigate_failed";
+                    yield break;
+                }
+
+                TeleportRig(approachPosition, approachRotation);
+                FaceTowardHorizontal(dispatchedTray.transform.position);
+                AimPitchToward(dispatchedTray.transform.position + Vector3.up * TRAY_AIM_HEIGHT);
+                Debug.Log($"[DemoServeDirector] 트레이 선행 접근 완료 — 거리={_collectApproachDistanceMeters:F1}m, 대상={dispatchedTray.name}");
+
+                for (int attempt = 0; attempt < retryPolicy.MaxAttempts; attempt++)
+                {
+                    string attemptReason = null;
+                    yield return RunCollectionAttempt(
+                        dispatchedTray,
+                        eligibleTrays,
+                        attempt + 1,
+                        retryPolicy.AttemptTimeoutSeconds,
+                        reason => attemptReason = reason);
+
+                    finalReason = string.IsNullOrWhiteSpace(attemptReason)
+                        ? "timeout"
+                        : attemptReason;
+                    if (finalReason == "success" || finalReason == "vlm_fatal")
+                    {
+                        break;
+                    }
+
+                    if (attempt + 1 < retryPolicy.MaxAttempts)
+                    {
+                        TeleportRig(approachPosition, approachRotation);
+                        FaceTowardHorizontal(dispatchedTray.transform.position);
+                        AimPitchToward(dispatchedTray.transform.position + Vector3.up * TRAY_AIM_HEIGHT);
+                        yield return null;
+                    }
+                }
+            }
+            finally
+            {
+                _movement.SetMoveInput(Vector2.zero);
+                _movement.DebugControlSuppressed = false;
+                onDone?.Invoke(finalReason);
+            }
+        }
+
+        private bool TryGetCollectionApproachPose(
+            ServingTray tray,
+            out Vector3 approachPosition,
+            out Quaternion approachRotation)
+        {
+            approachPosition = _movement.transform.position;
+            approachRotation = _movement.transform.rotation;
+            if (tray == null || _movement == null)
+            {
+                return false;
+            }
+
+            Vector3 awayFromTray = _movement.transform.position - tray.transform.position;
+            awayFromTray.y = 0f;
+            if (awayFromTray.sqrMagnitude < 0.01f)
+            {
+                awayFromTray = -tray.transform.forward;
+                awayFromTray.y = 0f;
+            }
+            awayFromTray.Normalize();
+
+            Vector3 candidate = tray.transform.position +
+                                awayFromTray * Mathf.Max(0.5f, _collectApproachDistanceMeters);
+            if (!TrySampleOnNavMesh(candidate, out approachPosition, HALL_AREA_MASK))
+            {
+                for (int index = 0; index < 8; index++)
+                {
+                    Vector3 radial = Quaternion.Euler(0f, index * 45f, 0f) * awayFromTray;
+                    candidate = tray.transform.position +
+                                radial * Mathf.Max(0.5f, _collectApproachDistanceMeters);
+                    if (TrySampleOnNavMesh(candidate, out approachPosition, HALL_AREA_MASK))
+                    {
+                        break;
+                    }
+
+                    if (index == 7)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            Vector3 lookDirection = tray.transform.position - approachPosition;
+            lookDirection.y = 0f;
+            approachRotation = lookDirection.sqrMagnitude > 0.01f
+                ? Quaternion.LookRotation(lookDirection.normalized, Vector3.up)
+                : _movement.transform.rotation;
+            return true;
+        }
+
+        private bool TryGetReturnApproachPose(
+            out Vector3 approachPosition,
+            out Quaternion approachRotation)
+        {
+            approachPosition = _movement.transform.position;
+            approachRotation = _movement.transform.rotation;
+            if (_trayStation == null || _movement == null)
+            {
+                return false;
+            }
+
+            Vector3 awayFromStation = _movement.transform.position - _trayStation.transform.position;
+            awayFromStation.y = 0f;
+            if (awayFromStation.sqrMagnitude < 0.01f)
+            {
+                awayFromStation = -_trayStation.transform.forward;
+                awayFromStation.y = 0f;
+            }
+            awayFromStation.Normalize();
+
+            float approachDistance = Mathf.Max(0.5f, _collectReturnApproachDistanceMeters);
+            Vector3 candidate = _trayStation.transform.position +
+                                awayFromStation * approachDistance;
+            if (!TrySampleOnNavMesh(candidate, out approachPosition, HALL_AREA_MASK))
+            {
+                for (int index = 0; index < 8; index++)
+                {
+                    Vector3 radial = Quaternion.Euler(0f, index * 45f, 0f) * awayFromStation;
+                    candidate = _trayStation.transform.position + radial * approachDistance;
+                    if (TrySampleOnNavMesh(candidate, out approachPosition, HALL_AREA_MASK))
+                    {
+                        break;
+                    }
+
+                    if (index == 7)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            Vector3 lookDirection = _trayStation.transform.position - approachPosition;
+            lookDirection.y = 0f;
+            approachRotation = lookDirection.sqrMagnitude > 0.01f
+                ? Quaternion.LookRotation(lookDirection.normalized, Vector3.up)
+                : _movement.transform.rotation;
+            return true;
+        }
+
+        private IEnumerator RunCollectionAttempt(
+            ServingTray dispatchedTray,
+            HashSet<ServingTray> eligibleTrays,
+            int attemptNumber,
+            float attemptTimeoutSeconds,
+            Action<string> onDone)
+        {
             ServingTray pickedTray = null;
             string endReason = "timeout";
             int firesBefore = 0;
+            bool collectionAimLockLogged = false;
+            bool returnApproachCompleted = false;
             try
             {
+                if (!_fsmDriver.TryBeginCollection(out string fsmError))
+                {
+                    Debug.LogWarning("[DemoServeDirector] VLM 트레이 수거 시작 실패: " + fsmError);
+                    endReason = "fsm_start_failed";
+                    yield break;
+                }
+
                 _policy.StartInference();
                 firesBefore = _policy.InteractFireCount;
-                float connectDeadline = Time.unscaledTime + _vlaConnectTimeoutSeconds;
+                float attemptStarted = Time.unscaledTime;
+                float phaseTimeoutSeconds = attemptTimeoutSeconds;
+                float connectDeadline = Mathf.Min(
+                    attemptStarted + _vlaConnectTimeoutSeconds,
+                    attemptStarted + attemptTimeoutSeconds);
                 while (!_policy.IsRunning && Time.unscaledTime < connectDeadline)
                 {
                     yield return null;
@@ -951,8 +1169,7 @@ namespace Scripts.ServeMode.Demo
                     yield break;
                 }
 
-                float started = Time.unscaledTime;
-                while (Time.unscaledTime - started < _collectTimeoutSeconds)
+                while (Time.unscaledTime - attemptStarted < phaseTimeoutSeconds)
                 {
                     PickupableItem heldItem = _movement.HeldItem;
                     ServingTray heldTray = heldItem != null
@@ -975,9 +1192,65 @@ namespace Scripts.ServeMode.Demo
                     {
                         pickedTray = heldTray;
                         Debug.Log($"[DemoServeDirector] VLM 빈 트레이 픽업 확인 — {pickedTray.name}");
+
+                        if (_trayStation == null ||
+                            !TryGetReturnApproachPose(
+                                out Vector3 returnApproachPosition,
+                                out Quaternion returnApproachRotation))
+                        {
+                            endReason = "return_approach_unavailable";
+                            break;
+                        }
+
+                        bool returnedNearStation = false;
+                        yield return NavigateTo(
+                            returnApproachPosition,
+                            ok => returnedNearStation = ok);
+                        if (!returnedNearStation)
+                        {
+                            endReason = "return_approach_navigate_failed";
+                            break;
+                        }
+
+                        TeleportRig(returnApproachPosition, returnApproachRotation);
+                        FaceTowardHorizontal(_trayStation.transform.position);
+                        AimPitchToward(
+                            _trayStation.transform.position + Vector3.up * TRAY_AIM_HEIGHT);
+                        returnApproachCompleted = true;
+                        attemptStarted = Time.unscaledTime;
+                        phaseTimeoutSeconds = Mathf.Max(
+                            attemptTimeoutSeconds,
+                            _collectReturnTimeoutSeconds);
+                        Debug.Log(
+                            $"[DemoServeDirector] 반납 스테이션 선행 접근 완료 — 거리={_collectReturnApproachDistanceMeters:F1}m, " +
+                            $"반납 VLA 제한={phaseTimeoutSeconds:F0}초");
                     }
 
                     _fsmDriver.Tick(heldTray != null, heldTrayIsEmpty);
+
+                    // VLM이 트레이를 확인한 뒤 접근하는 동안에는 VLA의 큰 yaw 회전으로
+                    // 타깃을 잃지 않도록 몸통과 AI 카메라를 트레이에 계속 고정한다.
+                    // 이동 입력(전진/후진)은 그대로 VLA에 맡긴다.
+                    string instruction = _fsmDriver.CurrentInstruction ?? string.Empty;
+                    bool shouldLockCollectionAim =
+                        !returnApproachCompleted &&
+                        pickedTray == null &&
+                        !heldTrayIsEmpty &&
+                        instruction.IndexOf("APPROACH_EMPTY_TRAY", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (shouldLockCollectionAim)
+                    {
+                        if (!collectionAimLockLogged)
+                        {
+                            Debug.Log("[DemoServeDirector] 트레이 접근 중 AI 카메라 조준 고정");
+                            collectionAimLockLogged = true;
+                        }
+                        FaceTowardHorizontal(dispatchedTray.transform.position);
+                        AimPitchToward(dispatchedTray.transform.position + Vector3.up * TRAY_AIM_HEIGHT);
+                    }
+                    else
+                    {
+                        collectionAimLockLogged = false;
+                    }
 
                     if (_fsmDriver.HasFatalVlmError)
                     {
@@ -997,7 +1270,7 @@ namespace Scripts.ServeMode.Demo
             finally
             {
                 Debug.Log(
-                    $"[DemoServeDirector] VLM 트레이 수거 종료 — 사유={endReason}, " +
+                    $"[DemoServeDirector] VLM 트레이 수거 종료 — 시도={attemptNumber}, 사유={endReason}, " +
                     $"발화={_policy.InteractFireCount - firesBefore}회, " +
                     $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
                     $"VLM=\"{_fsmDriver.LastVlmStatus}\"");
@@ -1012,6 +1285,7 @@ namespace Scripts.ServeMode.Demo
                 {
                     ReturnStaleHeldItem();
                 }
+                onDone?.Invoke(endReason);
             }
         }
 

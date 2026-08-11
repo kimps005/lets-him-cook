@@ -58,6 +58,29 @@ namespace Editor
             Debug.Log("[DemoLauncher] 데모 리허설 배치 시작 — 사이클별 결과는 콘솔, 최종 집계는 완료 시 출력됩니다.");
         }
 
+        [MenuItem(MENU_ROOT + "수거 스모크 10회 시작", priority = 3)]
+        private static void StartCollectionSmoke()
+        {
+            DemoServeDirector director = AssembleDirector(out _);
+            if (director == null)
+            {
+                return;
+            }
+
+            var bootstrap = Object.FindFirstObjectByType<ServeModeBootstrap>(FindObjectsInactive.Include);
+            if (bootstrap == null)
+            {
+                Debug.LogError("[DemoLauncher] ServeModeBootstrap을 찾지 못했습니다.");
+                return;
+            }
+
+            GameObject harness = GameObject.Find(HARNESS_NAME);
+            var smoke = harness.GetComponent<DemoTrayCollectionSmokeRunner>()
+                ?? harness.AddComponent<DemoTrayCollectionSmokeRunner>();
+            smoke.StartSmoke(director, bootstrap, 10);
+            Debug.Log("[DemoLauncher] 트레이 수거 스모크 10회 시작 — 회차별 결과를 콘솔에 출력합니다.");
+        }
+
         /// <summary>
         /// 데모 디렉터까지의 공용 조립 — 평가 배관 조립(Assemble) 재사용 + 디렉터 부착·배선.
         /// </summary>

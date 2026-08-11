@@ -63,9 +63,13 @@ namespace Scripts.VLA
             OrderNumberBoard = 3,
         }
 
-        /// <summary>판독 결과의 위생 범위 — 이 밖의 값은 오독으로 보고 미판독(0) 처리한다.</summary>
+        /// <summary>
+        /// 판독 결과의 위생 범위 — 이 밖의 값은 오독으로 보고 미판독(0) 처리한다.
+        /// **게임의 주문 번호 범위(1~15)와 일치시켜야 한다.** 넓게 두면 명백한 오독(예: 87)이
+        /// 그대로 통과해 엉뚱한 손님을 타깃으로 잡는다.
+        /// </summary>
         private const int MIN_READABLE_ORDER_NUMBER = 1;
-        private const int MAX_READABLE_ORDER_NUMBER = 99;
+        private const int MAX_READABLE_ORDER_NUMBER = 15;
 
         public const string ApiKeyEnvironmentVariable = "DASHSCOPE_API_KEY";
         public const string BaseUrlEnvironmentVariable = "QWEN_VLM_BASE_URL";
@@ -725,9 +729,13 @@ namespace Scripts.VLA
                 // 지식이 없으면 숫자로 해석할 근거가 없다.
                 "The robot is standing at the serving counter. A wall-mounted monitor above " +
                 "the counter displays the order number as bright text on a dark screen. " +
-                // 맥락 ③: 후보 공간을 좁힌다. '1'은 세로 획 하나라 막대와 형태가 같다.
-                "The number is a single digit from 1 to 9. A '1' appears as a single " +
-                "vertical stroke, which can look like a plain bar at this resolution. " +
+                // 맥락 ③: 후보 공간을 좁힌다. 게임의 주문 번호 범위는 1~15이므로 **두 자리도 나온다** —
+                // "한 자리"로 못 박으면 10~15에서 앞자리를 놓치거나 통째로 오독한다.
+                // '1'과 '11'은 세로 획만으로 이뤄져 저해상도에서 막대처럼 보인다.
+                "The number is between 1 and 15, so it may have one or two digits. " +
+                "Read every digit you can see — do not drop a leading digit. " +
+                "Thin numerals made of vertical strokes ('1', '11') can look like plain bars " +
+                "at this resolution; judge by stroke count and spacing. " +
                 // 맥락 ④: 저해상도를 정상으로 알리고, 형태 기반 판단을 허용한다.
                 "The frame is low resolution by design; identify the digit from its overall " +
                 "shape rather than from crisp edges. " +

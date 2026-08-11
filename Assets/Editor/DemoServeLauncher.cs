@@ -150,6 +150,22 @@ namespace Editor
             // 배선대 번호 판독(PRD §2.1)용. 서빙 판정과 **같은 인스턴스**를 넘겨야 요청 잠금이
             // 공유돼 두 경로가 동시에 요청하는 일이 없다. null이면 디렉터가 판독을 건너뛴다.
             SetField(director, "_vlm", vlm);
+
+            // ── 회전 속도 실험 (2026-08-11, plan_yaw_latency.md — 이 브랜치 한정 미측정 조건) ──
+            //
+            // 가설: RTT 749ms × 회전 180°/s = 지연당 최대 135° 오버슈트가 배지 조준을 방해한다.
+            // 회전을 절반으로 낮추고, 느려진 만큼 창을 늘려 총 행동 시간을 유지한다(9초×4 = 36초).
+            //
+            // **런처 주입인 이유**: `_maxYawSpeedDegPerSec`는 씬(AI_Maps.unity)에 180으로
+            // 직렬화돼 있어 소스 기본값을 바꿔도 반영되지 않는다. 여기서 주입하면 데모 실행에만
+            // 적용되고, 소스 기본값·씬·다른 트랙(평가/V2)은 180 그대로다(기획서 5.1의 안 B).
+            //
+            // 되돌릴 때는 이 블록만 지우면 된다. 기준선: vlm-track-fixes @ 2fb84c61 (180/6초×6, 70%).
+            SetField(policy, "_maxYawSpeedDegPerSec", 90f);
+            SetField(director, "_vlaTimeoutSeconds", 9f);
+            SetField(director, "_vlaRetryCount", 3);
+            Debug.Log("[DemoLauncher] 회전 실험 조건 주입 — yaw 90°/s, 창 9초×4 (기준선 180°/s, 6초×6).");
+
             return director;
         }
 

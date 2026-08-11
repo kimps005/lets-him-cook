@@ -636,6 +636,9 @@ namespace Scripts.ServeMode.Demo
             CreateCostVolumes(hall, bake, floorY);
             NavMesh.SetAreaCost(COSTLY_AREA, COSTLY_AREA_COST);
 
+            // 테이블 구멍 직사각화 — 같은 이유로 베이크 전에 깔아야 한다.
+            CarveRectangularTableHoles(floorY);
+
             var surfaceObject = new GameObject("DemoNavMeshSurface");
             surfaceObject.transform.position = new Vector3(bake.center.x, floorY, bake.center.z);
 
@@ -671,6 +674,119 @@ namespace Scripts.ServeMode.Demo
             AddCostVolume(root.transform, floorY, hall.max.x, bake.max.x, bake.min.z, bake.max.z);
             AddCostVolume(root.transform, floorY, hall.min.x, hall.max.x, bake.min.z, hall.min.z);
             AddCostVolume(root.transform, floorY, hall.min.x, hall.max.x, hall.max.z, bake.max.z);
+        }
+
+        /// <summary>Unity 내장 Not Walkable 영역 인덱스 — 이 볼륨 안은 메시가 아예 깔리지 않는다.</summary>
+        private const int NOT_WALKABLE_AREA = 1;
+
+        /// <summary>테이블 구멍 박스의 XZ 여유(미터) — 콜라이더가 이미 깎는 범위를 살짝만 감싼다.
+        /// 크게 잡으면 서빙 반경(2.5m) 안으로 접근할 자리가 좁아진다.</summary>
+        private const float TABLE_HOLE_MARGIN = 0.15f;
+
+        /// <summary>같은 테이블로 묶을 좌석 간 최대 거리(미터) — 2인석 맞은편 의자 간격보다 넉넉하고
+        /// 옆 테이블과의 간격보다 좁아야 한다.</summary>
+        private const float TABLE_CLUSTER_RADIUS = 2.2f;
+
+        /// <summary>
+        /// 테이블·의자 주변의 걷기 불가 영역을 **직사각형**으로 만든다.
+        ///
+        /// 기본 베이크는 테이블·의자 콜라이더를 복셀 단위로 깎아 구멍이 다각형으로 각지고,
+        /// 경로가 그 가장자리를 타면서 움직임이 지그재그로 보인다(2026-08-11 사용자 관찰).
+        /// 테이블 단위로 Not Walkable 박스를 깔면 콜라이더가 깎던 들쭉날쭉한 경계가 박스 안에
+        /// 묻히고, 최종 구멍은 박스의 직사각 경계가 된다 — 경로가 직선 가장자리를 따라 흐른다.
+        ///
+        /// 테이블 판별은 이름이 아니라 **좌석 위치 군집**으로 한다. 좌석 이름 규약(Seat_NN_방향)에
+        /// 기대면 존 접미사(_Entry 등) 변형마다 파싱이 깨진다. 좌석은 물리적으로 테이블을 사이에
+        /// 두고 붙어 있으므로 거리 군집이 곧 테이블 단위다.
+        /// </summary>
+        private void CarveRectangularTableHoles(float floorY)
+        {
+            // ① 좌석을 위치로 군집화한다 (SeatGuard 더미는 베이크 경계 계산과 같은 이유로 제외).
+            var clusters = new List<List<Transform>>();
+            foreach (Seat seat in FindObjectsByType<Seat>(FindObjectsSortMode.None))
+            {
+                if (seat.name.StartsWith("SeatGuard_", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                List<Transform> home = null;
+                foreach (var cluster in clusters)
+                {
+                    foreach (Transform member in cluster)
+                    {
+                        Vector3 delta = member.position - seat.transform.position;
+                        delta.y = 0f;
+                        if (delta.magnitude <= TABLE_CLUSTER_RADIUS)
+                        {
+                            home = cluster;
+                            break;
+                        }
+                    }
+                    if (home != null) { break; }
+                }
+
+                if (home == null)
+                {
+                    home = new List<Transform>();
+                    clusters.Add(home);
+                }
+                home.Add(seat.transform);
+            }
+
+            if (clusters.Count == 0)
+            {
+                return;   // 좌석이 없으면 직사각화할 대상도 없다 — 기존 베이크 그대로
+            }
+
+            // ② 군집마다 의자 렌더러 + 근처 테이블 프랍 렌더러를 감싸는 직사각 박스를 깐다.
+            var root = new GameObject("DemoTableHoleVolumes");
+            GameObject tablesRoot = GameObject.Find("Tables");
+            int made = 0;
+            foreach (var cluster in clusters)
+            {
+                var box = new Bounds(cluster[0].position, Vector3.zero);
+                foreach (Transform seat in cluster)
+                {
+                    Renderer seatRenderer = seat.GetComponentInChildren<Renderer>();
+                    if (seatRenderer != null) { box.Encapsulate(seatRenderer.bounds); }
+                    else { box.Encapsulate(seat.position); }
+                }
+
+                // 테이블 프랍은 좌석 사이에 있으므로 군집 중심 근처의 것만 골라 감싼다.
+                if (tablesRoot != null)
+                {
+                    Vector3 center = box.center;
+                    foreach (Transform table in tablesRoot.transform)
+                    {
+                        Vector3 delta = table.position - center;
+                        delta.y = 0f;
+                        if (delta.magnitude > TABLE_CLUSTER_RADIUS)
+                        {
+                            continue;
+                        }
+                        Renderer tableRenderer = table.GetComponentInChildren<Renderer>();
+                        if (tableRenderer != null) { box.Encapsulate(tableRenderer.bounds); }
+                    }
+                }
+
+                var volumeObject = new GameObject($"TableHole_{made}");
+                volumeObject.transform.SetParent(root.transform, false);
+                volumeObject.transform.position = new Vector3(box.center.x, floorY, box.center.z);
+
+                var volume = volumeObject.AddComponent<NavMeshModifierVolume>();
+                volume.center = Vector3.zero;
+                // 높이 2m(바닥 ±1m): 바닥 복셀은 확실히 덮되, 위층·천장 구조물에는 닿지 않는다.
+                volume.size = new Vector3(
+                    box.size.x + TABLE_HOLE_MARGIN * 2f,
+                    2f,
+                    box.size.z + TABLE_HOLE_MARGIN * 2f);
+                volume.area = NOT_WALKABLE_AREA;
+                made++;
+            }
+
+            Debug.Log($"[DemoServeDirector] 테이블 구멍 직사각화 — 좌석 군집 {clusters.Count}개 → " +
+                      $"Not Walkable 박스 {made}개 (여유 {TABLE_HOLE_MARGIN:F2}m).");
         }
 
         /// <summary>XZ 사각형 하나를 고비용 영역 볼륨으로 세운다. 두께가 없으면 만들지 않는다.</summary>
@@ -1925,7 +2041,23 @@ namespace Scripts.ServeMode.Demo
             var actor = _movement.GetComponent<AIActor>();
             TrayStation station = FindFirstObjectByType<TrayStation>(FindObjectsInactive.Include);
 
-            if (actor != null && station != null && station.ReturnTrayFrom(actor).Success)
+            // 음식이 실린 트레이는 **스택에 반납하지 않는다.** 스택은 빈 트레이 보관소이고,
+            // 본편 ReturnTrayFrom은 적재 여부를 검사하지 않는다(플레이어가 음식 실린 트레이를
+            // 스택에 꽂을 일이 없다는 전제).
+            //
+            // 데모에서는 실패 판(vla_timeout_exhausted)이 끝나면 로봇이 음식 실린 트레이를 든 채로
+            // 남고, 다음 사이클 시작 때 이 경로로 반납된다 → **스택 위에 음식이 얹힌 그림**이 된다
+            // (2026-08-11 실측: 50판 중 15판 실패, 그만큼 누적).
+            //
+            // 음식이 있으면 아래 TryPlace()로 그 자리에 내려놓는다. 스택에 없는 트레이는
+            // ServingCounterManager의 회수 로직이 다음 리셋 때 음식까지 정리한다.
+            ServingTray heldTray = _movement.HeldItem != null
+                ? _movement.HeldItem.GetComponent<ServingTray>()
+                : null;
+            bool hasFood = heldTray != null && heldTray.HasLoadedItems;
+
+            if (!hasFood && actor != null && station != null &&
+                station.ReturnTrayFrom(actor).Success)
             {
                 return;
             }

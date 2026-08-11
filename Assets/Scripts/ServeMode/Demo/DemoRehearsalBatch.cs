@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using Gameplay;
 using UnityEngine;
 
 namespace Scripts.ServeMode.Demo
@@ -105,6 +106,17 @@ namespace Scripts.ServeMode.Demo
             var results = new List<DemoServeDirector.DemoCycleResult>();
             float batchStarted = Time.realtimeSinceStartup;
 
+            // 리포트 경로는 **배치 시작 시점에 한 번** 정한다. 사이클마다 같은 파일을 덮어쓰므로
+            // 중간에 끊겨도 직전 사이클까지의 기록이 디스크에 남는다.
+            //
+            // try/finally로는 이 목적을 달성할 수 없다 — 정지 버튼이 부르는 StopCoroutine은
+            // finally를 실행하지 않는다(러너 AbortRollout과 같은 제약). 그래서 매 사이클 저장한다.
+            // 파일명의 판수는 **계획값**이다. 실제 완료 수는 JSON 안의 completedCycles를 볼 것.
+            string reportPath = Path.Combine(
+                Application.persistentDataPath,
+                $"demo_rehearsal_{_cycles}회_{DateTime.Now:yyyyMMdd_HHmmss}.json");
+            bool reportPathAnnounced = false;
+
             for (int i = 0; i < _cycles; i++)
             {
                 // 앵커 전략 — 기본은 단일 조건(_fixedStrategy)이다.
@@ -123,6 +135,25 @@ namespace Scripts.ServeMode.Demo
                 ServeModeReflection.Invoke(_runner, "ResetHall");
                 yield return null;   // 리셋 이벤트(despawn 등)가 한 프레임 소화되도록
 
+                // 주문 번호 시작값 무작위화 (2026-08-11, PRD §2.1 "번호 다양성" 요건).
+                //
+                // 종전에는 리셋마다 발급기가 1로 돌아가 **50판 전부 주문 #1**이었다 — '1'은 세로
+                // 획 하나뿐인 특수한 숫자라, 판독 50/50이 다른 번호로 일반화된다는 보장이 없다.
+                // 게임 번호 범위는 1~15이고 사이클당 손님 3명이 N, N+1, N+2를 받으므로
+                // 시작값을 1~13에서 뽑으면 15를 넘지 않는다.
+                //
+                // 발급기 필드 직접 주입인 이유: 공개 API(TrySetReverseNumbering)는 정순 1/역순 15
+                // 두 시작값뿐이라 중간 번호(4~12)가 영영 안 나온다. 본편 무수정 원칙에 따라
+                // 리플렉션으로 넣는다(프로젝트 관례). ResetHall 직후 = 진행 중 주문 0이므로
+                // 번호 충돌(TrySetReverseNumbering이 막는 그 위험)도 없다.
+                if (OrderManager.Instance != null)
+                {
+                    int startNumber = UnityEngine.Random.Range(1, 14);   // [1, 13]
+                    ServeModeReflection.SetField(OrderManager.Instance, "_nextOrderNumber", startNumber);
+                    Debug.Log($"[DemoRehearsal] 주문 번호 시작값 = {startNumber} (이번 사이클 손님: " +
+                              $"#{startNumber}~#{startNumber + _customersPerCycle - 1})");
+                }
+
                 for (int c = 0; c < _customersPerCycle; c++)
                 {
                     _spawner.SpawnCustomer();
@@ -136,6 +167,15 @@ namespace Scripts.ServeMode.Demo
                           $"{(result.served ? "✅ 성공" : "❌ 실패")} " +
                           $"[{result.anchorStrategy}] " +
                           $"(#{result.targetOrderNumber}, {result.detail}, {result.elapsedSeconds:F0}초)");
+
+                // 사이클이 끝날 때마다 저장한다 — 여기서 끊겨도 여기까지는 남는다.
+                // 50판 기준 23KB짜리 파일을 50번 쓰는 비용은 무시할 수준이다.
+                SaveReport(reportPath, results, batchStarted);
+                if (!reportPathAnnounced)
+                {
+                    reportPathAnnounced = true;
+                    Debug.Log($"[DemoRehearsal] 리포트 저장 시작 — {reportPath} (사이클마다 갱신)");
+                }
 
                 // 이동 실패는 대부분 문틀 끼임 — 리그를 시작점으로 복구해 남은 판의 연쇄 실패를 막는다
                 // (2026-08-05 실측: 낀 몸이 안 풀려 배치 후반 4판이 전부 mat_navigate_failed).
@@ -224,20 +264,54 @@ namespace Scripts.ServeMode.Demo
                 sb.AppendLine($"  {kv.Key}: {kv.Value}회");
             }
 
-            string path = Path.Combine(
-                Application.persistentDataPath,
-                $"demo_rehearsal_{_cycles}회_{DateTime.Now:yyyyMMdd_HHmmss}.json");
-            File.WriteAllText(path, JsonUtility.ToJson(new ResultList { results = results }, prettyPrint: true));
-            sb.AppendLine($"리포트: {path}");
+            // 마지막으로 한 번 더 저장한다 — 루프 안의 저장과 같은 파일이라 덮어쓰기다.
+            SaveReport(reportPath, results, batchStarted);
+            sb.AppendLine($"리포트: {reportPath}");
 
             Debug.Log(sb.ToString());
             _run = null;
+        }
+
+        /// <summary>
+        /// 현재까지의 결과를 리포트 파일에 덮어쓴다. 사이클마다 호출되므로 **중간에 끊겨도**
+        /// 직전 사이클까지의 기록이 남는다. 저장 실패가 배치를 죽이지 않도록 예외를 격리한다
+        /// (디스크 문제로 측정 자체를 잃는 것이 더 큰 손해다).
+        /// </summary>
+        private void SaveReport(
+            string path,
+            List<DemoServeDirector.DemoCycleResult> results,
+            float batchStarted)
+        {
+            try
+            {
+                var payload = new ResultList
+                {
+                    plannedCycles = _cycles,
+                    completedCycles = results.Count,
+                    elapsedMinutes = (Time.realtimeSinceStartup - batchStarted) / 60f,
+                    results = results,
+                };
+                File.WriteAllText(path, JsonUtility.ToJson(payload, prettyPrint: true));
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning($"[DemoRehearsal] 리포트 저장 실패 — {exception.Message}");
+            }
         }
 
         /// <summary>JsonUtility는 최상위 배열을 못 다루므로 리스트를 감싼다.</summary>
         [Serializable]
         private struct ResultList
         {
+            /// <summary>배치가 목표한 판수. 파일명에 쓰인 값과 같다.</summary>
+            public int plannedCycles;
+
+            /// <summary>실제로 끝난 판수. **중간에 끊겼다면 plannedCycles보다 작다.**</summary>
+            public int completedCycles;
+
+            /// <summary>저장 시점까지의 경과 시간(분).</summary>
+            public float elapsedMinutes;
+
             public List<DemoServeDirector.DemoCycleResult> results;
         }
     }

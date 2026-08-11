@@ -757,6 +757,31 @@ namespace Scripts.VLA
                 "You are the vision module of a restaurant robot. This is the unmodified " +
                 "first-person frame used by its action model. The task is to serve customer number " +
                 targetOrderNumber + ". " + phaseInstruction + " " +
+                // ── 맥락 블록 (2026-08-11, 배선대 판독에서 검증된 방법의 배지판) ──
+                // 판정 규칙은 아래에 그대로 두고 씬 사실만 앞에 더한다. 규칙을 맨 끝에 유지하는
+                // 것도 의도다 — 마지막 지시의 준수율이 높아 핵심 규칙이 맥락에 희석되지 않는다.
+                // 유도 편향 방어: "있을 것"류 문장 없이 검증 가능한 씬 사실만 서술한다.
+                "This is a rendered 3D game frame, not a photograph. " +
+                // 배지의 위치·생김새 (코드 사실: 머리 위 0.72m, 관측 규격 어두운 사각 판 + 흰 숫자)
+                "Each seated customer has an order badge floating directly above their head - " +
+                "a dark rectangular panel showing a white number. " +
+                // 번호 범위·두 자리 대응 (번호 무작위화로 1~13이 실제로 나온다)
+                "The number is between 1 and 15 and may have two digits. Read every digit - " +
+                "do not drop a leading digit. Thin numerals ('1', '11') can look like plain bars " +
+                "at this resolution; judge by stroke count and spacing. " +
+                // 저해상도 형태 판단 허용 (배선대 검증분)
+                "The frame is low resolution by design; identify digits by overall shape " +
+                "rather than crisp edges. " +
+                // 혼동원 배제 — 실측 오판("ceiling signage") + 배선대 모니터 초록 숫자(실존 혼동원)
+                "Numbers on ceiling signs, wall posters, menu boards, or the green number on " +
+                "the counter monitor are NOT customer badges - ignore them. " +
+                // 오배달 시도 직후 재판정 대응 (OnWrongOrderServed가 배지를 붉게 점멸시킨다)
+                "A badge's background may briefly turn red when the customer is upset; " +
+                "it is still the same badge. " +
+                // 배지-사람 결속 (방해꾼 손님 2~3명 동석 조건)
+                "When several customers are visible, each badge belongs to the person " +
+                "directly beneath it. " +
+                // ── 이하 판정 규칙·JSON 스키마: 무변경 (학습·FSM 계약 보호) ──
                 "TARGET_CONFIRMED only when customer/order badge " + targetOrderNumber +
                 " is clearly readable and belongs to the visible target. " +
                 "TARGET_NOT_CONFIRMED only when a different number is clearly readable on the " +

@@ -54,7 +54,53 @@ namespace Scripts.VLA
             camera.targetTexture = previousTarget;
             RenderTexture.active = previousActive;
 
+            // 사람 화면용 원복 (2026-08-11) — 캡처가 끝났으니 배지를 일반 규격(게이지 링·×1·
+            // 메인 카메라 빌보드)으로 되돌린다.
+            //
+            // 이것이 없으면 위에서 강제한 관측 규격(네모·×2)이 그 프레임의 메인 렌더에 그대로
+            // 찍혀, 플레이 화면의 배지가 캡처 주기(VLA 10Hz)마다 **깜빡인다**(촬영 시 관찰).
+            // 메인 카메라의 onPreCull이 되돌려줄 것이라 기대할 수 없다 — 콜백 발화가 신뢰
+            // 불가하다는 것이 애초에 위 강제 적용을 넣은 이유였다(2026-08-07). 같은 원리로
+            // 원복도 콜백에 기대지 않고 여기서 확정적으로 한다.
+            //
+            // 픽셀 리드백(ReadPixels)이 이미 끝난 뒤라 AI 입력에는 아무 영향이 없다.
+            RestorePlayerBadgeSpec();
+
             return _readbackTexture.EncodeToJPG(quality);
+        }
+
+        /// <summary>
+        /// 배지를 메인 카메라 기준 일반 규격으로 되돌린다. `OrientToCamera`는 카메라의 관측
+        /// 등록 여부에 따라 규격을 고르므로, 관측 미등록인 메인 카메라를 넘기면 일반 규격이
+        /// 적용된다 — 별도의 원복 API 없이 같은 메서드를 재사용한다.
+        /// </summary>
+        private static void RestorePlayerBadgeSpec()
+        {
+            // MainCamera 태그에만 기대지 않는다 — 서빙 모드는 카메라를 스왑하므로 태그된
+            // 메인 카메라가 없을 수 있고, 그러면 원복이 통째로 무동작이 되어 깜빡임이 남는다.
+            // 폴백: 활성화된 Game 카메라 중 관측 카메라가 아닌 첫 번째 = 사람이 보는 화면.
+            UnityEngine.Camera target = UnityEngine.Camera.main;
+            if (target == null ||
+                AI.Teleop.ObservationCameraRegistry.IsObservation(target))
+            {
+                target = null;
+                UnityEngine.Camera[] all = UnityEngine.Camera.allCameras;   // 활성 카메라만 온다
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i].cameraType == CameraType.Game &&
+                        !AI.Teleop.ObservationCameraRegistry.IsObservation(all[i]))
+                    {
+                        target = all[i];
+                        break;
+                    }
+                }
+            }
+
+            if (target == null)
+            {
+                return;   // 사람용 카메라가 아예 없으면(헤드리스 등) 되돌릴 화면도 없다
+            }
+            ApplyObservationBadgeSpec(target);
         }
 
         /// <summary>

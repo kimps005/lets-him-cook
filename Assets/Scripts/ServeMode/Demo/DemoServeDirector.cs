@@ -83,7 +83,7 @@ namespace Scripts.ServeMode.Demo
         [SerializeField] private float _handoffDistanceMeters = 2.5f;
 
         [Tooltip("핸드오프 순간 카메라를 아래로 숙일 각도(도, 의미론적 양수=아래). 학습 데이터 camera_pitch 평균 +10°에 맞춘 초기값.")]
-        [SerializeField] private float _handoffPitchDownDegrees = 10f;
+        [SerializeField] private float _handoffPitchDownDegrees = 0f;
 
         [Tooltip("좌석별 앵커 수동 오버라이드 — 리허설에서 자동 산출 지점이 나쁜 좌석만 등록한다.")]
         [SerializeField] private AnchorOverride[] _anchorOverrides = Array.Empty<AnchorOverride>();
@@ -113,8 +113,16 @@ namespace Scripts.ServeMode.Demo
         // 구현·측정 경로는 그대로 보존 — 모델 갱신이나 빠른 GPU 확보 시 스위치만 켜면 재측정된다.
         [SerializeField] private bool _modelPickup;
 
+        [Tooltip("V2 모델이 배지를 찾아 화면 중앙에 맞춘 뒤 후보 손님을 잠그고 NavMesh 보정을 사용합니다.")]
+        [SerializeField] private bool _v2ModelTargetSearch;
+        [SerializeField] private float _v2TargetSearchTimeoutSeconds = 20f;
+        [SerializeField] private float _v2TrayNumberTimeoutSeconds = 20f;
+        [SerializeField] private int _v2TrayNumberReadAttempts = 3;
+
         [Tooltip("모델 픽업 제한 시간(초). 초과하면 대본 폴백으로 넘어간다. 탐색·접근 시간을 포함한다.")]
         [SerializeField] private float _vlaPickupTimeoutSeconds = 30f;
+        [SerializeField] private float _vlaPickupWindowSeconds = 6f;
+        [SerializeField] private int _vlaPickupWindowCount = 5;
 
         [Tooltip("모델 픽업 시작점 랜덤화 반경(최소~최대, m). 배선대 앞 대기 지점 기준.")]
         [SerializeField] private float _pickupStartMinRadius = 2f;
@@ -189,6 +197,7 @@ namespace Scripts.ServeMode.Demo
 
         /// <summary>현재 사이클에서 오배달이 확정됐는가 — ServeCycle이 구독으로 세우고 RunVlaAttempt가 읽는다.</summary>
         private bool _wrongServeThisCycle;
+        private Customer _vlaLockedCustomer;
 
         private AI_Movement _movement;
         private AICameraRig _cameraRig;
@@ -728,6 +737,35 @@ namespace Scripts.ServeMode.Demo
                     continue;
                 }
 
+                if (_v2ModelTargetSearch)
+                {
+                    bool screenArrived = false;
+                    yield return NavigateTo(ResolveMatStand(), ok => screenArrived = ok);
+                    if (!screenArrived)
+                    {
+                        onDone?.Invoke(new DemoCycleResult
+                        {
+                            detail = "tray_number_observation_navigate_failed",
+                            elapsedSeconds = Time.time - waitStarted
+                        });
+                        yield break;
+                    }
+
+                    AimCameraAtOrderScreen();
+                    int vlmOrderNumber = 0;
+                    yield return ReadTrayNumberFromVlm(number => vlmOrderNumber = number);
+                    orderNumber = vlmOrderNumber;
+                    if (orderNumber <= 0)
+                    {
+                        onDone?.Invoke(new DemoCycleResult
+                        {
+                            detail = "vlm_tray_number_unreadable",
+                            elapsedSeconds = Time.time - waitStarted
+                        });
+                        yield break;
+                    }
+                }
+
                 Order order = FindActiveOrder(orderNumber);
                 if (order == null || !TryGetSeatedCustomerSeat(order, out _))
                 {
@@ -825,10 +863,11 @@ namespace Scripts.ServeMode.Demo
                     bool modelPicked = false;
                     yield return RunVlaPickupAttempt(order, readyTray, ok => modelPicked = ok);
                     picked = modelPicked;
-                    result.pickupMode = modelPicked ? "model" : "fallback";
+                    result.pickupMode = modelPicked ? "model" : "model_failed";
                 }
 
-                if (!picked && readyTray != null)
+                // 모델 픽업 모드에서는 VLA가 실패해도 코드가 트레이를 대신 집지 않는다.
+                if (!picked && readyTray != null && !_modelPickup)
                 {
                     // 폴백 — 모델이 배선대에서 멀어졌을 수 있으므로 대기 지점으로 복귀 후 건넨다
                     // (TryReceiveItem 자체는 거리 제약이 없지만, 다음 단계 출발점을 학습 분포와 맞춘다).
@@ -858,15 +897,40 @@ namespace Scripts.ServeMode.Demo
 
                 // ② NAVIGATE 2/2 — 좌석 앞 핸드오프 앵커로. (픽업 사이 손님이 사라졌거나
                 // 퇴장 중일 수 있다 — 착석 검증 없이는 나가는 손님을 따라 매장 밖으로 간다)
-                if (order.State == OrderState.Cancelled ||
-                    !TryGetSeatedCustomerSeat(order, out Seat targetSeat))
+                Customer navigationTarget = order.Customer;
+                if (_v2ModelTargetSearch)
                 {
-                    Debug.LogWarning("[DemoServeDirector] 타깃 손님이 좌석에 없어 사이클 중단 (퇴장/취소).");
+                    navigationTarget = null;
+                    yield return RunVlaCustomerTargetSearch(
+                        order.Number,
+                        target =>
+                        {
+                            navigationTarget = target;
+                            _vlaLockedCustomer = target;
+                        });
+                    if (navigationTarget == null)
+                    {
+                        Debug.LogWarning("[DemoServeDirector] VLA가 손님 배지를 잠그지 못했습니다.");
+                        result.detail = "vla_target_search_timeout";
+                        yield break;
+                    }
+                }
+
+                if (order.State == OrderState.Cancelled || navigationTarget == null)
+                {
+                    Debug.LogWarning("[DemoServeDirector] 탐색 대상 손님이 사라졌습니다.");
                     result.detail = "target_left";
                     yield break;
                 }
 
-                Vector3 anchor = ResolveHandoffAnchor(targetSeat, order.Customer);
+                Seat targetSeat = ServeModeReflection.GetField<Seat>(navigationTarget, "_seat");
+                if (targetSeat == null)
+                {
+                    result.detail = "target_left";
+                    yield break;
+                }
+
+                Vector3 anchor = ResolveHandoffAnchor(targetSeat, navigationTarget);
                 arrived = false;
                 yield return NavigateTo(anchor, ok => arrived = ok);
                 if (!arrived)
@@ -1069,12 +1133,26 @@ namespace Scripts.ServeMode.Demo
             string endReason = "timeout";
             try
             {
-                _policy.StartInference();
-
                 string lastResult = pickupOracleResult;
-                float started = Time.time;
-                while (Time.time - started < _vlaPickupTimeoutSeconds)
+                int windowCount = Mathf.Max(1, _vlaPickupWindowCount);
+                float windowSeconds = Mathf.Min(
+                    Mathf.Max(0.1f, _vlaPickupWindowSeconds),
+                    Mathf.Max(0.1f, _vlaPickupTimeoutSeconds / windowCount));
+
+                for (int window = 0; window < windowCount && !picked; window++)
                 {
+                    if (window > 0)
+                    {
+                        ApplyRandomPickupStart(ResolveMatStand());
+                        Debug.Log($"[DemoServeDirector] 모델 픽업 창 재시작 — {window + 1}/{windowCount}, 창={windowSeconds:F1}초");
+                    }
+
+                    _policy.StartInference();
+                    float started = Time.time;
+                    try
+                    {
+                    while (Time.time - started < windowSeconds)
+                    {
                     if (IsTargetTray(_movement.HeldItem, order.Number))
                     {
                         picked = true;
@@ -1117,7 +1195,25 @@ namespace Scripts.ServeMode.Demo
                         }
                     }
 
-                    yield return null;
+                        yield return null;
+                    }
+                    }
+                    finally
+                    {
+                        _policy.StopInference();
+                    }
+
+                    if (endReason == "tray_lost" || picked)
+                    {
+                        break;
+                    }
+
+                    if (_movement.IsHoldingItem)
+                    {
+                        _movement.TryPlace();
+                    }
+
+                    endReason = window == windowCount - 1 ? "timeout" : "window_timeout";
                 }
             }
             finally
@@ -1145,9 +1241,221 @@ namespace Scripts.ServeMode.Demo
         // ──────────────────────────── HANDOFF + VLA ────────────────────────────
 
         /// <summary>핸드오프 1회: 자세 스냅 → 실제 VLM-FSM → VLA 추론 → 성공/타임아웃 관찰.</summary>
+        /// <summary>
+        /// VLA가 화면 중앙으로 선택한 손님을 후보로 잠근다.
+        /// 이 단계에서는 Unity가 배지 번호를 읽지 않고, 카메라 레이로 공간상의 손님만 찾는다.
+        /// </summary>
+        private IEnumerator RunVlaCustomerTargetSearch(int orderNumber, Action<Customer> onDone)
+        {
+            Customer lockedCustomer = null;
+            int stableFrames = 0;
+            float started = Time.time;
+
+            _policy.InteractionsSuspended = true;
+            _policy.TrySetInstruction($"serve customer {orderNumber} VISUAL_HINT=unavailable");
+            _policy.StartInference();
+            try
+            {
+                while (Time.time - started < _v2TargetSearchTimeoutSeconds)
+                {
+                    if (TryGetAimedCustomer(out Customer aimedCustomer))
+                    {
+                        if (aimedCustomer == lockedCustomer)
+                        {
+                            stableFrames++;
+                        }
+                        else
+                        {
+                            lockedCustomer = aimedCustomer;
+                            stableFrames = 1;
+                        }
+
+                        // 같은 손님을 짧게 연속 조준했을 때만 NavMesh 보정으로 넘긴다.
+                        if (stableFrames >= 3)
+                        {
+                            Debug.Log($"[DemoServeDirector] VLA 타깃 잠금 — {lockedCustomer.name}, " +
+                                      $"주문=#{orderNumber}");
+                            onDone(lockedCustomer);
+                            yield break;
+                        }
+                    }
+                    else
+                    {
+                        lockedCustomer = null;
+                        stableFrames = 0;
+                    }
+
+                    yield return null;
+                }
+
+                onDone(null);
+            }
+            finally
+            {
+                _policy.InteractionsSuspended = false;
+                _policy.StopInference();
+            }
+        }
+
+        private bool TryGetAimedCustomer(out Customer customer)
+        {
+            customer = null;
+            if (_hintCamera == null)
+            {
+                return false;
+            }
+
+            Ray ray = _hintCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            RaycastHit[] hits = Physics.RaycastAll(
+                ray,
+                8f,
+                ~0,
+                QueryTriggerInteraction.Ignore);
+            Array.Sort(hits, (left, right) => left.distance.CompareTo(right.distance));
+
+            foreach (RaycastHit hit in hits)
+            {
+                Customer candidate = hit.collider.GetComponentInParent<Customer>();
+                if (candidate != null && candidate.State != CustomerState.Leaving)
+                {
+                    customer = candidate;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 코드의 TrayOrderTag 번호를 사용하지 않고, 현재 카메라 프레임의 화면 번호를 VLM으로 판독한다.
+        /// 판독 실패 시 코드 번호로 대체하지 않아 번호 인식 능력과 픽업 능력을 분리 측정한다.
+        /// </summary>
+        private IEnumerator ReadTrayNumberFromVlm(Action<int> onDone)
+        {
+            QwenVlmFsmClient vlm = _v2VlmDriver != null ? _v2VlmDriver.Vlm : null;
+            if (vlm == null)
+            {
+                Debug.LogWarning("[DemoServeDirector] 화면 번호 VLM이 연결되지 않았습니다.");
+                onDone(0);
+                yield break;
+            }
+
+            float deadline = Time.unscaledTime + _v2TrayNumberTimeoutSeconds;
+            var votes = new Dictionary<int, int>();
+            int requiredVotes = Mathf.Max(2, (_v2TrayNumberReadAttempts + 1) / 2);
+            int bestNumber = 0;
+            int bestVotes = 0;
+
+            for (int attempt = 0;
+                 attempt < Mathf.Max(1, _v2TrayNumberReadAttempts) && Time.unscaledTime < deadline;
+                 attempt++)
+            {
+                bool completed = false;
+                VlmTrayNumberResult decision = null;
+                if (!vlm.TryRequestTrayNumberDecision(result =>
+                    {
+                        decision = result;
+                        completed = true;
+                    }))
+                {
+                    Debug.LogWarning($"[DemoServeDirector] 화면 번호 VLM 요청 시작 실패 ({attempt + 1}회차).");
+                    break;
+                }
+
+                while (!completed && Time.unscaledTime < deadline)
+                {
+                    yield return null;
+                }
+
+                if (!completed)
+                {
+                    vlm.ResetSession();
+                    break;
+                }
+
+                int number = decision != null && decision.Success ? decision.Number : 0;
+                if (number > 0)
+                {
+                    votes[number] = votes.TryGetValue(number, out int count) ? count + 1 : 1;
+                    if (votes[number] > bestVotes)
+                    {
+                        bestNumber = number;
+                        bestVotes = votes[number];
+                    }
+                }
+
+                Debug.Log($"[DemoServeDirector] 화면 번호 VLM 샘플 — {attempt + 1}/{_v2TrayNumberReadAttempts}, " +
+                          $"번호={number}, 현재 최빈={bestNumber}({bestVotes}표)");
+                if (bestVotes >= requiredVotes)
+                {
+                    break;
+                }
+
+                yield return new WaitForSecondsRealtime(0.2f);
+            }
+
+            if (bestVotes < requiredVotes)
+            {
+                vlm.ResetSession();
+                Debug.LogWarning($"[DemoServeDirector] 화면 번호 VLM 다수결 실패 — 최빈={bestNumber}({bestVotes}/{requiredVotes}표).");
+                onDone(0);
+                yield break;
+            }
+
+            Debug.Log($"[DemoServeDirector] 화면 번호 VLM 판독 — 성공=True, 번호={bestNumber}, " +
+                      $"다수결={bestVotes}/{requiredVotes}");
+            onDone(bestNumber);
+        }
+
+        private Vector3 ResolveOrderScreenPosition()
+        {
+            if (Scripts.MonitorOrderDisplay.Instance != null)
+            {
+                Transform text = Scripts.MonitorOrderDisplay.Instance.transform.Find("OrderNumberText");
+                if (text != null)
+                {
+                    return text.position;
+                }
+
+                return Scripts.MonitorOrderDisplay.Instance.transform.position;
+            }
+
+            return GameObject.Find(SERVING_MAT_NAME).transform.position;
+        }
+
+        private void AimCameraAtOrderScreen()
+        {
+            Vector3 target = ResolveOrderScreenPosition();
+            FaceTowardHorizontal(target);
+
+            // 런처가 주입한 카메라가 도메인 리로드 직후 바뀌었을 수 있으므로
+            // 조준 직전에 리그 참조를 다시 확보한다. 참조가 없으면 OCR을 실행해도
+            // 카메라가 화면을 향하지 않으므로 원인을 로그로 남기고 중단한다.
+            if (_cameraRig == null && _hintCamera != null)
+            {
+                _cameraRig = _hintCamera.GetComponent<AICameraRig>();
+            }
+
+            if (_cameraRig == null || _hintCamera == null)
+            {
+                Debug.LogWarning($"[DemoServeDirector] 주문 화면 조준 불가 — camera={_hintCamera != null}, " +
+                                 $"cameraRig={_cameraRig != null}, target={target}");
+                return;
+            }
+
+            Vector3 delta = target - _hintCamera.transform.position;
+            float horizontalDistance = new Vector2(delta.x, delta.z).magnitude;
+            float desiredPitch = Mathf.Atan2(delta.y, Mathf.Max(0.01f, horizontalDistance)) * Mathf.Rad2Deg;
+            _cameraRig.ExternalPitchControl = true;
+            _cameraRig.ApplyPitchDelta(desiredPitch - _cameraRig.PitchDegrees);
+            Debug.Log($"[DemoServeDirector] 주문 화면 조준 — 위치={target}, pitch={desiredPitch:F1}도");
+        }
+
         private IEnumerator RunVlaAttempt(Order order, Action<bool> onDone)
         {
-            Customer customer = order.Customer;
+            Customer customer = _v2ModelTargetSearch
+                ? _vlaLockedCustomer
+                : order.Customer;
             if (customer == null)
             {
                 onDone(false);
@@ -1166,7 +1474,7 @@ namespace Scripts.ServeMode.Demo
             //   V2 VLM  모드  : V2VlmHintDriver가 VLM 방향 판정을 캐시하고, 여기서 지시문에 합성한다.
             //                  첫 판정 전에는 unavailable — "힌트 부재"의 학습 분포 내 표현이다(§4.7).
             string lastHint = null;
-            bool v2VlmHint = _v2OracleHintMode && _v2VlmDriver != null;
+            bool v2VlmHint = _v2OracleHintMode && !_v2ModelTargetSearch && _v2VlmDriver != null;
             if (_v2OracleHintMode)
             {
                 if (v2VlmHint)
@@ -1186,7 +1494,7 @@ namespace Scripts.ServeMode.Demo
                 }
                 else
                 {
-                    lastHint = ComputeCustomerHint(customer);
+                    lastHint = ServeModeOracleHint.UNAVAILABLE;
                 }
 
                 if (!_policy.TrySetInstruction(

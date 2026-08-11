@@ -58,6 +58,10 @@ namespace Editor
         private static void StartRehearsalV2VlmSmoke() =>
             StartRehearsalCore(v2Oracle: true, v2Vlm: true, cycles: 10, modelPickup: false);
 
+        [MenuItem(MENU_ROOT + "V2 VLM 모델 픽업 스모크 10회", priority = 6)]
+        private static void StartRehearsalV2VlmSmokePickup() =>
+            StartRehearsalCore(v2Oracle: true, v2Vlm: true, cycles: 10, modelPickup: true);
+
         /// <summary>
         /// 리허설 배치 공통 시작 절차. cycles·modelPickup을 **매번 명시 설정**한다 — 배치·디렉터가
         /// 하네스에서 살아남으므로, 직전 실행의 값을 물려받으면 다음 측정 조건이 조용히 오염된다
@@ -105,6 +109,19 @@ namespace Editor
             {
                 Debug.LogError("[DemoLauncher] 플레이 모드에서 실행하십시오.");
                 return null;
+            }
+
+            // 부트스트랩 초기화 순서가 늦거나 이전 도메인 상태가 남은 경우에도
+            // 평가 런처가 오배달 판정기를 누락한 채 시작하지 않도록 보강한다.
+            if (Object.FindFirstObjectByType<ServeModeWrongServeHandler>(FindObjectsInactive.Include) == null)
+            {
+                ServeModeBootstrap bootstrap =
+                    Object.FindFirstObjectByType<ServeModeBootstrap>(FindObjectsInactive.Include);
+                if (bootstrap != null)
+                {
+                    bootstrap.gameObject.AddComponent<ServeModeWrongServeHandler>();
+                    Debug.Log("[DemoLauncher] 누락된 ServeModeWrongServeHandler를 런타임에 보강했습니다.");
+                }
             }
 
             // ① 평가 배관 조립 재사용 — out 매개변수(runner, batch)는 리플렉션 규약상 배열로 받는다.
@@ -174,11 +191,17 @@ namespace Editor
                     var v2Driver = harness.GetComponent<V2VlmHintDriver>()
                         ?? harness.AddComponent<V2VlmHintDriver>();
                     v2Driver.Configure(vlm);
+                    // OCR 진단 프레임은 일회성 점검이 끝났으므로 기본 실행에서는 저장하지 않는다.
+                    SetField(vlm, "_debugDumpFrames", false);
+                    SetField(vlm, "_debugDumpFrameLimit", 12);
+                    SetField(vlm, "_debugDumpCount", 0);
                     SetField(director, "_v2VlmDriver", v2Driver);
+                    SetField(director, "_v2ModelTargetSearch", true);
                 }
                 else
                 {
                     SetField(director, "_v2VlmDriver", null);
+                    SetField(director, "_v2ModelTargetSearch", false);
                 }
             }
             else
@@ -197,6 +220,7 @@ namespace Editor
                 SetField(director, "_fsmDriver", fsmDriver);
                 SetField(director, "_v2OracleHintMode", false);
                 SetField(director, "_v2VlmDriver", null);
+                SetField(director, "_v2ModelTargetSearch", false);
             }
 
             SetField(director, "_policy", policy);
@@ -210,6 +234,12 @@ namespace Editor
         [MenuItem(MENU_ROOT + "정지", priority = 1)]
         private static void StopDemo()
         {
+            var harness = GameObject.Find(HARNESS_NAME);
+            var batch = harness != null
+                ? harness.GetComponent<DemoRehearsalBatch>()
+                : null;
+            batch?.StopBatch();
+
             var director = Object.FindFirstObjectByType<DemoServeDirector>(FindObjectsInactive.Include);
             if (director == null)
             {

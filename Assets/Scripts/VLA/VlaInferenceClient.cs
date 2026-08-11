@@ -99,6 +99,12 @@ namespace Scripts.VLA
         /// <summary>a4(interact)가 상승 에지로 발화한 누적 횟수 — 평가 계측용(§5.4.2).</summary>
         public int InteractFireCount { get; private set; }
 
+        /// <summary>
+        /// 타깃 탐색 단계에서 VLA의 이동·회전만 적용하고 interact는 잠근다.
+        /// 화면 중앙에 타깃을 맞춘 뒤 NavMesh 보정 이동으로 넘길 때 사용한다.
+        /// </summary>
+        public bool InteractionsSuspended { get; set; }
+
         /// <summary>정책에 전달되는 서브태스크 지시문 (vla_spec §3 화이트리스트 문형).</summary>
         public string Instruction => _instruction;
 
@@ -522,7 +528,7 @@ namespace Scripts.VLA
 
             // interact(a4)는 상승 에지에서만 1회 발화 — 쿨다운은 통합 진입점(TryInteract)이 담당
             bool firing = action.interact >= 0.5f;
-            if (firing && !_prevInteractFiring)
+            if (!InteractionsSuspended && firing && !_prevInteractFiring)
             {
                 ExecuteFsmAwareInteraction();
                 InteractFireCount++;
@@ -655,8 +661,27 @@ namespace Scripts.VLA
         {
             try
             {
+                // 픽업 창 재시작과 비동기 전송이 겹치면 StopInference가 소켓을 먼저
+                // 해제할 수 있다. 이때 이전 전송이 null 소켓을 참조하지 않도록
+                // 전송에 사용할 인스턴스를 먼저 캡처하고 상태를 확인한다.
+                ClientWebSocket socket = _socket;
+                CancellationTokenSource cancellation = _cancellation;
+                if (socket == null || cancellation == null || socket.State != WebSocketState.Open)
+                {
+                    if (_inFlightObsId == obsId)
+                    {
+                        _requestInFlight = false;
+                        _inFlightObsId = -1;
+                    }
+                    return;
+                }
+
                 byte[] payload = Encoding.UTF8.GetBytes(json);
-                await _socket.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Text, true, _cancellation.Token);
+                await socket.SendAsync(
+                    new ArraySegment<byte>(payload),
+                    WebSocketMessageType.Text,
+                    true,
+                    cancellation.Token);
             }
             catch (Exception ex)
             {

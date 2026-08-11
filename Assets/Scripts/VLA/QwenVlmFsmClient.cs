@@ -47,6 +47,17 @@ namespace Scripts.VLA
         public float LatencyMs;
     }
 
+    /// <summary>화면의 주문 번호 판독 결과.</summary>
+    public sealed class VlmTrayNumberResult
+    {
+        public bool Success;
+        public int Number;
+        public float Confidence;
+        public string Reason = string.Empty;
+        public string Error = string.Empty;
+        public float LatencyMs;
+    }
+
     /// <summary>
     /// Qwen3-VL의 OpenAI 호환 API에 실제 AICamera 프레임을 보내 FSM 판정을 받는다.
     /// API 키는 씬이나 저장소에 직렬화하지 않고 프로세스 환경 변수에서만 읽는다.
@@ -289,6 +300,23 @@ namespace Scripts.VLA
             IsRequestInFlight = true;
             StartCoroutine(RequestDirection(
                 BuildDirectionPrompt(targetOrderNumber),
+                generation,
+                completed));
+            return true;
+        }
+
+        /// <summary>현재 관측 프레임에 보이는 주문 번호를 VLM에 판독시킨다.</summary>
+        public bool TryRequestTrayNumberDecision(Action<VlmTrayNumberResult> completed)
+        {
+            if (!TryAcquireRequestSlot())
+            {
+                return false;
+            }
+
+            int generation = _sessionGeneration;
+            IsRequestInFlight = true;
+            StartCoroutine(RequestTrayNumber(
+                BuildTrayNumberPrompt(),
                 generation,
                 completed));
             return true;
@@ -600,6 +628,69 @@ namespace Scripts.VLA
             }
         }
 
+        private IEnumerator RequestTrayNumber(
+            string prompt,
+            int generation,
+            Action<VlmTrayNumberResult> completed)
+        {
+            yield return null;
+
+            var result = new VlmTrayNumberResult();
+            var exchange = new VlmExchange();
+            yield return ExecuteVisionExchange(prompt, "TrayNumber", exchange);
+            result.LatencyMs = exchange.LatencyMs;
+
+            if (!exchange.Succeeded)
+            {
+                result.Error = exchange.Error;
+                result.Reason = result.Error;
+                IsRequestInFlight = false;
+                if (generation == _sessionGeneration) completed?.Invoke(result);
+                yield break;
+            }
+
+            if (!TryParseEnvelope(exchange.ResponseText, out string content, out QwenUsage usage, out string envelopeError))
+            {
+                RegisterUsage(usage);
+                result.Error = envelopeError;
+                result.Reason = result.Error;
+                IsRequestInFlight = false;
+                if (generation == _sessionGeneration) completed?.Invoke(result);
+                yield break;
+            }
+            RegisterUsage(usage);
+
+            VlmTrayNumberPayload payload;
+            try
+            {
+                payload = JsonUtility.FromJson<VlmTrayNumberPayload>(content);
+            }
+            catch (Exception exception)
+            {
+                result.Error = "주문 번호 JSON 파싱 실패: " + exception.Message;
+                result.Reason = result.Error;
+                IsRequestInFlight = false;
+                if (generation == _sessionGeneration) completed?.Invoke(result);
+                yield break;
+            }
+
+            float confidence = Mathf.Clamp01(payload != null ? payload.confidence : 0f);
+            int number = payload != null ? payload.number : 0;
+            if (number <= 0 || confidence < _minimumConfidence)
+            {
+                number = 0;
+            }
+
+            result.Number = number;
+            result.Confidence = confidence;
+            result.Reason = payload != null && !string.IsNullOrWhiteSpace(payload.reason)
+                ? payload.reason.Trim()
+                : (number > 0 ? $"number={number}, confidence={confidence:F2}" : "번호를 확인할 수 없음");
+            result.Success = number > 0;
+            IsRequestInFlight = false;
+            if (generation == _sessionGeneration) completed?.Invoke(result);
+        }
+
         private void CompleteDirectionFailure(
             VlmDirectionResult result,
             string error,
@@ -850,6 +941,19 @@ namespace Scripts.VLA
                 "\"confidence\":0.0,\"reason\":\"short visual evidence\"}.";
         }
 
+        private static string BuildTrayNumberPrompt()
+        {
+            return
+                "You are the vision module of a restaurant serving robot. Inspect the unmodified " +
+                "first-person camera frame and read the large numeric order number rendered on the " +
+                "physical order monitor attached to the serving counter. Read only that monitor display. " +
+                "Ignore customer head badges, tray labels, wall signs, table labels, and any other " +
+                "numbers. Do not infer the answer from tray appearance, object names, or prior context. " +
+                "Return the integer number only when it is clearly readable on the serving monitor; " +
+                "otherwise return number 0. " +
+                "Return JSON only: {\"number\":0,\"confidence\":0.0,\"reason\":\"short visual evidence\"}.";
+        }
+
         private static string BuildCollectionPrompt(VlmCollectionTarget target)
         {
             if (target == VlmCollectionTarget.EmptyServingTray)
@@ -1046,6 +1150,14 @@ namespace Scripts.VLA
         private sealed class VlmDirectionPayload
         {
             public string direction;
+            public float confidence;
+            public string reason;
+        }
+
+        [Serializable]
+        private sealed class VlmTrayNumberPayload
+        {
+            public int number;
             public float confidence;
             public string reason;
         }

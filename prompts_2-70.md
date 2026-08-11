@@ -2997,3 +2997,147 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 성공 2판의 공통점: VLM이 초반에 center를 답하자 즉시 발화 — 방향이 오면 모델은 서빙할 수 있다
   - VLM 왕복 평균 1,141ms, 총 321요청 / 토큰 124,511 (판당 약 1.2만)
 - **다음 후보**: ① `_debugDumpFrames`로 VLM 수신 프레임 실물 확인(§2.5 원칙) ② 핸드오프 pitch 0° 스모크(§8-4)
+
+## 📌 49단계: VLA 트레이 픽업 실패 시 코드 fallback 제거
+
+### 사용자 지시 프롬프트
+
+> 그렇게 하자 그럼 그냥
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- V2 VLM 모델 픽업 모드에서 VLA가 30초 동안 트레이를 획득하지 못하면 코드가 대신 `TryReceiveItem`을 호출하던 fallback 경로를 제거했다.
+- VLA 성공 시에만 `pickupMode=model`로 기록하고, 실패 시 `pickupMode=model_failed`, 빈손 상태 및 `pickup_failed`로 회차를 종료한다.
+- 기존 비모델 픽업 모드의 스크립트 경로는 유지해 비교 실험 구성을 보존했다.
+
+### 🕒 [2026-08-10 00:00] - VLA 전용 트레이 픽업 검증
+
+- **변경 목적**: VLA가 직접 트레이를 집었을 때만 픽업 성공으로 인정
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - 모델 픽업 실패 시 `fallback` 라벨과 코드 `TryReceiveItem` 호출을 차단
+  - Unity 스크립트 검증 결과 오류 0건
+  - 첫 회차 로그: `성공=False, 경로=model_failed, 손=빈손`, `pickup_failed` 확인
+
+## 📌 50단계: 화면 주문 번호 VLM 판독을 V2 VLA 파이프라인에 연결
+
+### 사용자 지시 프롬프트
+
+> 아니 잠깐만 우리 왜 스크린에 있는 번호를 vlm이 안봐? 내가 vlm이 보게 해달라고 했잖아
+>
+> 붙여서 다시 해 지금 하는거 멈추고
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 기존 `TrayOrderTag.Number` 직접 사용을 V2 모델 픽업 스모크에서 제거하고, 배선대 관측 지점으로 NavMesh 이동한 뒤 Qwen VLM에 현재 프레임의 주문 번호 판독을 요청한다.
+- VLM은 읽은 번호와 신뢰도를 반환하며, 판독 실패 시 코드 번호로 대체하지 않고 `vlm_tray_number_unreadable`로 회차를 종료한다.
+- VLM이 판독한 번호만 `serve customer N VISUAL_HINT=not_visible` 지시문에 삽입하고, 이후 VLA가 트레이 픽업을 수행한다.
+- 모델 픽업 랜덤 시작 자세는 번호 판독 이후에 적용해 OCR 관측과 픽업 능력 실험을 분리했다.
+
+### 🕒 [2026-08-10 15:51] - 화면 번호 VLM 판독 및 VLA 전달 검증
+
+- **변경 목적**: 화면의 숫자를 VLM이 읽고 그 번호를 VLA에 전달
+- **수정/추가된 파일**:
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (수정)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - `TryRequestTrayNumberDecision`과 화면 번호 전용 JSON 프롬프트 추가
+  - VLM 판독 번호를 VLA 지시문으로 전달하는 실제 로그 확인: `번호=2` → `instruction="serve customer 2 VISUAL_HINT=not_visible"`
+  - 첫 회차는 VLM 판독 성공 후 VLA 픽업 실패로 `pickup_failed` 처리됨
+
+### 🕒 [2026-08-10 16:00] - 화면 번호 VLM + VLA 모델 픽업 스모크 10회 결과
+
+- **변경 목적**: 코드 번호 대체 없이 화면 번호 VLM 판독과 VLA 직접 픽업을 함께 측정
+- **수정/추가된 파일**:
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (결과 기록 추가)
+- **세부 변경점**:
+  - 서빙 성공 `0/10`, 오배달 `0/10`
+  - 화면 번호 VLM 판독 성공 `2/10`, 판독 실패 `8/10`
+  - 판독 성공 2회는 모두 VLA 픽업 실패(`pickup_failed`)
+  - 코드 픽업 fallback `0회`
+  - 최종 리포트: `C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/demo_rehearsal_10회_20260810_155714.json`
+
+### 🕒 [2026-08-10 16:30] - 주문 화면 OCR 고정 관측 및 VLA 전송 경쟁 조건 보강
+
+- **변경 목적**: 손님 배지가 아닌 주문 모니터만 판독하고, 픽업 창 재시작 중 VLA 전송 실패를 차단
+- **수정/추가된 파일**:
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (화면 전용 프롬프트)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (모니터 정면 관측·3회 다수결)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (소켓/취소 토큰 경쟁 조건 방어)
+- **세부 변경점**:
+  - 모니터 정면을 바라본 뒤 3회 중 2회 일치 번호만 인정
+  - 손님 머리 배지·트레이 라벨·벽 숫자는 VLM 판독 대상에서 제외
+  - 이전 소켓을 참조하는 비동기 전송은 상태 검증 후 폐기
+  - Unity 검증: 오류 0건, 기존 성능 경고만 존재
+
+### 🕒 [2026-08-10 16:50] - 화면 전용 OCR 다수결 스모크 10회 결과
+
+- **변경 목적**: 주문 모니터 전용 판독과 3회 다수결 적용 후 재측정
+- **수정/추가된 파일**:
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (결과 기록 추가)
+- **세부 변경점**:
+  - 서빙 성공 `0/10`, 오배달 `0/10`
+  - 10회 모두 `vlm_tray_number_unreadable`
+  - 각 회차 3회 OCR 샘플과 2표 다수결 조건은 정상 실행됨
+  - VLA 전송 오류(`Object reference not set`) 재발 없음
+  - 최종 리포트: `C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/demo_rehearsal_10회_20260810_162038.json`
+
+### 📌 [2026-08-10 16:51] - 주문 모니터 카메라 조준 진단 및 재검증
+
+- **변경 목적**: 저장된 관측 프레임에서 주문 모니터가 보이지 않던 원인을 카메라 참조/피치 조준 경로에서 확인하고 화면 OCR을 재검증
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (조준 직전 카메라 리그 재확보 및 진단 로그 추가)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (진단용 프레임 저장 비활성화)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (결과 기록 추가)
+- **세부 변경점**:
+  - 런타임 모니터의 `OrderNumberText` 위치 `(8.77, 4.39, 13.96)`를 조준 대상으로 사용하고 피치 `약 45~50도` 적용을 로그로 검증
+  - 관측 프레임에서 모니터 숫자 `1`이 중앙에 표시되는 것을 확인
+  - V2 VLM 스모크 10회 결과: 화면 조준/판독 성공 8회, OCR 판독 실패 0회(나머지 2회는 NavMesh 출발점 이탈로 OCR 단계 전 종료)
+  - 전체 서빙 성공 `0/10`; `vla_target_search_timeout` 8회, `tray_number_observation_navigate_failed` 2회
+  - 이번 메뉴의 트레이 픽업 경로는 `script`이며, VLA는 손님 배지 탐색/접근 단계에서 시간 초과
+  - Unity 스크립트 검증: 수정 파일 오류 0건
+  - 최종 리포트: `C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/demo_rehearsal_10회_20260810_164843.json`
+
+### 📌 [2026-08-10 17:11] - V2 VLM 모델 트레이 픽업 스모크 10회 재실행
+
+- **변경 목적**: 사용자가 요청한 대로 코드 픽업이 아닌 VLA 모델이 트레이 획득을 직접 시도하는 V2 VLM 평가러너를 10회 검증
+- **수정/추가된 파일**:
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (실행 결과 기록 추가)
+- **세부 변경점**:
+  - `Tools/데모 서빙/V2 VLM 모델 픽업 스모크 10회` 메뉴로 실행하여 `v2Vlm=true`, `modelPickup=true` 설정을 확인
+  - 트레이 픽업은 매 회차 VLA 추론이 직접 수행했으며 코드 픽업 fallback은 사용되지 않음
+  - 픽업 창은 6초 단위로 재시작되고 전체 픽업 타임아웃은 약 30초로 동작
+  - 서빙 성공 `0/10`, 오배달 `0/10`
+  - `pickupMode=model_failed` 8회, `pickupMode=model` 2회이며 `script`/`fallback` 0회
+  - 실패 원인: `pickup_failed` 8회, `vla_target_search_timeout` 2회
+  - 최종 리포트: `C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/demo_rehearsal_10회_20260810_171019.json`
+
+### 📌 [2026-08-10 17:15] - 반납 트레이 음식 잔류 버그 수정
+
+- **변경 목적**: 음식이 실린 트레이가 빈 트레이 모음에 다시 들어가는 문제를 차단
+- **수정/추가된 파일**:
+  - [ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) (수정)
+  - [TrayStation.cs](file:///C:/mainproject/Assets/Scripts/TrayStation.cs) (수정)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (결과 기록 추가)
+- **세부 변경점**:
+  - `ServingTray.ClearLoadedItems()`를 추가해 `_loadedItems` 참조와 슬롯 하위 음식 오브젝트를 함께 제거
+  - `TrayStation.ReturnTrayFrom()`이 트레이 반납 직전에 해당 정리 메서드를 호출하도록 변경
+  - 반납된 트레이는 번호표 초기화와 함께 음식이 제거된 빈 트레이 상태로 스택에 재입고
+  - Unity 콘솔 컴파일 오류 0건, `git diff --check` 오류 없음
+
+### 📌 [2026-08-10 17:45] - 오라클 힌트 + V2 모델 픽업 기준선 스모크 10회
+
+- **변경 목적**: VLM 방향 판정 변수를 제거하고 오라클 힌트만 공급해 V2 모델/학습 데이터 자체의 픽업 성능을 분리 측정
+- **수정/추가된 파일**:
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (측정 결과 기록 추가)
+- **세부 변경점**:
+  - `Tools/데모 서빙/리허설 스모크 10회 (V2 oracle + 모델 픽업)` 메뉴로 실행
+  - `v2Oracle=true`, `v2Vlm=false`, `modelPickup=true`를 로그로 확인
+  - 서빙 성공 `0/10`, 오배달 `0/10`
+  - `pickupMode=model_failed` 9회, `pickupMode=model` 1회
+  - 실패 원인: `pickup_failed` 9회, `vla_timeout_exhausted` 1회
+  - VLM 없이도 픽업 단계에서 실패하므로 현재 주 병목은 VLM OCR이 아니라 V2 모델의 픽업 정책/학습 데이터 분포로 판단
+  - 최종 리포트: `C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/demo_rehearsal_10회_20260810_174317.json`

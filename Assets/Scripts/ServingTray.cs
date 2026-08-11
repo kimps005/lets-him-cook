@@ -684,6 +684,36 @@ namespace Scripts
         }
 
         /// <summary>진행 중이던 조립이 비워졌을 때(층을 전부 도로 집어감) 슬롯 예약만 해제한다.</summary>
+        /// <summary>반납 전에 적재 음식과 슬롯 장식 오브젝트를 제거해 빈 트레이로 만든다.</summary>
+        public void ClearLoadedItems()
+        {
+            if (_loadedItems != null)
+            {
+                for (int i = 0; i < _loadedItems.Length; i++)
+                {
+                    _loadedItems[i] = null;
+                }
+            }
+
+            if (_slotAnchors != null)
+            {
+                foreach (Transform anchor in _slotAnchors)
+                {
+                    if (anchor == null)
+                    {
+                        continue;
+                    }
+
+                    for (int child = anchor.childCount - 1; child >= 0; child--)
+                    {
+                        Destroy(anchor.GetChild(child).gameObject);
+                    }
+                }
+            }
+
+            _assemblyReservedSlot = -1;
+        }
+
         public void CancelAssembly()
         {
             _assemblyReservedSlot = -1;

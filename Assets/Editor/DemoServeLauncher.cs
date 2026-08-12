@@ -38,6 +38,39 @@ namespace Editor
         [MenuItem(MENU_ROOT + "리허설 배치 시작", priority = 2)]
         private static void StartRehearsal()
         {
+            StartRehearsalBatch(50);
+        }
+
+        // 신설(2026-08-12): 종전 스모크는 인스펙터에서 _cycles를 손으로 바꿔 돌렸다 — 재현이
+        // 안 되고 되돌리기를 잊으면 본배치가 10판으로 돈다. 판수를 메뉴가 명시적으로 설정한다.
+        [MenuItem(MENU_ROOT + "리허설 스모크 10회 시작", priority = 2)]
+        private static void StartRehearsalSmoke()
+        {
+            StartRehearsalBatch(10);
+        }
+
+        // 신설(2026-08-12): "일치해서 줬다"와 "정면이라 줬다"를 가르는 판별 실험.
+        // 홀수 판은 일치(대조군), 짝수 판은 데코이 정면(실험군) — 5:5. 판정은
+        // 실험군의 '주문과 다른 음식이 왔다' 로그(데코이 발화) 유무로 한다.
+        [MenuItem(MENU_ROOT + "판별 교차 실험 10회 시작", priority = 2)]
+        private static void StartBadgeCrossCheck()
+        {
+            StartRehearsalBatch(10, badgeCrossCheck: true);
+        }
+
+        // 신설(2026-08-12): 전 판 불일치 속행판 — 대조군(일치)은 같은 날의 VLA 단독 스모크
+        // 7/10이 대신한다. 부대 단계를 줄여 시간을 아낀다: 모델 픽업 off(대본이 즉시 들려줌),
+        // 배선대 판독 생략(게임 값 사용 — Qwen 불필요). 손님 스폰·조리는 배지·트레이의
+        // 전제라 뺄 수 없다.
+        [MenuItem(MENU_ROOT + "판별 불일치 10회 시작 (속행)", priority = 2)]
+        private static void StartBadgeMismatchOnly()
+        {
+            StartRehearsalBatch(10, badgeCrossCheck: true, mismatchOnly: true);
+        }
+
+        private static void StartRehearsalBatch(
+            int cycles, bool badgeCrossCheck = false, bool mismatchOnly = false)
+        {
             DemoServeDirector director = AssembleDirector(out TeleopEvalRunner runner);
             if (director == null)
             {
@@ -53,9 +86,24 @@ namespace Editor
             GameObject harness = GameObject.Find(HARNESS_NAME);
             var batch = harness.GetComponent<DemoRehearsalBatch>()
                 ?? harness.AddComponent<DemoRehearsalBatch>();
+            // 항상 명시 설정 — 직전 실행(스모크 등)이 남긴 값이 다음 배치로 새지 않게 한다.
+            SetField(batch, "_cycles", cycles);
+            // 교차 실험 상태·홀짝 카운터도 매 배치 명시 리셋 — 이전 배치의 패리티가 새지 않게 한다.
+            SetField(director, "_badgeCrossCheck", badgeCrossCheck);
+            SetField(director, "_crossCheckMismatchOnly", mismatchOnly);
+            SetField(director, "_crossCheckCycleIndex", 0);
+            // 속행 여부도 항상 명시 설정 — 같은 플레이 세션에서 메뉴를 바꿔 눌러도 잔여값이 없다.
+            SetField(director, "_modelPickup", !mismatchOnly);
+            if (mismatchOnly)
+            {
+                SetField(director, "_vlm", (QwenVlmFsmClient)null);   // 배선대 판독 생략(게임 값 사용)
+            }
             batch.Configure(director, runner, spawner);
             batch.StartBatch();
-            Debug.Log("[DemoLauncher] 데모 리허설 배치 시작 — 사이클별 결과는 콘솔, 최종 집계는 완료 시 출력됩니다.");
+            string mode = mismatchOnly ? ", 판별 불일치 전판 (속행)"
+                : badgeCrossCheck ? ", 판별 교차 실험 5:5" : "";
+            Debug.Log($"[DemoLauncher] 데모 리허설 배치 시작 ({cycles}회{mode}) — " +
+                      "사이클별 결과는 콘솔, 최종 집계는 완료 시 출력됩니다.");
         }
 
         [MenuItem(MENU_ROOT + "수거 스모크 10회 시작", priority = 3)]
@@ -173,6 +221,18 @@ namespace Editor
             // 배선대 번호 판독(PRD §2.1)용. 서빙 판정과 **같은 인스턴스**를 넘겨야 요청 잠금이
             // 공유돼 두 경로가 동시에 요청하는 일이 없다. null이면 디렉터가 판독을 건너뛴다.
             SetField(director, "_vlm", vlm);
+
+            // ── ⑥ 배지 확인 주체 실험 (2026-08-12 — 이 브랜치 한정) ──
+            //
+            // VLM-FSM 게이트를 배제하고 지시문을 SERVE+TARGET_CONFIRMED로 고정한다.
+            // VLA가 관측 화면만으로 옳은 손님을 골라 발화하는지 측정한다 — 서빙 성공은
+            // 게임의 번호 일치 검사를 통과했다는 뜻이고, 판별력은 오배달 시도율로 읽는다.
+            // 배선대 판독(①, 위의 _vlm)은 그대로 VLM이다. 되돌릴 때는 이 블록만 지운다.
+            // 비교 기준선: 아래 회전 실험(yaw 90°/s)도 함께 주입되므로 **같은 조건의
+            // 34/50(68%)**이 짝이다 (회전 180 기준선은 35/50=70%).
+            SetField(director, "_vlaBadgeConfirm", true);
+            Debug.Log("[DemoLauncher] ⑥ 배지 확인 = VLA 단독 주입 — 지시문 SERVE+CONFIRMED 고정, " +
+                      "VLM 게이트·확정 대기 배제 (짝 기준선: 회전 90 + VLM 게이트 68%).");
 
             // ── 회전 속도 실험 (2026-08-11, plan_yaw_latency.md — 이 브랜치 한정 미측정 조건) ──
             //

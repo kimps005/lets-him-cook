@@ -988,3 +988,153 @@
   - 보강: `Camera.main` 태그에만 기대지 않는다 — 서빙 모드는 카메라를 스왑하므로 태그가 없을 수 있다. 폴백으로 `Camera.allCameras`에서 비관측 Game 카메라를 찾는다.
   - **실측: Game 뷰 깜빡임 소멸(사용자 확인).** Scene 뷰의 잔여 깜빡임은 에디터 전용 현상으로 허용 — 촬영은 Game 뷰 기준이다.
 - **미결**: ① 트레이 수거 "카메라에 트레이 안 잡힘"(팀원 보고) — 배지·모니터·픽업과 같은 pitch 계열로 추정, 팀원의 프레임 덤프 확인 대기. 확인되면 수거 판정 직전 트레이 조준 스냅(`AimPitchToward` 재사용) 투입. ② 포화율 계측(기획서 1단계) 미구현.
+
+## 📌 14단계: ⑥ 손님 배지 확인 주체 전환 — VLM 게이트 배제, VLA 단독 측정
+
+- **사용자 지시 프롬프트 원문**: "6번에서 손님 배지 확인을 vla가 하게 바꿔야 대는데 그렇게 바꾸고 리허설 돌리고 싶어" → 지시문 모드 선택지 중 "1번 추천대로 진행해줘(SERVE+CONFIRMED 고정)".
+- **기술적 해결책 및 ADR 요약**:
+  - X-VLA는 액션 모델이라 배지 판독을 텍스트로 답할 수 없다 — 판별력은 **행동(옳은 손님에게만 발화)**으로만 측정된다. 서빙 성공 = 게임의 번호 일치 검사 통과, 오배달 시도율 = 판별 실패 지표.
+  - 고정 지시문은 `SERVE + TARGET_CONFIRMED` 채택: 학습에 있는 조합이고(라벨러 규칙표), 오라클 트랙이 같은 지시문 직행으로 92%를 냈다. 대안(`SEARCH + UNCLEAR` 고정)은 학습 라벨상 그 상태의 발화 데이터가 없어 전패가 예상돼 기각.
+  - 구현은 픽업 경로(`RunVlaPickupAttempt`)의 선례를 따랐다 — FSM 드라이버 롤아웃 없이 `TrySetInstruction`만 쓰면 지시문 브리지가 유휴라 덮어쓰지 않는다. 토글 기본 false + 런처 주입 방식이라 기준선·평가·V2 트랙은 무변화.
+  - 배선대 판독(①)의 VLM은 유지 — 이번 실험 대상은 ⑥뿐이다.
+
+### 🕒 [2026-08-12 09:48] - ⑥ 배지 확인 VLA 단독 모드 구현 (리허설 전)
+
+- **변경 목적**: "지금까지 서빙 70%에서 VLM 게이트의 몫이 얼마인가"를 재기 위해, 서빙 시도에서 VLM-FSM을 배제하고 VLA가 관측 화면만으로 손님을 판별하는 구성을 만든다.
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+- **세부 변경점**:
+  - `_vlaBadgeConfirm` 토글 신설(기본 false) + 상수 `STAGE_SERVE_INTERACT("SERVE")` 추가.
+  - `RunVlaAttempt` 분기: 토글 on이면 ① 드라이버 `TryBeginRollout` 대신 지시문을 `serve customer N TASK_STAGE=SERVE VLM_RESULT=TARGET_CONFIRMED`로 직접 고정 ② `WaitForVlmConfirm` 생략(판정 주체 없음) ③ 루프의 `_fsmDriver.Tick`·`HasFatalVlmError` 생략 ④ finally의 `EndRollout` 생략, 종료 로그는 `_policy.Instruction` 기준으로 전환.
+  - `DemoCycleResult.badgeConfirmMode` 필드 추가("vlm"/"vla") — JsonUtility가 자동 직렬화하므로 리허설 JSON에 판별 모드가 판마다 남는다. 배치 코드는 무변경.
+  - 런처: `_vlaBadgeConfirm=true` 주입 블록 추가(회전 실험 주입과 같은 패턴, 되돌릴 때 블록만 삭제). 짝 기준선을 주석에 명기 — 회전 90 조건이 함께 주입되므로 비교 대상은 34/50(68%)이다.
+- **예상 판독 포인트(리허설 전 기록)**: 성공률이 68% 대비 크게 무너지고 오배달 시도가 늘면 "식별은 VLM의 몫이었다"가 입증된다. 성공률이 유지되면 게이트는 불필요한 지연이었다는 뜻이 된다. 실패 시도의 86%가 발화 0회였던 기존 관찰이 어느 쪽으로 움직이는지도 함께 볼 것.
+
+### 🕒 [2026-08-12 09:55] - 리허설 스모크 10회 메뉴 신설 + VLA 서버 기동
+
+- **변경 목적**: ⑥ VLA 단독 모드 첫 측정은 10판 스모크가 적절(8/11 프롬프트 스모크와 동일 규모). 종전 스모크는 인스펙터에서 `_cycles`를 손으로 바꿔 재현이 안 됐다.
+- **수정/추가된 파일**: [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+- **세부 변경점**:
+  - `StartRehearsalBatch(int cycles)` 공통화 — "리허설 배치 시작"(50회)과 "리허설 스모크 10회 시작" 메뉴가 판수를 **항상 명시 설정**해, 직전 실행이 남긴 값이 다음 배치로 새지 않는다.
+  - VLA 서버는 conda `vla` 환경에서 `serve_xvla_FSM.py --checkpoint TeamMechu/xvla-FSM-serve-tray --port 8765`로 기동.
+
+### 🕒 [2026-08-12 10:20] - ⑥ VLA 단독 스모크 10판 — 70%, 오배달 시도 0건
+
+- **변경 목적**: VLM 게이트 배제 구성의 첫 실측 (조건: VLA 단독 + 회전 90 + 번호 무작위, 새로 기동한 추론 서버).
+- **수정/추가된 파일**: 코드 무변경 — 측정만. 리포트 `demo_rehearsal_10회_20260812_095610.json`.
+- **세부 결과**:
+  - **서빙 7/10 = 70%** (짝 기준선: 회전 90 + VLM 게이트 34/50 = 68%). 실패 3판 전부 `vla_timeout_exhausted` — 대본이 서빙한 판은 없다.
+  - **오배달 시도 0건** ('주문과 다른 음식이 왔다' 로그 0). 서빙 구간 VLM 판정 0건 확인(조건 청정), 전 판 `badgeConfirmMode="vla"`.
+  - 배선대 판독 10/10 전건 첫 회차. 모델 픽업 **2/10** (기준선 0~1/50 — 주목, 표본 부족).
+  - 첫 시도 성공 4/7 — 기준선(첫 시도 6/35)보다 비율 높음. VLM 확정 대기(최대 2.5초)와 판정 지연이 사라져 창 전체가 행동에 쓰인 효과로 추정.
+  - 발화 패턴: 성공 시도는 전부 발화 1~2회 + 손=빈손. 실패 판에도 발화 1~5회가 있으나 오배달 시도 0 → 잘못된 손님이 아니라 비대상(허공)에 발화한 것.
+- **판정(잠정, n=10)**: VLM 게이트를 빼도 성공률이 유지된다 — 이 구성(자세 스냅이 타깃을 향한 상태)에서 VLM ⑥ 게이트는 식별 기여보다 지연 비용이 컸을 가능성. 단 CI [39.7~89.2]가 넓어 확정은 50판 본배치 필요. "VLA가 배지를 읽었다"의 직접 증명은 아님 — 옳은 손님만 골라 발화(번호 일치 검사 통과)했다는 행동 증거다.
+
+## 📌 15단계: 판별 교차 실험 — "일치해서 줬다" vs "정면이라 줬다" 분리 측정
+
+- **사용자 지시 프롬프트 원문**: "'일치해서 준 것'과 '정면에 있는 사람에게 준 것' 이걸 구분하고싶은데 이걸 구분할 수 있는 테스트 10회 어떻게 진행하면 될까" → "ServeMode 씬 복사해서 복사한 씬에서 테스트 해 씬 이름은 TESTDAIN"
+- **기술적 해결책 및 ADR 요약**:
+  - VLA 단독 스모크(70%, 오배달 0)는 자세 스냅이 항상 정답 손님을 향해 판별력의 직접 증명이 아니었다. 홀수 판 일치(대조군) / 짝수 판 불일치(실험군) 5:5 교차 설계로 분리한다.
+  - 불일치 판은 기존 `navOrder`(목적지≠과제) 분리 구조를 재사용 — navOrder만 데코이(다른 번호 착석 손님)로 바꾸면 앵커·자세·후퇴 판정이 전부 데코이 기준으로 따라오고, 지시문·트레이·성공 판정은 원래 주문 그대로다.
+  - 판정 지표: 실험군에서 데코이에게 발화하면 게임 규칙이 거절하며 '주문과 다른 음식이 왔다' 로그가 남는다 — 그 빈도가 "정면이라 줬다"의 증거. 발화를 참으면(대조군 발화율과 대비해) "번호 대조"의 증거.
+  - 테스트는 ServeMode 씬 사본(TESTDAIN.unity)에서 수행 — 팀 공용 씬 동시 작업 회피(협업 룰 6-5).
+
+### 🕒 [2026-08-12 10:35] - 판별 교차 실험 구현 + TESTDAIN 씬 생성
+
+- **변경 목적**: VLA의 번호 대조 능력을 정면 편향과 분리 측정하는 5:5 교차 실험 장치.
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+  - [TESTDAIN.unity](file:///C:/mainproject/Assets/Scene/TESTDAIN.unity) (신규 — ServeMode.unity 사본, 메타는 유니티가 새 GUID로 생성)
+- **세부 변경점**:
+  - `_badgeCrossCheck` 토글 + `_crossCheckCycleIndex` 홀짝 카운터 신설. 짝수 사이클에서 `FindSeatedDecoyOrder`(타깃과 다른 번호의 착석 주문 첫 번째)를 골라 `navOrder`를 데코이로 교체. 데코이가 없으면 일치 판으로 진행하고 경고 로그.
+  - `DemoCycleResult`에 `poseMismatch`·`poseTargetOrderNumber` 추가 — JSON에서 두 군 분리 집계.
+  - 런처: "판별 교차 실험 10회 시작" 메뉴 신설. 배치 시작 시 `_badgeCrossCheck`·카운터를 항상 명시 설정/리셋해 패리티 누수 방지.
+
+### 🕒 [2026-08-12 10:50] - 불일치 전판 속행 모드 + 판별 관측 로그 (사용자 지시 반영)
+
+- **변경 목적**: "시간 없으니 일치 5판 빼고 불일치로 10번" + "모델이 일치/불일치로 판단하는지 로그로 보고 싶다"는 지시 반영. 대조군(일치)은 같은 날 VLA 단독 스모크 7/10이 대신한다.
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+- **세부 변경점**:
+  - `_crossCheckMismatchOnly` 토글 — 켜면 전 사이클 불일치(데코이 정면).
+  - **판별 관측 로그** — VLA의 판단은 내부 값이 없으므로 행동으로 읽는다. `RunVlaAttempt` 루프에 틱 단위 응시 분류(`FindAimedCustomer` 재사용: 지시타깃/데코이/타손님/허공)와 발화 순간 조준 귀속을 추가. 발화 즉시 `판별 관측 — 발화 N회, 조준=데코이 #M` 로그, 시도 종료 시 `판별 관측 요약 — 응시틱(…)=a/b/c/d, 발화(…)=e/f/g/h` 로그. 해석: 데코이 응시 많음+데코이 발화 0 = 불일치 판단(거부) / 데코이 발화>0 = 일치 오판 / 응시 0 = 판단 이전(조준 문제).
+  - 런처 "판별 불일치 10회 시작 (속행)" 메뉴 — 모델 픽업 off(대본이 즉시 들려줌) + 배선대 판독 생략(`_vlm` null, Qwen 불필요)으로 판당 시간 단축. 손님 스폰·조리는 배지·트레이의 전제라 유지. 모든 주입값은 배치마다 명시 설정해 잔여값 누수 방지.
+
+### 🕒 [2026-08-12 11:05] - 판별 불일치 10판 결과 — 번호 대조 능력 없음 판정
+
+- **측정**: `demo_rehearsal_10회_20260812_104130.json` (10판 전부 불일치, 13.7분 완주).
+- **핵심 결과**:
+  - 데코이(틀린 번호 손님)에게 **조준 발화 25회**, 그중 **17회는 게임 서빙 판정까지 도달**해 '주문과 다른 음식이 왔다'로 거절됨. 데코이 발화가 나온 판 6/10.
+  - 데코이 응시틱은 충분했다(시도당 수백~1000+틱, 최대 1066/1067틱 = 창 내내 응시) — **배지를 볼 기회가 없어서가 아니라, 보고도 번호를 대조하지 않은 것.**
+  - 데코이 발화 0인 4판은 "거부"가 아니라 허공 발화·낮은 응시(조준 문제)로 설명된다.
+- **판정**: 대조군(같은 날 일치 스모크 7/10 서빙)과 합치면 — **같은 지시문(SERVE+CONFIRMED) 아래에서 정면 손님이 정답이든 오답이든 발화 행동이 동일하다. 배지 번호는 행동에 영향을 주지 않는다.** "일치해서 준 것"이 아니라 "정면이라 준 것"이 맞다. 아침 스모크의 오배달 0은 판별력이 아니라 정면 배치의 결과였고, 실제 번호 판별은 게임 규칙(불일치 거절)과 VLM 게이트가 해온 것이다.
+- **함의**: ⑥ 손님 배지 확인을 VLA에 맡길 수 없다(현 체크포인트 기준). 파이프라인에 VLM 게이트(또는 재학습: 불일치 상황 + 거부 행동 시연 데이터)가 필요하다는 기존 진단 재확인. 발표에서 "VLA가 번호를 확인한다"고 말하면 안 된다.
+
+### 🕒 [2026-08-12 11:30] - NOT_CONFIRMED(거부 시연) 집계 스크립트 신설
+
+- **변경 목적**: 재라벨링 전략(정답 토큰 누수 제거)의 실행 가능성을 판단하려면 300편 서빙 데이터에 거부 시연이 실제로 몇 편·몇 구간·몇 프레임인지 필요하다.
+- **수정/추가된 파일**: [count_fsm_labels.py](file:///C:/mainproject/vla_server/count_fsm_labels.py) (신규, 읽기 전용)
+- **세부 변경점**:
+  - 변환기(convert_to_lerobot_FSM.py)와 **같은 에피소드 순회·선별 규칙 + 같은 재라벨(relabel_fsm_steps)**을 거친 뒤 집계 — 결과가 "모델이 실제로 학습한 분포"와 일치한다. 원본(재라벨 전) 분포도 병기해 재라벨 효과를 비교 가능.
+  - 출력: VLM_RESULT 분포, 단계+결과 조합, NOT_CONFIRMED의 에피소드/연속구간/프레임 수와 비율, 상위 20 에피소드.
+  - 의존성은 표준 라이브러리 + FSM_task_contract뿐(legacy의 numpy/PIL 미사용) — 어느 PC에서든 python만 있으면 돈다. Windows cp949 콘솔 대비 UTF-8 출력 강제.
+  - ⚠ 이 PC에는 원본 녹화(steps.jsonl)가 없다(FirstPersonVlmVlaDataset_MainGameParityV3/Serve 비어 있음) — 녹화 보관 PC 또는 Modal 볼륨(vla-fsm-dataset)에서 실행해야 한다.
+
+### 🕒 [2026-08-12 12:10] - 번호×좌석 상관 검사 스크립트 신설 (재라벨링 사전 점검 1번)
+
+- **변경 목적**: 재라벨링 후에도 남을 수 있는 두 번째 지름길(번호↔좌석 상관 → 숫자 대신 자리 암기) 검사. 좌석 정보는 원본 manifest(orderNumber/seatId/customerAppearanceId)에만 있고 HF 변환본에는 없음(컬럼 전수 확인) — 원본 보관 PC에서 실행해야 한다.
+- **수정/추가된 파일**: [count_seat_number.py](file:///C:/mainproject/vla_server/count_seat_number.py) (신규, 읽기 전용)
+- **세부 변경점**:
+  - manifest.json만 읽는 초경량 집계 — count_fsm_labels.py와 같은 학습 선별 규칙 적용.
+  - 출력: 번호×좌석 / 번호×외모 Cramér's V(scipy 없이 직접 계산, <0.3 안전 / 0.3~0.5 주의 / >0.5 위험), 번호별 최빈 좌석 점유율(≥50% 경고 플래그), 관측/가능 조합 수.
+  - 참고: 수집 파이프라인에 TeleopHoldoutKey(번호×외모×좌석 조합 추적)가 이미 존재 — 의도적 분산의 흔적이나 실분포는 실측 필요.
+
+### 🕒 [2026-08-12 13:05] - HF 변환본 거부 데이터 전수 집계 완료 (재라벨링 사전 점검 3번 확정)
+
+- **측정**: `TeamMechu/serve-tray-FSM-dataset` 전체 52파일 원격 집계 (task_index 컬럼 스트리밍).
+- **결과**:
+  - 전체 80,271프레임 (메타 합계와 일치 — 교차 검증 통과) 중 거부(NOT_CONFIRMED) **3,867프레임**.
+  - **서빙 프레임(49,979) 기준 7.7%** — 걱정 기준선(3%)의 2.5배 여유.
+  - 거부 사건(연속 구간) **459개** / 에피소드 201개 (편당 평균 2.3회 거부), 에피소드당 거부 프레임 중앙값 15(≈1.5초), 최대 104.
+- **판정**: **가중 샘플링 불필요.** 거부 사례 459건은 재라벨링만으로 판독 학습 유인을 만들기에 충분한 규모. 좌석 상관(1번)은 프레임 군집 검사 진행 중.
+
+### 🕒 [2026-08-12 13:20] - 재라벨링 설계 결정: 서빙 지시문 VLM_RESULT 꼬리표 제거 (A안)
+
+- **사용자 결정**: "A안으로 가자" — 재라벨링 시 서빙 과제 지시문에서 `VLM_RESULT` 꼬리표를 제거한다.
+- **확정 계약**: 서빙 `serve customer <N> TASK_STAGE=<ACQUIRE_SERVING_TRAY|SEARCH_CUSTOMER|DONE>` (판정 축 없음) / 수거는 기존 계약 그대로 (`... VLM_RESULT=<결과>` 유지).
+- **근거**: UNCLEAR 고정안(B)은 같은 체크포인트 안에서 수거 과제의 실제 판정값 UNCLEAR와 의미가 충돌한다. 죽은 토큰을 남길 이유가 없음.
+- **영향 범위**: 변환기 문자열 조립(서빙만 꼬리표 생략) + Unity VLA 단독 지시문 상수 1줄. 추론 서버는 문자열 통과라 무변경. vla_spec 계약 문서 갱신 필요(팀 공유).
+- 사전 점검 현황: ③ 거부 데이터 459건/7.7% 확정(가중 샘플링 불필요), ① 좌석 상관 프레임 군집 검사 진행 중, ② 본 결정으로 종결.
+
+### 🕒 [2026-08-12 13:40] - 좌석-번호 상관 검사 완료 (사전 점검 1번 잠정 통과) — 재라벨링 사전 점검 전체 종료
+
+- **측정**: 서빙 300편의 서빙 성사 프레임을 HF에서 추출, 배경 군집화(k=8~16, 시드 3개) × 주문 번호 상관.
+- **결과**: **번호×좌석군집 Cramér's V = 0.21** (0.196~0.227, k·시드 전반에 안정) — 안전선 0.3 미만. 에피소드 이미지 통계 프록시(V=0.23)와 독립적으로 일치.
+- **몽타주 눈검증**: 군집이 조명·색감 영향으로 좌석 단위로 깨끗하진 않음(근사 한계). 단 유사 장면 군집 안에 서로 다른 번호(#3·#13·#11·#6 등)가 섞여 있음을 직접 확인 — 같은 장면류에 여러 번호가 나온다는 정성적 방증.
+- **판정**: **강한 좌석 지름길 신호 없음 — 잠정 통과.** 군집≈좌석이 근사인 만큼 정밀 확정은 원본 manifest 기반 count_seat_number.py(팀원 PC, 선택 사항)로, 행동 수준 최종 안전망은 재학습 후 옆자리 데코이 교차 실험으로 잡는다.
+- **사전 점검 종합**: ① 좌석 상관 잠정 통과(V=0.21) ② 지시문 계약 A안 확정(VLM_RESULT 제거) ③ 거부 데이터 459건/7.7%(가중 샘플링 불필요) → **재라벨링 구현 착수 조건 충족.**
+
+## 📌 16단계: 배지 판독 재라벨링(픽셀 계약 A안) 구현
+
+- **사용자 지시 프롬프트 원문**: "A안으로 가자" → "검토 최종으로 한 번 해봐 이제 재라벨링 해도 되는지" → "그럼 어케하라고" (구현 착수).
+- **기술적 해결책 및 ADR 요약**:
+  - 정답 누수 3곳(거부 NOT_CONFIRMED, 확정 CONFIRMED 전환, 성공 프레임 SERVE+CONFIRMED 강제)을 제거하는 픽셀 계약 신설: `serve customer N TASK_STAGE=<ACQUIRE_SERVING_TRAY|SEARCH_CUSTOMER|DONE>` — 판정 축 없음, 단계 경계는 객관적 이벤트(트레이 획득/종료)만.
+  - 최종 검증에서 "서버 무변경" 가정이 틀렸음을 발견 — `serve_xvla_FSM.py`가 매 요청을 `parse_fsm_task`로 검증하므로, parse를 두 계약(기존/픽셀) 수용으로 확장. 기존 클라이언트는 항상 VLM_RESULT를 보내므로 동작 무변화.
+  - 기존 경로 완전 보존: 신규 함수(`_relabel_serve_pixel`, `compose_pixel_task`) + 변환기 opt-in 플래그. 수거 과제는 어느 모드든 기존 계약.
+
+### 🕒 [2026-08-12 14:05] - 픽셀 계약 재라벨링 구현 + 테스트 7/7 통과
+
+- **변경 목적**: VLA가 배지 숫자를 픽셀로 읽어야만 행동을 맞출 수 있는 학습 데이터 계약(16단계 ADR).
+- **수정/추가된 파일**:
+  - [FSM_task_contract.py](file:///C:/mainproject/vla_server/FSM_task_contract.py) (수정 — PIXEL_SERVE_STAGES·compose_pixel_task·_relabel_serve_pixel 신설, parse_fsm_task 이중 계약, relabel_fsm_steps serve_pixel 인자, compose_step_task 빈 결과 분기)
+  - [convert_to_lerobot_FSM.py](file:///C:/mainproject/vla_server/convert_to_lerobot_FSM.py) (수정 — `--serve-pixel-labels` 플래그 전 구간 배선)
+  - [serve_xvla_FSM.py](file:///C:/mainproject/vla_server/serve_xvla_FSM.py) (수정 — /health 계약 표기만; 검증 로직은 contract 모듈 공용)
+  - [count_fsm_labels.py](file:///C:/mainproject/vla_server/count_fsm_labels.py) (수정 — `--serve-pixel` 검증 모드)
+  - [test_FSM_task_contract.py](file:///C:/mainproject/vla_server/test_FSM_task_contract.py) (수정 — 픽셀 계약 4케이스: 접미사 생략+parse 왕복, 판정 단계 거부, 재라벨 축 제거, 레거시 보존)
+- **세부 변경점**:
+  - 픽업 성공 프레임은 ACQUIRE 유지(행동 조건이 '집기' — 기존 SERVE 프레임 규약과 동일), 다음 프레임부터 SEARCH_CUSTOMER.
+  - 테스트 7/7 통과, 수정 4파일 py_compile 통과.
+- **남은 실행(팀 조율)**: ① 팀원 PC 재변환 `--serve-pixel-labels` + 새 repo-id → 검증 `count_fsm_labels.py --serve-pixel` → 업로드·Modal 재학습(xvla-base부터) ② (선택) `count_seat_number.py`로 좌석 상관 정밀 확인 ③ 신모델 도착 후 Unity 지시문 상수 2곳(서빙 단독·픽업) 픽셀 계약으로 수정 → 판별 교차 실험 재측정. ⚠ 신모델은 서빙에서 VLM 게이트 모드와 비호환 — VLA 단독 모드 전용. 기존 체크포인트·데이터셋은 이름 분리로 보존, 8/13 발표는 기존 구성 그대로.

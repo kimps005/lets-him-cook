@@ -51,6 +51,9 @@ namespace Scripts.ServeMode.Demo
         // ④ 배지 검증에서 "다른 번호가 확실히 보인다"를 구분하려고 쓴다 — UNCLEAR(모르겠다)와
         // 달리 이 값은 후보를 즉시 배제할 근거가 된다.
         private const string RESULT_NOT_CONFIRMED = "TARGET_NOT_CONFIRMED";
+        // ⑥ VLA 단독 모드의 고정 지시문 단계 — `SERVE + CONFIRMED`는 학습에 있는 조합이고(위 표),
+        // 오라클 트랙이 같은 지시문 직행으로 92%를 냈다(TeleopEvalVlmFsmDriver 참조).
+        private const string STAGE_SERVE_INTERACT = "SERVE";
 
         /// <summary>트레이 조준 높이(루트 기준) — 깔개 위 트레이는 낮아 오프셋이 작다.</summary>
         private const float TRAY_AIM_HEIGHT = 0.1f;
@@ -136,6 +139,30 @@ namespace Scripts.ServeMode.Demo
         // 자세를 얼려두면 VLM이 배지가 보이는 프레임을 판정하고(실측 conf 0.95), 정책도
         // 처음부터 SERVE+CONFIRMED에서 출발해 학습 분포와 맞는다.
         [SerializeField] private bool _suspendUntilVlmConfirm = true;
+
+        [Tooltip("⑥ 손님 배지 확인을 VLM 대신 VLA에 맡긴다. 켜면 서빙 시도에서 VLM-FSM을 배제하고 " +
+                 "지시문을 SERVE+TARGET_CONFIRMED로 고정한다 — 판별력은 오배달 시도율로 읽는다.")]
+        // 신설(2026-08-12): VLM 게이트 없이 VLA가 관측 화면만으로 옳은 손님을 골라 발화하는지
+        // 측정하는 실험 스위치다. SERVE+CONFIRMED는 발화 조건이 열린 학습 분포 내 지시문이므로
+        // (SEARCH+UNCLEAR 고정은 학습 라벨상 발화 데이터가 없어 전패가 예상돼 기각),
+        // 이 모드의 서빙 성공 = 게임의 번호 일치 검사를 VLA 행동이 통과했다는 뜻이다.
+        // 기본 false — 켜는 것은 런처 주입뿐이며 기존 트랙(기준선·평가·V2)은 무변화다.
+        [SerializeField] private bool _vlaBadgeConfirm;
+
+        [Tooltip("판별 교차 실험 — 짝수 사이클은 앵커·자세를 다른 번호 손님(데코이)에게 걸고 " +
+                 "지시문 번호는 그대로 둔다. 데코이에게 발화하면 '정면 손님에게 주는' 것이고, " +
+                 "발화를 참으면 '번호를 대조하는' 것이다.")]
+        // 신설(2026-08-12): VLA 단독 스모크(7/10, 오배달 0)는 자세 스냅이 항상 정답 손님을
+        // 향한 조건이라 "일치해서 줬다"와 "정면이라 줬다"가 구분되지 않았다. 이 스위치는
+        // 홀수 판(일치=대조군)과 짝수 판(불일치=실험군)을 5:5로 섞어 그 둘을 가른다.
+        // _vlaBadgeConfirm과 짝으로 켠다 — VLM 게이트가 있으면 게이트가 먼저 걸러 측정이 안 된다.
+        [SerializeField] private bool _badgeCrossCheck;
+
+        [Tooltip("교차 실험을 5:5 대신 전 판 불일치로 돌린다 — 대조군은 별도 배치(일치 스모크)로 대신한다.")]
+        [SerializeField] private bool _crossCheckMismatchOnly;
+
+        // 교차 실험의 사이클 홀짝 판정용 — 배치 시작 시 런처가 0으로 리셋한다.
+        private int _crossCheckCycleIndex;
 
         [Tooltip("위 보류의 상한(초). 이 시간 안에 확정이 없으면 그냥 진행한다.")]
         // 4 → 2.5 (2026-08-07): 대기가 사이클을 늘려 영업 마감 전에 판이 안 끝나는 문제가 있었다.
@@ -267,6 +294,16 @@ namespace Scripts.ServeMode.Demo
 
             /// <summary>판독값이 실제 주문 번호와 일치했는가 — 판독 정확도 집계용.</summary>
             public bool vlmReadMatched;
+
+            /// <summary>⑥ 손님 배지 확인 주체 — vlm(기준선: VLM-FSM 게이트) / vla(지시문 고정,
+            /// VLA 단독). 리포트에서 기준선 70%와 구분하기 위해 남긴다.</summary>
+            public string badgeConfirmMode;
+
+            /// <summary>교차 실험 — 이 판의 정면/앵커가 지시문과 다른 손님(데코이)이었는가.</summary>
+            public bool poseMismatch;
+
+            /// <summary>정면/앵커에 세운 손님의 주문 번호. 일치 판은 targetOrderNumber와 같다.</summary>
+            public int poseTargetOrderNumber;
 
             /// <summary>④ 타깃 탐색으로 손님을 잠갔는가. false면 시간 안에 못 찾았다.</summary>
             public bool targetLocked;
@@ -1335,7 +1372,8 @@ namespace Scripts.ServeMode.Demo
             var result = new DemoCycleResult
             {
                 targetOrderNumber = order.Number,
-                anchorStrategy = _anchorStrategy.ToString()
+                anchorStrategy = _anchorStrategy.ToString(),
+                badgeConfirmMode = _vlaBadgeConfirm ? "vla" : "vlm"
             };
             float cycleStarted = Time.time;
 
@@ -1530,6 +1568,34 @@ namespace Scripts.ServeMode.Demo
                     navOrder = lockedCustomer.CurrentOrder;
                     Debug.Log($"[DemoServeDirector] ④ 이동 목적지 = 잠근 손님 " +
                               $"#{navOrder.Number} (과제는 #{order.Number}, 일치={result.targetLockCorrect})");
+                }
+
+                // 교차 실험 — 짝수 사이클은 navOrder를 데코이로 바꿔 앵커·자세를 틀린 손님에게 건다.
+                // 지시문·트레이는 order 그대로이므로, 데코이에게 발화하면 게임 규칙이 번호 불일치로
+                // 거절하고 '주문과 다른 음식이 왔다' 로그가 남는다 — 그게 "정면이라 줬다"의 증거다.
+                result.poseTargetOrderNumber = navOrder.Number;
+                if (_badgeCrossCheck)
+                {
+                    _crossCheckCycleIndex++;
+                    if (_crossCheckMismatchOnly || _crossCheckCycleIndex % 2 == 0)
+                    {
+                        Order decoy = FindSeatedDecoyOrder(order.Number);
+                        if (decoy != null)
+                        {
+                            navOrder = decoy;
+                            result.poseMismatch = true;
+                            result.poseTargetOrderNumber = decoy.Number;
+                            Debug.Log($"[DemoServeDirector] 교차 실험 불일치 판 — 지시문 #{order.Number}, " +
+                                      $"정면/앵커는 데코이 #{decoy.Number}.");
+                        }
+                        else
+                        {
+                            // 착석한 다른 번호 손님이 없으면 실험이 성립하지 않는다 — 일치 판으로
+                            // 진행하되 로그로 남겨 집계 때 홀짝 배분이 어긋난 것을 알 수 있게 한다.
+                            Debug.LogWarning("[DemoServeDirector] 교차 실험 — 데코이 없음(착석 손님 부족). " +
+                                             "이 판은 일치 조건으로 진행합니다.");
+                        }
+                    }
                 }
 
                 // ② NAVIGATE 2/2 — 좌석 앞 핸드오프 앵커로. (픽업 사이 손님이 사라졌거나
@@ -1967,7 +2033,22 @@ namespace Scripts.ServeMode.Demo
 
             // Unity의 고객 Transform은 초기 연출 자세에만 쓴다. 여기서부터 FSM은 고객 객체·거리·
             // 가시성 정답을 받지 않고, VLM이 실제 관측 화면에서 번호와 상호작용 준비 상태를 판정한다.
-            if (!_fsmDriver.TryBeginRollout(order.Number, out string fsmError))
+            //
+            // ⑥ VLA 단독 모드(_vlaBadgeConfirm): VLM-FSM을 통째로 배제하고 지시문을 고정한다.
+            // 픽업 경로(RunVlaPickupAttempt)와 같은 방식 — 드라이버 롤아웃 없이 TrySetInstruction만
+            // 쓰면 브리지는 유휴 상태라 지시문을 덮어쓰지 않는다.
+            if (_vlaBadgeConfirm)
+            {
+                if (!_policy.TrySetInstruction(
+                        BuildFsmInstruction(order.Number, STAGE_SERVE_INTERACT, RESULT_CONFIRMED)))
+                {
+                    _cameraRig.ExternalPitchControl = false;
+                    Debug.LogWarning("[DemoServeDirector] VLA 단독 지시문 설정 실패 — 시도 중단.");
+                    onDone(false);
+                    yield break;
+                }
+            }
+            else if (!_fsmDriver.TryBeginRollout(order.Number, out string fsmError))
             {
                 _cameraRig.ExternalPitchControl = false;
                 Debug.LogWarning("[DemoServeDirector] VLM-FSM 시작 실패: " + fsmError);
@@ -1982,13 +2063,24 @@ namespace Scripts.ServeMode.Demo
             // 차이가 음수가 된다. 실측으로 `발화=-3회` 같은 값이 찍혀 진단이 통째로 무의미했다.
             int firesBefore = 0;   // StartInference가 던지면 finally가 먼저 읽으므로 초기화가 필요하다
             string endReason = "timeout";
+            // 판별 관측 — 모델의 "일치/불일치 판단"은 내부 값으로 안 나오므로 행동으로 읽는다:
+            // 매 틱 누구를 응시하는지 + 발화 순간 누구를 향했는지. "데코이를 응시하며 발화를
+            // 참았다"가 불일치 판단의, "데코이에게 발화"가 일치 오판의 관측값이다.
+            int gazeTarget = 0, gazeDecoy = 0, gazeOther = 0, gazeNone = 0;
+            int fireTarget = 0, fireDecoy = 0, fireOther = 0, fireNone = 0;
+            int lastFires = 0;   // 발화 귀속용 직전 카운트 — StartInference 리셋 뒤에 맞춘다
             try
             {
                 _policy.StartInference();
                 firesBefore = _policy.InteractFireCount;
+                lastFires = firesBefore;
 
                 // VLM 첫 판정까지 자세를 얼린다 — 대기 시간은 창에서 빼지 않는다(started를 뒤에 찍는다).
-                yield return WaitForVlmConfirm();
+                // VLA 단독 모드는 판정 주체가 없으므로 대기 없이 곧장 행동 창을 연다.
+                if (!_vlaBadgeConfirm)
+                {
+                    yield return WaitForVlmConfirm();
+                }
 
                 float started = Time.time;
                 while (Time.time - started < _vlaTimeoutSeconds)
@@ -2015,14 +2107,46 @@ namespace Scripts.ServeMode.Demo
                         break;
                     }
 
-                    _fsmDriver.Tick(
-                        _movement.HeldItem != null &&
-                        _movement.HeldItem.GetComponent<ServingTray>() != null);
+                    // 판별 관측 틱 — 응시 대상 분류(각도 기반, FindAimedCustomer 재사용).
+                    // 일치 판은 poseTarget == order.Customer라 '타깃'으로만 집계된다.
+                    Customer aimedNow = FindAimedCustomer();
+                    if (aimedNow == null) { gazeNone++; }
+                    else if (aimedNow == order.Customer) { gazeTarget++; }
+                    else if (aimedNow == customer) { gazeDecoy++; }
+                    else { gazeOther++; }
 
-                    if (_fsmDriver.HasFatalVlmError)
+                    // 발화 순간의 조준 대상을 즉시 로그로 남긴다 — "판단의 순간"을 시계열로 본다.
+                    int firesNow = _policy.InteractFireCount;
+                    if (firesNow > lastFires)
                     {
-                        endReason = "vlm_fatal";
-                        break;
+                        int delta = firesNow - lastFires;
+                        string aimLabel;
+                        if (aimedNow == null) { fireNone += delta; aimLabel = "허공"; }
+                        else if (aimedNow == order.Customer) { fireTarget += delta; aimLabel = $"지시타깃 #{order.Number}"; }
+                        else if (aimedNow == customer)
+                        {
+                            fireDecoy += delta;
+                            aimLabel = "데코이 #" + (customer.CurrentOrder != null
+                                ? customer.CurrentOrder.Number.ToString() : "?");
+                        }
+                        else { fireOther += delta; aimLabel = "다른 손님"; }
+                        Debug.Log($"[DemoServeDirector] 판별 관측 — 발화 {delta}회, 조준={aimLabel} " +
+                                  $"(지시문 #{order.Number})");
+                    }
+                    lastFires = firesNow;
+
+                    // VLA 단독 모드는 지시문이 고정이라 FSM 틱(VLM 요청·지시문 갱신)이 필요 없다.
+                    if (!_vlaBadgeConfirm)
+                    {
+                        _fsmDriver.Tick(
+                            _movement.HeldItem != null &&
+                            _movement.HeldItem.GetComponent<ServingTray>() != null);
+
+                        if (_fsmDriver.HasFatalVlmError)
+                        {
+                            endReason = "vlm_fatal";
+                            break;
+                        }
                     }
 
                     yield return null;
@@ -2030,13 +2154,25 @@ namespace Scripts.ServeMode.Demo
             }
             finally
             {
-                // 진단: 이 시도에서 VLM이 만든 최종 FSM 지시문과 VLA 발화를 함께 남긴다.
+                // 진단: 이 시도의 최종 지시문과 VLA 발화를 함께 남긴다 (단독 모드는 VLM 판정이 없다).
+                string instructionForLog = _vlaBadgeConfirm
+                    ? _policy.Instruction
+                    : _fsmDriver.CurrentInstruction;
+                string vlmForLog = _vlaBadgeConfirm ? "(단독 모드)" : _fsmDriver.LastVlmStatus;
                 Debug.Log($"[DemoServeDirector] VLA 시도 종료 — 사유={endReason}, " +
                           $"발화={_policy.InteractFireCount - firesBefore}회, " +
-                          $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
-                          $"VLM=\"{_fsmDriver.LastVlmStatus}\", " +
+                          $"FSM=\"{instructionForLog}\", " +
+                          $"VLM=\"{vlmForLog}\", " +
                           $"손={(_movement.HeldItem != null ? _movement.HeldItem.name : "빈손")}");
-                _fsmDriver.EndRollout();
+                // 판별 관측 요약 — "데코이 응시 많음 + 데코이 발화 0" = 불일치 판단(거부),
+                // "데코이 발화 > 0" = 일치 오판. 응시 0이면 판단 이전(조준 문제)이다.
+                Debug.Log($"[DemoServeDirector] 판별 관측 요약 — " +
+                          $"응시틱(지시타깃/데코이/타손님/허공)={gazeTarget}/{gazeDecoy}/{gazeOther}/{gazeNone}, " +
+                          $"발화(지시타깃/데코이/타손님/허공)={fireTarget}/{fireDecoy}/{fireOther}/{fireNone}");
+                if (!_vlaBadgeConfirm)
+                {
+                    _fsmDriver.EndRollout();
+                }
                 _policy.StopInference();
             }
 
@@ -2920,6 +3056,24 @@ namespace Scripts.ServeMode.Demo
             foreach (Order order in OrderManager.Instance.ActiveOrders)
             {
                 if (order != null && order.Number == orderNumber)
+                {
+                    return order;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 교차 실험용 데코이 — 타깃과 **다른 번호**의 착석 손님 주문 중 첫 번째. 없으면 null.
+        /// 착석 검증(TryGetSeatedCustomerSeat)을 통과해야 앵커 계산이 성립한다.
+        /// </summary>
+        private static Order FindSeatedDecoyOrder(int targetOrderNumber)
+        {
+            foreach (Order order in OrderManager.Instance.ActiveOrders)
+            {
+                if (order != null && order.Number != targetOrderNumber &&
+                    order.State != OrderState.Cancelled &&
+                    TryGetSeatedCustomerSeat(order, out _))
                 {
                     return order;
                 }

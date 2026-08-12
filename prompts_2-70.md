@@ -3141,3 +3141,57 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 실패 원인: `pickup_failed` 9회, `vla_timeout_exhausted` 1회
   - VLM 없이도 픽업 단계에서 실패하므로 현재 주 병목은 VLM OCR이 아니라 V2 모델의 픽업 정책/학습 데이터 분포로 판단
   - 최종 리포트: `C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/demo_rehearsal_10회_20260810_174317.json`
+
+### 📌 [2026-08-11~2026-08-12] - 트레이 수거·반납 전용 FSM 스모크 테스트 구축 및 재학습 데이터 요구사항 정리
+
+- **사용자 지시 프롬프트 원문**:
+  - `이 파일 보고 우리 트레이 수거 테스트 스모크 10번만 일단 돌려보고 싶은데 지금 있는 서브모든 씬에서 저걸 할 수 있나? 아니면 씬을 새로 만들어서 트레이 수거 테스트 전용 씬을 하나 만들어야 하나?`
+  - `너가 해줘 그럼`
+  - `그 기능을 추가하자 그럼`
+  - `응 일단 그 방식으로 10회 돌리자 그리고 1회 돌릴때마다 보고해`
+  - `큰 타임아웃 하나를 30초로 설정하고 그 안에 10초씩 세번으로 초기화되게 하자`
+  - `테스트로 스모크 한번만 돌려봐봐 그리고 뭐가 문제인지 너가 판단하고 말해줘`
+  - `아니면 내비메쉬로 트레이 근처 4.5m 까지만 가고 나머지는 vla가 하게 할 수 있나?`
+  - `그래 그럼 3m로 설정하고 해보자`
+  - `일단 그럼 자동 조준하게 해보자`
+  - `반납 위치 근처 3m로 내비메쉬가 이동시키게 하자 이것도`
+  - `최종 반납 성공 맞아? 방금 내가 봤을때는 제자리에서 빙글빙글 돌고 있었는데`
+  - `일단 그럼 스모크 10번 돌려봐`
+  - `지금 근데 트레이를 집는거랑 다시 반납하는거 코드로 작동하는게 아니라 vla가 직접 상호작용하는거야?`
+  - `그러면 반납 단계만 시간을 좀 늘리자`
+  - `지금 계속 트레이를 손에 들고 트레이 모음 앞에서 빙글빙글 돌다가 타임 아웃 되는데 왜 그러지 지금 거리가 3m로 해놔서 뭔가 끼는건가`
+  - `그럼 이제 1.25m에서 2m로 한번 늘려서 해보자 지금은 너무 가까워`
+  - `그럼 학습 데이터가 부족해서 그런거라고 보면 되나?`
+  - `일단 그럼 지금 우리가 하는 트레이 수거 및 반납의 구조를 자세히 말해줘봐 팀원한테 말해서 우리가 다시 재학습 시킬 때 필요한 데이터셋을 알아야하니까`
+  - `지금 이거 우리가 했던 모델이 뭐야`
+
+- **에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+  - 기존 서브모든 씬을 변경하지 않고 현재 데모 씬에서 반복 실행 가능한 트레이 수거 전용 스모크 러너를 추가했다. 테스트 시나리오를 별도 씬으로 복제하지 않아 씬 상태 중복과 유지보수 비용을 줄였다.
+  - `DemoTrayCollectionSmokeRunner`에 `Tools/데모 서빙/수거 스모크 10회 시작` 메뉴를 추가하고, 각 회차 시작 전에 빈 트레이 1개를 준비하도록 구성했다. 회차별 성공·실패와 원인을 로그로 남기도록 했다.
+  - 타임아웃 정책은 전체 30초를 상한으로 두고, 시도 단위 10초를 최대 3회 사용하는 구조로 구현했다. 반납 단계는 별도 VLA 제한 시간을 20초로 늘렸으며, 반납 선행 접근 완료 후 반납 단계 타이머를 다시 시작한다.
+  - 빈 트레이 접근은 NavMesh가 트레이에서 3m 떨어진 위치까지 이동하고, 이후 VLA가 시각 관측 기반으로 최종 접근·상호작용을 수행한다.
+  - 트레이 접근 중에는 카메라를 트레이 중심으로 자동 조준하도록 하여 트레이가 화면 중앙에 오도록 보정했다. 반납 접근에서는 NavMesh가 반납 스테이션에서 지정 거리까지 이동한 뒤, 스테이션을 향해 한 번만 수평 회전 및 피치 조준한다. 반납 중 매 프레임 조준을 강제하면 VLA의 회전 행동과 충돌해 제자리 회전이 지속될 수 있어 연속 조준은 제거했다.
+  - 픽업과 반납의 실제 `interact` 동작은 코드가 강제로 실행하지 않고 VLA가 직접 수행한다. 코드의 역할은 FSM 상태에 따른 interact 허용/차단, 들고 있는 트레이 판정, 반납 후 트레이가 스테이션의 자식인지 확인하는 성공 검증 및 실패 시 정리다.
+  - FSM 상 주요 흐름은 `SEARCH_EMPTY_TRAY → CHECK_EMPTY_TRAY → APPROACH_EMPTY_TRAY → VLA interact(픽업) → SEARCH_TRAY_STATION → CHECK_TRAY_STATION → RETURN_TRAY → VLA interact(반납) → 성공 검증`이다. 인식이 불확실하면 `RECHECK_EMPTY_TRAY` 또는 `RECHECK_TRAY_STATION`으로 복귀한다.
+  - 반납 선행 접근 거리는 처음 3m 요청에서 실제 운용상 1.25m로 조정했다가, 너무 가까워 조작 여유가 부족하다는 판단으로 최종 2m로 변경했다.
+
+### 🕒 [2026-08-12 14:31] - 트레이 수거·반납 FSM 스모크 테스트 결과 및 모델 기록
+
+- **변경 목적**: 트레이 수거 및 반납 VLA 동작을 동일한 데모 씬에서 10회 반복 측정하고, 실패 원인과 재학습 데이터 요구사항을 팀 공유 문서에 남김
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [DemoTrayCollectionSmokeRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoTrayCollectionSmokeRunner.cs) (신규)
+  - [TrayCollectionSmokeSession.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TrayCollectionSmokeSession.cs) (신규)
+  - [TrayCollectionRetryPolicy.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TrayCollectionRetryPolicy.cs) (신규)
+  - [TrayCollectionSmokeSessionTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TrayCollectionSmokeSessionTests.cs) (신규)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - 최신 설정: 전체 타임아웃 30초, 시도 타임아웃 10초, 최대 3회 재시도, 빈 트레이 접근 NavMesh 거리 3m, 반납 스테이션 접근 거리 2m, 반납 VLA 제한 20초
+  - 2m 반납 선행 접근 설정으로 10회 실행한 결과: 성공 8회, 실패 2회
+  - 성공 회차는 트레이가 반납 스테이션의 자식으로 편입된 것을 코드로 확인하고 `VLM 트레이 수거 종료 — 사유=success`, `TASK_STAGE=DONE`으로 종료
+  - 실패 회차는 반납 스테이션 앞에서 `RECHECK_TRAY_STATION`, `TARGET_UNCLEAR`가 발생한 뒤 재시도 과정에서 다시 `RECHECK_EMPTY_TRAY`로 빠지며 타임아웃
+  - 1.25m와 2m의 성공률은 모두 8/10으로, 현재 병목은 단순 거리보다 반납 스테이션 시각 인식, 반납 상호작용 타이밍, 회전 행동 분포일 가능성이 높다고 판단
+  - 코드 기반 성공 판정은 실제 스테이션 편입 여부를 검증하지만, 화면상 로봇이 회전을 멈췄는지까지 보장하지 않으므로 시각적 정지·자세 안정성 지표를 별도 라벨로 수집할 필요가 있음
+  - 재학습 데이터셋은 최소한 다음 에피소드를 포함해야 함: 빈 트레이 탐색 양성/음성, 3m 지점에서 최종 접근, 픽업 interact 직전·직후, 반납 스테이션을 다양한 각도·거리·가림 상태에서 인식, 0.5/1/1.25/2m 지점에서 반납 interact, 반납 성공 후 정지 상태, 실패 후 재탐색·재접근 회복 시퀀스
+  - 특히 현재 실패 비중이 반납 스테이션 인식에 있으므로 `RETURN_TRAY`, `RECHECK_TRAY_STATION`, `TARGET_UNCLEAR`, 회전 중단, interact 성공 프레임을 명시적으로 라벨링해야 함
+  - 현재 테스트에 사용한 모델은 `TeamMechu/xvla-FSM-serve-tray`이며, `serve_xvla_FSM.py`에서 실행한 X-VLA 기반 FSM 파인튜닝 체크포인트다. 일반 베이스 모델 `lerobot/xvla-base`가 아닌 트레이 수거·반납 전용 체크포인트다.

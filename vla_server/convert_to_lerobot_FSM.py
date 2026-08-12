@@ -64,10 +64,12 @@ def read_jsonl(path: Path) -> list[dict]:
         return [json.loads(line) for line in fp if line.strip()]
 
 
-def load_fsm_episode(episode_dir: Path, manifest: dict) -> tuple[list[dict], list[dict]]:
+def load_fsm_episode(
+    episode_dir: Path, manifest: dict, serve_pixel: bool = False
+) -> tuple[list[dict], list[dict]]:
     steps = read_jsonl(episode_dir / "steps.jsonl")
     events = read_jsonl(episode_dir / "events.jsonl")
-    return relabel_fsm_steps(manifest, steps, events), events
+    return relabel_fsm_steps(manifest, steps, events, serve_pixel=serve_pixel), events
 
 
 def validate_fsm_episode(manifest: dict, steps: list[dict]) -> Counter:
@@ -86,8 +88,11 @@ def validate_fsm_episode(manifest: dict, steps: list[dict]) -> Counter:
     return stages
 
 
-def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int) -> tuple[int, Counter]:
-    steps, _ = load_fsm_episode(episode_dir, manifest)
+def convert_episode(
+    dataset, episode_dir: Path, manifest: dict, image_size: int,
+    serve_pixel: bool = False,
+) -> tuple[int, Counter]:
+    steps, _ = load_fsm_episode(episode_dir, manifest, serve_pixel)
     stage_counts = validate_fsm_episode(manifest, steps)
     width = int(manifest["imageWidth"])
     height = int(manifest["imageHeight"])
@@ -121,7 +126,10 @@ def convert_episode(dataset, episode_dir: Path, manifest: dict, image_size: int)
     return frame_count, stage_counts
 
 
-def select_episodes(roots: list[Path], since: str | None, camera_stable_id: str):
+def select_episodes(
+    roots: list[Path], since: str | None, camera_stable_id: str,
+    serve_pixel: bool = False,
+):
     selected: list[tuple[Path, dict, Counter]] = []
     skipped: Counter = Counter()
     task_counts: Counter = Counter()
@@ -136,7 +144,7 @@ def select_episodes(roots: list[Path], since: str | None, camera_stable_id: str)
             skipped[reason] += 1
             continue
         try:
-            steps, _ = load_fsm_episode(episode_dir, manifest)
+            steps, _ = load_fsm_episode(episode_dir, manifest, serve_pixel)
             episode_stages = validate_fsm_episode(manifest, steps)
         except Exception as exc:
             skipped[f"fsm_contract:{type(exc).__name__}"] += 1
@@ -155,10 +163,13 @@ def convert(
     since: str | None,
     dry_run: bool,
     camera_stable_id: str = DEFAULT_CAMERA_STABLE_ID,
+    serve_pixel: bool = False,
 ) -> int:
     selected, skipped, task_counts, stage_counts = select_episodes(
-        roots, since, camera_stable_id
+        roots, since, camera_stable_id, serve_pixel
     )
+    if serve_pixel:
+        print("[FSM 모드] 서빙 픽셀 계약(A안) — 판정 축 제거, 수거는 기존 계약 유지")
     print(f"[FSM 선별] 채택 {len(selected)}편 / 제외 {sum(skipped.values())}편")
     for reason, count in skipped.most_common():
         print(f"           제외 {reason}: {count}편")
@@ -192,7 +203,7 @@ def convert(
     for index, (episode_dir, manifest, _) in enumerate(selected, start=1):
         try:
             frames, episode_stages = convert_episode(
-                dataset, episode_dir, manifest, image_size
+                dataset, episode_dir, manifest, image_size, serve_pixel
             )
         except Exception as exc:
             failures.append((episode_dir.name, f"{type(exc).__name__}: {exc}"))
@@ -241,6 +252,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["teleop_first_person_camera", "teleop_third_person_camera"],
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--serve-pixel-labels",
+        action="store_true",
+        help="서빙 과제를 픽셀 계약(A안)으로 재라벨한다 — 판정 축(VLM_RESULT) 제거, "
+             "단계는 트레이 획득/종료 이벤트로만 구분. 배지 판독을 픽셀로 학습시키기 "
+             "위한 모드이며, 기존 계약 데이터셋과 repo-id를 분리할 것.",
+    )
     return parser
 
 
@@ -261,6 +279,7 @@ def main(argv=None) -> int:
         args.since,
         args.dry_run,
         args.camera_stable_id,
+        args.serve_pixel_labels,
     )
 
 

@@ -59,6 +59,18 @@ COLLECT_STAGES = frozenset(
 TASK_STAGE_PATTERN = re.compile(r"\s+TASK_STAGE=\S+")
 VLM_RESULT_PATTERN = re.compile(r"\s+VLM_RESULT=\S+")
 
+# 픽셀 계약(2026-08-12, 서빙 재라벨링 A안)의 단계 어휘 — 판정 축(VLM_RESULT)이 없고,
+# 단계 경계는 판정이 아니라 객관적 게임 이벤트(트레이 획득·서빙 성공)로만 갈린다.
+# 배경: 판정 토큰이 지시문에 있으면 모델이 배지 픽셀 대신 토큰에 복종한다
+# (2026-08-12 판별 불일치 실험 — 데코이 발화 25회로 실증).
+PIXEL_SERVE_STAGES = frozenset(
+    {
+        "ACQUIRE_SERVING_TRAY",
+        "SEARCH_CUSTOMER",
+        "DONE",
+    }
+)
+
 
 def normalize_token(value: object) -> str:
     """FSM/VLM 토큰을 모델 문자열의 대문자 snake case로 정규화한다."""
@@ -93,17 +105,37 @@ def compose_fsm_task(instruction: str, stage: str, vlm_result: str) -> str:
     )
 
 
+def compose_pixel_task(instruction: str, stage: str) -> str:
+    """픽셀 계약(서빙, 판정 축 없음)의 X-VLA 입력 문자열을 만든다."""
+    base = strip_fsm_suffix(instruction)
+    normalized_stage = normalize_token(stage)
+    if not base:
+        raise ValueError("FSM 작업 명령은 비어 있을 수 없습니다.")
+    if normalized_stage not in PIXEL_SERVE_STAGES:
+        raise ValueError(
+            f"픽셀 계약이 지원하지 않는 단계입니다: {normalized_stage or stage!r}"
+        )
+    return f"{base} TASK_STAGE={normalized_stage}"
+
+
 def parse_fsm_task(instruction: str) -> tuple[str, str, str]:
-    """추론 요청의 FSM 계약을 검증하고 (기본 명령, 단계, 결과)를 반환한다."""
+    """추론 요청의 FSM 계약을 검증하고 (기본 명령, 단계, 결과)를 반환한다.
+
+    두 계약을 모두 받는다: ① 기존 `TASK_STAGE + VLM_RESULT` ② 픽셀 계약
+    `TASK_STAGE`만 (서빙 재라벨링 A안 — 결과는 빈 문자열로 반환). 기존 클라이언트는
+    항상 VLM_RESULT를 보내므로 ①의 동작은 변하지 않는다.
+    """
     stage_match = re.search(r"(?:^|\s)TASK_STAGE=(\S+)", instruction)
     result_match = re.search(r"(?:^|\s)VLM_RESULT=(\S+)", instruction)
-    if stage_match is None or result_match is None:
-        raise ValueError(
-            "FSM 모델 요청에는 TASK_STAGE와 VLM_RESULT가 모두 필요합니다."
-        )
+    if stage_match is None:
+        raise ValueError("FSM 모델 요청에는 TASK_STAGE가 필요합니다.")
     stage = normalize_token(stage_match.group(1))
-    result = normalize_token(result_match.group(1))
     base = strip_fsm_suffix(instruction)
+    if result_match is None:
+        # 픽셀 계약 — compose_pixel_task의 검증을 단일 출처로 사용한다.
+        compose_pixel_task(base, stage)
+        return base, stage, ""
+    result = normalize_token(result_match.group(1))
     # compose_fsm_task의 검증을 단일 출처로 사용한다.
     compose_fsm_task(base, stage, result)
     return base, stage, result
@@ -184,6 +216,43 @@ def _relabel_serve(steps: list[dict], events: list[dict], success: bool) -> None
         step["vlmResult"] = result
 
 
+def _relabel_serve_pixel(steps: list[dict], events: list[dict], success: bool) -> None:
+    """서빙 픽셀 재라벨(A안) — 판정 축을 지우고 단계를 객관적 이벤트로만 가른다.
+
+    라벨러가 게임 정답으로 채운 판정 토큰(CONFIRMED/NOT_CONFIRMED)은 정답 누수라
+    모델이 배지 픽셀 대신 토큰에 복종하게 만든다. 여기서는 그 축을 통째로 제거해,
+    "틀린 배지 → 지나감 / 맞는 배지 → 접근·발화"의 차이를 픽셀만이 설명하게 한다.
+    단계 경계는 판정과 무관한 사건 둘뿐이다: 트레이 획득, 에피소드 종료.
+    """
+    pickup_frames = _successful_event_frames(events, "interaction_pickup")
+    acquired = False
+    for step in steps:
+        frame_index = step.get("frameIndex")
+        if step.get("isTerminalObservation") and success:
+            stage = "DONE"
+        elif acquired:
+            stage = "SEARCH_CUSTOMER"
+        else:
+            stage = "ACQUIRE_SERVING_TRAY"
+
+        # 픽업 성공 프레임 자체는 ACQUIRE로 남긴다 — 레코더가 행동 적용 직전 단계를
+        # 저장하므로, 그 프레임의 행동 조건은 아직 '집기'다 (_relabel_serve의 SERVE
+        # 프레임 처리와 같은 규약). 다음 프레임부터 SEARCH_CUSTOMER.
+        interaction_kind, interaction_succeeded = _interaction(step)
+        if not acquired and (
+            frame_index in pickup_frames
+            or (interaction_kind == "pickup" and interaction_succeeded)
+        ):
+            acquired = True
+
+        if stage not in PIXEL_SERVE_STAGES:
+            raise ValueError(
+                f"서빙 픽셀 frame={frame_index}의 단계가 계약 밖입니다: {stage!r}"
+            )
+        step["taskStage"] = stage
+        step["vlmResult"] = ""   # 판정 축 없음 — compose_step_task가 픽셀 계약으로 분기한다
+
+
 def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> None:
     successful_pickup_frames = _successful_event_frames(
         events, "interaction_pickup"
@@ -252,14 +321,21 @@ def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> No
 
 
 def relabel_fsm_steps(
-    manifest: dict, steps: list[dict], events: list[dict]
+    manifest: dict, steps: list[dict], events: list[dict], serve_pixel: bool = False
 ) -> list[dict]:
-    """원본을 건드리지 않고 FSM 학습용 스텝 복사본을 반환한다."""
+    """원본을 건드리지 않고 FSM 학습용 스텝 복사본을 반환한다.
+
+    serve_pixel=True면 서빙 과제를 픽셀 계약(A안, 판정 축 제거)으로 재라벨한다.
+    수거 과제는 배지 판독과 무관하므로 어느 모드든 기존 계약을 유지한다.
+    """
     relabeled = copy.deepcopy(steps)
     task_type = normalize_token(manifest.get("taskType")).lower()
     success = manifest.get("success") is True
     if task_type == "serve":
-        _relabel_serve(relabeled, events, success)
+        if serve_pixel:
+            _relabel_serve_pixel(relabeled, events, success)
+        else:
+            _relabel_serve(relabeled, events, success)
     elif task_type == "collect_and_return_tray":
         _relabel_collect(relabeled, events, success)
     else:
@@ -268,7 +344,16 @@ def relabel_fsm_steps(
 
 
 def compose_step_task(manifest: dict, step: dict) -> str:
-    """재라벨링된 스텝 하나를 모델 입력 문자열로 변환한다."""
+    """재라벨링된 스텝 하나를 모델 입력 문자열로 변환한다.
+
+    vlmResult가 빈 문자열이면 픽셀 계약(판정 축 없음)으로 분기한다 —
+    _relabel_serve_pixel만 빈 값을 만들므로 기존 경로의 동작은 변하지 않는다.
+    """
+    if step.get("vlmResult", "") == "" and step.get("taskStage"):
+        return compose_pixel_task(
+            manifest["normalizedInstruction"],
+            step["taskStage"],
+        )
     return compose_fsm_task(
         manifest["normalizedInstruction"],
         step.get("taskStage", ""),

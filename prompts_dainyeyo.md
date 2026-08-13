@@ -805,3 +805,75 @@
   - `GetParameters().Length` 사전 검증 추가 — 다음에 시그니처가 또 바뀌면 조용한 런타임 파손 대신 원인이 적힌 콘솔 에러로 끊는다.
   - 부수 확인: 원격이 `SetField(policy, "_serverUrl", ...)`를 Assemble에 추가해, 종전에 코드 기본값으로만 결정되던 서버 주소에 주입 지점이 생겼다(팀 공유용 오버라이드 구현이 쉬워짐).
 - **병합 검증**: 파일 겹침 0건, `ServeMode.unity` 무변경(양쪽 모두), 데모 리플렉션 대상 4종·팀원 수정 파일의 공개 API 4종 전부 생존 확인, 변경 2파일 Roslyn 단독 컴파일 에러 0.
+
+---
+
+## 📌 11단계: AI 음성(STT·TTS) 클라이언트 구축 — 프리팹 리그 + 샌드박스 씬
+
+### 지시 프롬프트 원문
+1. "ai 직원한테 stt랑 tts 넣고 싶은데 설명 좀 해줘 내가 전에 문서에 뭐 쓰고 어케 할지 적어뒀던 것 같은데 함 찾아봐바"
+2. "근데 우리가 ai를 게임 개발한 씬에서 테스트를 안하고 별개의 씬을 만들어서 해왔는데 어떻게 해야할까"
+3. "크리스퍼 위스퍼(CrisperWhisper) 팀원이 이거 추천해주는데 적용하려면 어떻게 해야할지 한 번 봐바" / "확실해? 팀원은 한국어 있는 거 봤대"
+4. "그럼 아까 말한 stt tts 파일 구성 계획 잡아줘 프리팹으로 만들어서 옮기기 쉽게 글고 어떤 거 쓸지도"
+5. "Ai 씬에서 하는 게 나아? 아님 씬 새로 파서 하는 게 나아?" → "ㅇㅋ 그렇게 진행해"
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+**모델 확정**: STT = Whisper large-v3-turbo(faster-whisper, int8_float16, MIT — ai_prd.md §4.2 확정 그대로), TTS = Supertonic-3 + F2 보이스(4단계 검토 채택). 둘 다 서버(기존 GPU Pod) 배치 — 클라이언트에 모델 0개, 빌드 용량 증가 0.
+
+**CrisperWhisper 기각**: 팀원 추천으로 검토했으나 ① 모델 가중치가 CC-BY-NC-4.0/Non-Commercial Research License(유료 Steam 출시와 양립 불가, 상업 라이선스는 Nyra와 별도 유료 계약) ② 공식 지원 언어 10종이 전부 유럽 언어로 한국어 없음(nyra-labs.com 공식 페이지 확인 — "most languages Whisper supports" 문구는 마케팅이며 파인튜닝은 영·독 중심) ③ 용도도 축어 전사(verbatim)로 명령 인식과 정반대. STT 대안 비교는 §4.9 베이크오프 카드(SenseVoice-Small) 절차로만 진행.
+
+**ADR-1 — 씬 종속 0의 프리팹 리그.** `AiVoiceRig.prefab` 하나에 6개 컴포넌트를 모두 붙이고, 컴포넌트 간 배선은 직렬화 참조가 아니라 `AiVoiceRig`(파사드)가 `GetComponent`로 런타임 조립한다. 외부 접점은 `TranscriptReceived` 이벤트(추후 Qwen 브리지 구독)와 `Speak(string)` 진입점 두 개뿐. 본편 투입 = 씬 담당자가 프리팹 드래그 1회(팀 규칙 6-5 충족).
+
+**ADR-2 — 전용 샌드박스 씬에서 1~3단계 검증.** 기존 AI 씬(ServeMode·레코딩 씬)은 텔레옵 세팅 오염 위험이 있고, 빈 씬에서 동작하면 그 자체가 씬 비종속의 증명이므로 `VoiceSandbox.unity`를 신설. 4단계(Qwen 연결)만 ServeMode 씬에서 수행한다.
+
+**ADR-3 — 연결 수명 주기는 요청 1건 = 연결 1회.** VlaInferenceClient의 상주 연결과 달리 발화는 드물고 지연 요건이 느슨하므로, 재접속 관리 없는 단순 수명 주기를 채택(발생 빈도가 낮은 경로에 상주 연결 복잡도를 지불하지 않는다). TTS는 문장 단위 스트리밍 — 서버가 문장별로 합성 즉시 송출해 첫 오디오 도달을 문장 1개 합성 시간(0.7~0.8초)으로 단축(4단계 지연 예산 대응).
+
+**ADR-4 — "이번" 중의성 예외.** 숫자 정규화에서 붙여 쓴 "이번"은 변환하지 않는다(this time과 2번의 표기 충돌 — 오변환이 오인식보다 해롭다). 띄어쓴 "이 번"만 "2번"으로 변환. 게이트 평가 세트에서 손익 재검토 예정.
+
+### 🕒 [2026-08-13 13:56] - AI 음성 1차: 클라이언트 리그 + 샌드박스 씬 + 서버 서비스 2종
+- **변경 목적**: 음성 명령(PTT→STT)과 AI 발화(TTS)의 왕복 파이프라인 골격을 씬 비종속 프리팹으로 구축 — 11단계 ADR 참조.
+- **수정/추가된 파일**:
+  - [VoiceWsUtil.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceWsUtil.cs) (신규) — PCM16↔float 변환·조각 수신 공용 헬퍼
+  - [MicCaptureSource.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/MicCaptureSource.cs) (신규) — V키 Push-to-Talk 16kHz mono 녹음
+  - [SttStreamClient.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/SttStreamClient.cs) (신규) — 녹음 업로드→정규화 텍스트 수신 (포트 8767)
+  - [TtsStreamClient.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/TtsStreamClient.cs) (신규) — 대사 송신→문장 단위 오디오 스트림 수신 (포트 8768)
+  - [TtsAudioPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/TtsAudioPlayer.cs) (신규) — 문장 큐 순차 재생, `AudioVolumes.Voice×Master`·음소거 반영, 2D 재생
+  - [VoiceFallbackPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceFallbackPlayer.cs) (신규) — 서버 장애 시 사전 렌더링 wav 라운드로빈 재생 (4단계 ADR-3)
+  - [AiVoiceRig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/AiVoiceRig.cs) (신규) — 파사드·런타임 조립·디버그 단축키(T=TTS, G=폴백)
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (신규) — 6컴포넌트 단일 프리팹, 폴백 클립 2종 배선
+  - [VoiceSandbox.unity](file:///C:/mainproject/Assets/_Project/Scenes/VoiceSandbox.unity) (신규) — 프리팹 인스턴스만 있는 검증 전용 씬
+  - Assets/_Project/Audio/AiVoiceFallback/*.wav 15종 (신규) — C:\supertonic 4단계 산출 F2 대사 샘플 이관
+  - [stt_service.py](file:///C:/mainproject/vla_server/stt_service.py) (신규) — faster-whisper large-v3-turbo, §4.9 설정(ko·VAD·게임 어휘 프롬프트·문맥 이월 금지)+숫자 정규화
+  - [tts_service.py](file:///C:/mainproject/vla_server/tts_service.py) (신규) — Supertonic-3 F2 문장 스트리밍, 원본 저장소 무수정 경로 주입(--supertonic-py)
+- **세부 변경점**:
+  - 기존 코드 수정 0건 — 전부 신규 파일. 공용 `AudioVolumes` 정적 헬퍼(1단계 산출물)를 소비만 한다.
+  - WebSocket은 VlaInferenceClient와 동일하게 .NET 내장 `System.Net.WebSockets` 사용, 스레드 풀→메인 스레드 마샬링은 `ConcurrentQueue` 펌프.
+  - 서버 2종은 serve_xvla_FSM.py의 FastAPI+uvicorn+추론 직렬화 잠금 패턴을 답습. 포트 8767(STT)/8768(TTS) — 8765(VLA)·8766(FSM eval)과 충돌 회피.
+  - 검증: C# 7종은 열려 있던 Unity 에디터가 자동 재컴파일(Assembly-CSharp.dll 13:42 갱신, 에러 0). Python 2종 py_compile 통과, 숫자 정규화 5케이스 단위 확인("삼 번→3번", "이번" 보존, "이 번→2번" 등). 씬·프리팹의 에디터 오픈 검증과 서버 실기동(1~3단계 게이트)은 사용자 실행 대기.
+
+### 🕒 [2026-08-13 14:12] - 1단계 통과 + 검증 중 발견 결함 2건 수정
+- **변경 목적**: VoiceSandbox 실기동 검증에서 드러난 결함 수정 — ① G키 폴백 재생 시 "no audio listeners" 경고와 무음 ② TTS/STT 서버 전 요청 500 오류.
+- **수정/추가된 파일**: [TtsAudioPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/TtsAudioPlayer.cs) (수정), [stt_service.py](file:///C:/mainproject/vla_server/stt_service.py) (수정), [tts_service.py](file:///C:/mainproject/vla_server/tts_service.py) (수정)
+- **세부 변경점**:
+  - **AudioListener 부재 방어**: 최소 구성 샌드박스 씬에는 카메라(=리스너)가 없어 소리가 들리지 않았다. 씬을 고치는 대신 TtsAudioPlayer.Awake에서 `FindFirstObjectByType<AudioListener>()`가 null일 때만 자체 부착 — 본편 씬(리스너 존재)에서는 중복 부착하지 않아 프리팹 이식성 원칙 유지.
+  - **`return app` 누락 수정**: 서버 2종의 create_app이 FastAPI 앱을 반환하지 않아 `uvicorn.run(None)`이 되어 모든 요청이 500. 두 파일에 `return app` 추가.
+  - **검증 결과**: 1단계(G키 폴백 재생·AudioListener 자체 부착) 사용자 실기동 통과. 2단계 서버측 왕복은 websocket 테스트 클라이언트로 통과 — 2문장 요청 시 첫 청크 1.46초/최종 2.07초(CPU), 문장 스트리밍·final 플래그 정상. Unity T키 왕복은 사용자 확인 대기.
+
+### 🕒 [2026-08-13 14:45] - 2단계 통과 + 3단계 서버측 검증 완료 (STT 로컬 기동)
+- **변경 목적**: Unity T키 TTS 왕복 사용자 확인(2단계 통과), STT 서버 로컬 기동 및 서버측 인식 검증(3단계 전반부).
+- **수정/추가된 파일**: 없음 (검증 전용 — 테스트 클라이언트는 세션 스크래치패드에 격리)
+- **세부 변경점**:
+  - **자가 호스팅 확인 질의 응답**: STT는 외부 API 호출이 아니라 오픈소스 Whisper 가중치를 자가 호스팅(PRD v1.4 원칙). 로컬 검증은 `uv run --with` 일회성 환경으로 수행해 전역 파이썬 무오염.
+  - **모델 취득 장애 2건 우회**: ① hf-xet 모듈이 Windows에서 무음 크래시(15분간 3.6MB 정체) → `HF_HUB_DISABLE_XET=1` ② 캐시 심볼릭 링크가 개발자 모드 미활성으로 WinError 1314 → `snapshot_download(local_dir=...)` 일반 폴더 방식 전환(`%USERPROFILE%\.cache\whisper-serve\large-v3-turbo`). Pod(Linux)에서는 둘 다 불필요.
+  - **STT 서버 기동**: CPU int8, `--model` 로컬 경로 지정. 폴백 wav 3종 인식 왕복 정상(클립당 5.7~6.5초, CPU 기준 — Pod GPU에서 재측정 필요).
+  - **TTS→STT 폐루프 숫자 검증 3/3**: "삼 번/오 번/칠 번" 합성 음성이 "3번/5번/7번"으로 인식됨 — initial_prompt의 게임 어휘("1번~9번")가 Whisper 출력 단계에서 이미 아라비아 숫자를 유도, 정규화 후처리는 안전망으로 동작.
+  - **관찰**: F2 합성음 "제 주문 아직 멀었나요?"를 "제주는 아직 멀었나요?"로 오인식 — TTS 합성음 기반 간이 검증의 한계이며, 정식 숫자 게이트(≥95%)는 §7 팀 녹음 평가 세트(화자 3인·BGM 유/무)로 측정할 것.
+  - Unity V키 마이크 왕복(3단계 후반부)은 사용자 확인 대기.
+  - **[14:47 갱신] 3단계 사용자 실기동 통과**: V키 마이크 발화 "삼 번 손님한테 서빙해" → Console에 "3번 손님한테 서빙해" 정규화 출력 확인(14:44). 자유 발화("너 죽을래?")도 정확히 인식 — 마이크 캡처·업로드·인식·정규화·이벤트 중계 전 구간 정상. **1~3단계 검증 전체 완료.** 남은 것: 4단계(STT 텍스트→Qwen 연결, ServeMode 씬)와 §15 가드레일(발화 필터) 설계 — 자유 발화가 그대로 들어오므로 Qwen 연결 전에 가드레일 정책 필요.
+
+### 🕒 [2026-08-12 18:05] - 구간 ④ 탐색 검토 인수인계 문서 작성
+
+- **변경 목적**: 18단계 논의(민수 안 평가·하이브리드 권고·끝-끝 실측)를 팀원이 이어받을 수 있도록 단일 문서화.
+- **수정/추가된 파일**: [HANDOFF_customer_search.md](file:///C:/mainproject/HANDOFF_customer_search.md) (신규)
+- **세부 변경점**: 결론 요약 / 거리별 배지 가독성 사다리(실측) / 민수 안 기각 논리(재논의 방지) / 하이브리드 흐름 / 다음 사람 할 일(VLM 원거리 검출 스모크 → 통과 시 구현, 불통과 시 순회 단독안) / 진단 도구 사용법·함정 3개.

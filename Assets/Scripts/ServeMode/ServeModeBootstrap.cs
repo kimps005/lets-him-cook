@@ -513,6 +513,64 @@ namespace Scripts.ServeMode
             onDone?.Invoke(string.Empty);
         }
 
+        /// <summary>
+        /// 음성 대조 스모크용: 빈 트레이를 **놓지 않고** 홀만 초기화한 뒤, 조사 대상이 될
+        /// 무작위 실제 좌석을 알려준다. 성공 시 error는 빈 문자열, probeSeat은 좌석 Transform이다.
+        /// </summary>
+        public IEnumerator PrepareNegativeCollectSmokeScenario(
+            System.Action<string, Transform> onDone)
+        {
+            yield return null;
+
+            if (!TryResetRecordingCollectScenario(out string error))
+            {
+                onDone?.Invoke(error, null);
+                yield break;
+            }
+
+            yield return new WaitForSeconds(0.35f);
+
+            if (!TryPickRandomProbeSeat(out Transform probeSeat, out error))
+            {
+                onDone?.Invoke(error, null);
+                yield break;
+            }
+
+            Physics.SyncTransforms();
+            yield return null;
+            onDone?.Invoke(string.Empty, probeSeat);
+        }
+
+        /// <summary>정상 판의 트레이 배치 좌석 선정과 같은 조건(실좌석·가용)으로 조사 좌석을 고른다.</summary>
+        private bool TryPickRandomProbeSeat(out Transform probeSeat, out string error)
+        {
+            probeSeat = null;
+            error = string.Empty;
+
+            Seat[] seats = FindObjectsByType<Seat>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            var availableSeats = new List<Seat>();
+            foreach (Seat seat in seats)
+            {
+                if (seat != null &&
+                    seat.IsAvailable &&
+                    !seat.name.Contains("DummySeat"))
+                {
+                    availableSeats.Add(seat);
+                }
+            }
+
+            if (availableSeats.Count == 0)
+            {
+                error = "음성 판을 진행할 실제 좌석이 없습니다.";
+                return false;
+            }
+
+            probeSeat = availableSeats[Random.Range(0, availableSeats.Count)].transform;
+            return true;
+        }
+
         private IEnumerator PrepareNextCollectRoutine()
         {
             // 모든 매니저의 Start와 직전 편의 저장 완료 프레임을 먼저 끝낸다.

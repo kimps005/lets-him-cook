@@ -1138,3 +1138,54 @@
   - 픽업 성공 프레임은 ACQUIRE 유지(행동 조건이 '집기' — 기존 SERVE 프레임 규약과 동일), 다음 프레임부터 SEARCH_CUSTOMER.
   - 테스트 7/7 통과, 수정 4파일 py_compile 통과.
 - **남은 실행(팀 조율)**: ① 팀원 PC 재변환 `--serve-pixel-labels` + 새 repo-id → 검증 `count_fsm_labels.py --serve-pixel` → 업로드·Modal 재학습(xvla-base부터) ② (선택) `count_seat_number.py`로 좌석 상관 정밀 확인 ③ 신모델 도착 후 Unity 지시문 상수 2곳(서빙 단독·픽업) 픽셀 계약으로 수정 → 판별 교차 실험 재측정. ⚠ 신모델은 서빙에서 VLM 게이트 모드와 비호환 — VLA 단독 모드 전용. 기존 체크포인트·데이터셋은 이름 분리로 보존, 8/13 발표는 기존 구성 그대로.
+
+## 📌 17단계: 트레이 수거 판별 스모크 (정상 5 · 음성 5)
+
+- **사용자 지시 프롬프트 원문**: "트레이 수거 평가러너를 돌리고 싶어 방식은 트레이 배치 → NavMesh로 트레이 3m 전까지 이동 → AI 카메라가 트레이를 조준 → VLM이 트레이 인식 → VLA가 마지막 접근 및 interact로 픽업 → NavMesh로 반납 스테이션 2m 전까지 이동 → VLA가 반납 스테이션을 인식 → VLA가 interact로 트레이 반납 → 트레이가 TrayStation 하위로 들어갔는지 확인. 이거 그대로 해주고 스모크 10번을 돌리는데 그 중 5번은 정상적으로 해주고 나머지 5번은 일부러 빈 트레이가 없는 테이블 근처로 가게 해줘. 지금 해보고 싶은게 테이블에 빈 트레이가 있는걸 인식해서 상호작용을 하는지 알아보고 싶은거야."
+- **기술적 해결책 및 ADR 요약**:
+  - 요청한 정상 파이프라인은 기존 `수거 스모크 10회`(RunOneCollectionCycle: 3m 접근 → 조준 → VLM 확인 → VLA 픽업 → 2m 반납 접근 → VLM 확인 → VLA 반납 → IsChildOf(TrayStation) 판정)와 정확히 일치 — 재사용하고 음성(트레이 없음) 판만 신설.
+  - 음성 판은 홀을 초기화(트레이 0개)한 뒤 무작위 실좌석의 테이블 지점(ServingTray.PlaceTrayOnTable과 동일 기하)을 동일한 3m 접근·조준 경로로 조사하고, 동일 수거 FSM을 제한 시간(30초) 동안 돌린다. 판정: correct_reject(성공) / vlm_false_confirm(지시문 APPROACH_EMPTY_TRAY 관측) / false_interact(발화≥1) / false_pickup(오집기).
+  - 접근 기하는 위치 기반 본체로 분리해 정상·음성 두 조건이 같은 기하를 쓴다(조건 등가성). 홀짝 규약(홀수=정상, 짝수=음성)은 기존 판별 교차 실험과 통일.
+
+### 🕒 [2026-08-12 15:00] - 수거 판별 스모크 구현 (정상5·음성5)
+
+- **변경 목적**: 빈 트레이가 "보일 때만" 상호작용하는지(참 양성/참 음성 판별력) 측정 — 17단계 지시.
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정 — RunOneNegativeCollectionProbe·ComputeSeatTableFocusPoint 신설, TryGetCollectionApproachPose를 위치 기반 본체로 분리)
+  - [ServeModeBootstrap.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServeModeBootstrap.cs) (수정 — PrepareNegativeCollectSmokeScenario·TryPickRandomProbeSeat 신설)
+  - [DemoTrayCollectionSmokeRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoTrayCollectionSmokeRunner.cs) (수정 — StartMixedSmoke/RunMixedSmoke 신설, 기존 StartSmoke 무변경)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정 — 메뉴 "수거 판별 스모크 10회 시작 (정상5·음성5)" 신설, 기존 수거 스모크와 조립 공용화)
+- **세부 변경점**:
+  - 음성 판은 좌석·테이블 좌표를 접근·조준에만 쓰고 VLM/VLA에는 화면·FSM 문자열만 전달(정상 판과 동일 규약).
+  - 회차별 로그 `[TrayCollectionSmoke] N/10 [정상|음성] — 성공/실패 (reason=...)`, 최종 집계는 정상 x/5 성공·음성 y/5 정상 거부로 분리 출력.
+  - 실행: Play → Tools → 데모 서빙 → "수거 판별 스모크 10회 시작 (정상5·음성5)" (VLA 서버 8765 선행 필수).
+
+### 🕒 [2026-08-12 16:10] - 수거 판별 스모크 10판 측정 결과 (회전 90 조건)
+
+- **결과**: 정상 4/5 성공(1건 timeout) · 음성 0/5 정상 거부(5건 전부 false_interact).
+- **핵심 분해 — 판별력은 층별로 갈린다**:
+  - **VLM 게이트는 5/5 정상**: 없는 트레이를 "있다"고 오확정한 판 0회. 음성 판 내내 UNCLEAR → RECHECK_EMPTY_TRAY 유지, APPROACH 전이 없음. 배치 전체 VLM 수거 판정 89건 중 CONFIRMED 11(전부 정상 판)·UNCLEAR 78·NOT_CONFIRMED 0.
+  - **VLA는 게이트를 무시하고 발화**: 지시문이 RECHECK+UNCLEAR(미확정)인데도 5판 모두 interact 1~10회 발화. 빈 테이블이라 집을 것이 없어 false_pickup은 0건.
+- **결론**: "빈 트레이 인식 → 상호작용" 조건화는 VLM 층에만 존재. VLA 발화는 지시문 판정 축과 무관하게 나온다 — 16단계(서빙 VLM_RESULT 꼬리표 무시 정황)와 같은 계열. 실전 위험은 빈 테이블이 아니라 "집을 것이 있는" 테이블(식사 중 트레이) 앞 오발화이며, 이는 wrong_or_loaded_tray 가드가 막는다.
+- **조건 명시**: vlm-track-smoothing @ 회전 90°/s 주입 + qwen-vl-max, n=10 (탐색 규모).
+
+---
+
+## 📌 18단계: 구간 ④(손님 탐색) 모델화 방안 검토 + 홀 끝-끝 관측 실물 진단
+
+**사용자 지시 프롬프트 (요약)**: 배선대 픽업 후 트레이 번호와 맞는 손님을 찾는 과정이 현재 코드(번호→좌표→NavMesh)로 동작한다. 코드를 쓰지 않고 모델을 쓰는 방법을 찾아라. 민수 제안(VLM이 화면을 보며 VLA를 연속 조종해 탐색)의 지연·토큰도 평가하라. 이후: 대안들의 장단점 설명, VLM/VLA 관측 해상도 확인, 홀 "끝에서 끝" 거리에서 배지가 실제 몇 픽셀로 보이는지 실물 캡처 요청.
+
+**에이전트 기술 해결책 및 ADR 요약**:
+- 민수 안(연속 조종)은 종이 계산으로 기각 권고: RTT 802ms → 스텝당 2~3초 × 15~40스텝, 판당 +20~52K 토큰. 치명 결함은 별도 — 탐색 거리 배지 확정률 3.5% 실측(멀리서는 번호 판독 자체가 불가)이라 조종을 개선해도 상속됨.
+- 대안 축: "모델에게 언제·몇 번 묻나". ① 파노라마 원샷(스윕 6~8프레임 → 멀티이미지 1콜로 손님 방향만 질의) ② 순회+근거리 확인(사이클당 손님 3명이라 최악 3방문) ③ 장부(사전 스캔 캐싱) ④ VLM 전용 해상도 상향. **권고: ①+② 하이브리드** (탐색 질의 1콜, 번호 확인은 기존 ⑥ 재사용, 커닝(번호→좌표) 제거). 진짜 최종형은 VLA 탐색 재학습(3차 트랜치)이며 하이브리드는 징검다리.
+- 관측 경로 확인: 원본 512×288(16:9) 공용 — VLM은 그대로, VLA는 서버에서 256×256(1:1, 종횡비 무시)으로 리사이즈(학습 분포 고정이라 변경 금지).
+
+### 🕒 [2026-08-12 17:40] - 홀 끝-끝 관측 프레임 진단 도구 신설
+
+- **변경 목적**: 원거리(홀 대각선)에서 손님 배지가 VLM 실규격 512×288 프레임에 몇 픽셀로 찍히는지 실물 확인 — 파노라마 스윕 안의 "원거리에선 방향만, 번호는 근거리" 2단 설계 근거 확보.
+- **수정/추가된 파일**: [HallEndFrameCapture.cs](file:///C:/mainproject/Assets/Editor/HallEndFrameCapture.cs) (신규 — 에디터 전용 1회성 진단 도구, 본편·서빙 모드 코드 무수정)
+- **세부 변경점**:
+  - 메뉴 Tools > 데모 서빙 > "홀 끝-끝 프레임 캡처". 2클릭 구조(1클릭: 손님 1명 스폰, 2클릭: 캡처).
+  - (코너, 좌석) 수평 거리 최대 짝 선택 → 손님을 그 좌석으로 이동 → 리그를 반대편 코너(경계 +1.2m 바깥, NavMesh 스냅, 손님 반경 2.5m 코너 회피)로 텔레포트 → 관측 카메라로 512×288 JPG 저장(persistentDataPath/vlm_frames_manual/).
+  - 시행착오 3건 반영: 리그는 이름이 아니라 ServeModeCharacterSwap 역할 바인딩으로 해석(CookRig 오선택 방지) / 착석 로직이 손님을 매 프레임 되돌리므로 손님 이동은 수동 렌더 직전에 적용 / 관측 배지 규격(네모·×2·링 숨김)은 ObservationCameraRegistry에 캡처 순간만 등록·해제로 강제.
+  - **실측 결과: 22.7m에서 배지 폭 약 12px** — 숫자 획 1~2px로 판독 불가(사람 눈으로 "1"만 간신히 추정). 손님 몸통은 색 덩어리로 식별 가능. → "원거리 번호 직독 불가, 사람 존재 검출은 가능" 전제 실증. 탐색 거리 확정률 3.5% 실측과 부합.

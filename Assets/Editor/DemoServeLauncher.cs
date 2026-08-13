@@ -109,6 +109,21 @@ namespace Editor
         [MenuItem(MENU_ROOT + "수거 스모크 10회 시작", priority = 3)]
         private static void StartCollectionSmoke()
         {
+            StartCollectionSmoke(mixed: false);
+        }
+
+        // 신설(2026-08-12): 수거 판별 스모크 — 홀수 판은 정상(빈 트레이 배치 후 수거),
+        // 짝수 판은 음성(빈 트레이가 없는 테이블 앞 조사). "빈 트레이가 보일 때만
+        // 상호작용하는가"를 5:5로 가른다. 판정: 정상 판=success, 음성 판=correct_reject
+        // (제한 시간 동안 VLM 오확정·VLA 발화·픽업이 전부 없어야 한다).
+        [MenuItem(MENU_ROOT + "수거 판별 스모크 10회 시작 (정상5·음성5)", priority = 3)]
+        private static void StartCollectionDiscriminationSmoke()
+        {
+            StartCollectionSmoke(mixed: true);
+        }
+
+        private static void StartCollectionSmoke(bool mixed)
+        {
             DemoServeDirector director = AssembleDirector(out _);
             if (director == null)
             {
@@ -125,8 +140,17 @@ namespace Editor
             GameObject harness = GameObject.Find(HARNESS_NAME);
             var smoke = harness.GetComponent<DemoTrayCollectionSmokeRunner>()
                 ?? harness.AddComponent<DemoTrayCollectionSmokeRunner>();
-            smoke.StartSmoke(director, bootstrap, 10);
-            Debug.Log("[DemoLauncher] 트레이 수거 스모크 10회 시작 — 회차별 결과를 콘솔에 출력합니다.");
+            if (mixed)
+            {
+                smoke.StartMixedSmoke(director, bootstrap, 10);
+                Debug.Log("[DemoLauncher] 트레이 수거 판별 스모크 10회 시작 (정상5·음성5) — " +
+                          "회차별 결과를 콘솔에 출력합니다.");
+            }
+            else
+            {
+                smoke.StartSmoke(director, bootstrap, 10);
+                Debug.Log("[DemoLauncher] 트레이 수거 스모크 10회 시작 — 회차별 결과를 콘솔에 출력합니다.");
+            }
         }
 
         /// <summary>

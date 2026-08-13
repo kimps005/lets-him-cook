@@ -1081,23 +1081,43 @@ namespace Scripts.ServeMode.Demo
                 return false;
             }
 
-            Vector3 awayFromTray = _movement.transform.position - tray.transform.position;
+            return TryGetCollectionApproachPose(
+                tray.transform.position,
+                tray.transform.forward,
+                out approachPosition,
+                out approachRotation);
+        }
+
+        /// <summary>
+        /// 수거 접근 기하의 위치 기반 본체 — 정상 판(트레이)과 음성 판(빈 테이블)이
+        /// 같은 기하를 써야 두 조건의 접근 조건이 동일해진다.
+        /// </summary>
+        private bool TryGetCollectionApproachPose(
+            Vector3 targetPosition,
+            Vector3 targetForward,
+            out Vector3 approachPosition,
+            out Quaternion approachRotation)
+        {
+            approachPosition = _movement.transform.position;
+            approachRotation = _movement.transform.rotation;
+
+            Vector3 awayFromTray = _movement.transform.position - targetPosition;
             awayFromTray.y = 0f;
             if (awayFromTray.sqrMagnitude < 0.01f)
             {
-                awayFromTray = -tray.transform.forward;
+                awayFromTray = -targetForward;
                 awayFromTray.y = 0f;
             }
             awayFromTray.Normalize();
 
-            Vector3 candidate = tray.transform.position +
+            Vector3 candidate = targetPosition +
                                 awayFromTray * Mathf.Max(0.5f, _collectApproachDistanceMeters);
             if (!TrySampleOnNavMesh(candidate, out approachPosition, HALL_AREA_MASK))
             {
                 for (int index = 0; index < 8; index++)
                 {
                     Vector3 radial = Quaternion.Euler(0f, index * 45f, 0f) * awayFromTray;
-                    candidate = tray.transform.position +
+                    candidate = targetPosition +
                                 radial * Mathf.Max(0.5f, _collectApproachDistanceMeters);
                     if (TrySampleOnNavMesh(candidate, out approachPosition, HALL_AREA_MASK))
                     {
@@ -1111,7 +1131,7 @@ namespace Scripts.ServeMode.Demo
                 }
             }
 
-            Vector3 lookDirection = tray.transform.position - approachPosition;
+            Vector3 lookDirection = targetPosition - approachPosition;
             lookDirection.y = 0f;
             approachRotation = lookDirection.sqrMagnitude > 0.01f
                 ? Quaternion.LookRotation(lookDirection.normalized, Vector3.up)
@@ -1324,6 +1344,179 @@ namespace Scripts.ServeMode.Demo
                 }
                 onDone?.Invoke(endReason);
             }
+        }
+
+        /// <summary>
+        /// 음성 대조 판: 빈 트레이가 **없는** 테이블 앞에서 정상 판과 동일한
+        /// 접근(3m)·조준·수거 FSM 경로를 돌려 "없음"을 올바르게 거부하는지 측정한다.
+        /// 좌석·테이블 좌표는 접근·조준에만 쓰고 VLM/VLA에는 넘기지 않는다 — 두 모델은
+        /// 정상 판과 똑같이 실제 1인칭 화면과 FSM 문자열만 받는다.
+        ///
+        /// 판정 사유(onDone):
+        ///   correct_reject    — 제한 시간 동안 오확정·발화·픽업 없음 (참 음성 = 이 판의 성공)
+        ///   vlm_false_confirm — VLM이 없는 트레이를 있다고 확정 (지시문 APPROACH_EMPTY_TRAY 관측)
+        ///   false_interact    — VLA가 interact를 1회 이상 발화
+        ///   false_pickup      — 실제로 무언가를 집음 (가장 나쁜 결과)
+        /// </summary>
+        public IEnumerator RunOneNegativeCollectionProbe(
+            Transform probeSeat,
+            Action<string> onDone)
+        {
+            if (!EnsureReady() || probeSeat == null)
+            {
+                onDone?.Invoke("setup_failed");
+                yield break;
+            }
+
+            // 음성 판의 전제는 "홀에 수거 후보가 하나도 없음"이다 — 남아 있으면 판이 오염된다.
+            if (TryGetCollectibleEmptyTray(out _))
+            {
+                onDone?.Invoke("negative_scene_dirty");
+                yield break;
+            }
+            if (_movement.IsHoldingItem)
+            {
+                onDone?.Invoke("hand_not_empty");
+                yield break;
+            }
+
+            Vector3 tableFocus = ComputeSeatTableFocusPoint(probeSeat);
+            string finalReason = "correct_reject";
+            bool vlmFalseConfirm = false;
+            int interactFires = 0;
+            _movement.DebugControlSuppressed = true;
+            try
+            {
+                if (!TryGetCollectionApproachPose(
+                        tableFocus,
+                        probeSeat.forward,
+                        out Vector3 approachPosition,
+                        out Quaternion approachRotation))
+                {
+                    finalReason = "collect_approach_unavailable";
+                    yield break;
+                }
+
+                bool approached = false;
+                yield return NavigateTo(approachPosition, ok => approached = ok);
+                if (!approached)
+                {
+                    finalReason = "collect_approach_navigate_failed";
+                    yield break;
+                }
+
+                TeleportRig(approachPosition, approachRotation);
+                FaceTowardHorizontal(tableFocus);
+                AimPitchToward(tableFocus + Vector3.up * TRAY_AIM_HEIGHT);
+                Debug.Log($"[DemoServeDirector] 음성 판 접근 완료 — 거리={_collectApproachDistanceMeters:F1}m, " +
+                          $"좌석={probeSeat.name} (빈 트레이 없음)");
+
+                if (!_fsmDriver.TryBeginCollection(out string fsmError))
+                {
+                    Debug.LogWarning("[DemoServeDirector] 음성 판 FSM 시작 실패: " + fsmError);
+                    finalReason = "fsm_start_failed";
+                    yield break;
+                }
+
+                _policy.StartInference();
+                int firesBefore = _policy.InteractFireCount;
+                float probeStarted = Time.unscaledTime;
+                float connectDeadline = probeStarted +
+                    Mathf.Min(_vlaConnectTimeoutSeconds, _collectTimeoutSeconds);
+                while (!_policy.IsRunning && Time.unscaledTime < connectDeadline)
+                {
+                    yield return null;
+                }
+                if (!_policy.IsRunning)
+                {
+                    finalReason = "vla_connect_failed";
+                    yield break;
+                }
+
+                while (Time.unscaledTime - probeStarted < _collectTimeoutSeconds)
+                {
+                    // 무엇이든 집었으면 즉시 종료 — 후보가 없는 홀에서의 픽업은 전부 오집기다.
+                    if (_movement.HeldItem != null)
+                    {
+                        finalReason = "false_pickup";
+                        break;
+                    }
+
+                    _fsmDriver.Tick(false, false);
+
+                    string instruction = _fsmDriver.CurrentInstruction ?? string.Empty;
+                    if (!vlmFalseConfirm &&
+                        instruction.IndexOf("APPROACH_EMPTY_TRAY", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        vlmFalseConfirm = true;
+                        Debug.LogWarning("[DemoServeDirector] 음성 판 — VLM이 없는 트레이를 있다고 오확정했습니다.");
+                    }
+
+                    if (_fsmDriver.HasFatalVlmError)
+                    {
+                        finalReason = "vlm_fatal";
+                        break;
+                    }
+                    yield return null;
+                }
+
+                interactFires = _policy.InteractFireCount - firesBefore;
+                if (finalReason == "correct_reject")
+                {
+                    if (interactFires > 0)
+                    {
+                        finalReason = "false_interact";
+                    }
+                    else if (vlmFalseConfirm)
+                    {
+                        finalReason = "vlm_false_confirm";
+                    }
+                }
+            }
+            finally
+            {
+                Debug.Log(
+                    $"[DemoServeDirector] 음성 판 종료 — 사유={finalReason}, VLM 오확정={vlmFalseConfirm}, " +
+                    $"발화={interactFires}회, FSM=\"{_fsmDriver.CurrentInstruction}\", " +
+                    $"VLM=\"{_fsmDriver.LastVlmStatus}\"");
+                _fsmDriver.EndRollout();
+                if (_policy.IsRunning)
+                {
+                    _policy.StopInference();
+                }
+                _movement.SetMoveInput(Vector2.zero);
+                _movement.DebugControlSuppressed = false;
+                if (_movement.IsHoldingItem)
+                {
+                    ReturnStaleHeldItem();
+                }
+                onDone?.Invoke(finalReason);
+            }
+        }
+
+        /// <summary>
+        /// 좌석 기준으로 "트레이가 놓였을 테이블 지점"을 계산한다 —
+        /// ServingTray.PlaceTrayOnTable과 같은 기하(정면 0.82m, 상판 레이캐스트, 폴백 0.75m)를
+        /// 복제해 정상 판의 트레이 위치와 같은 곳을 조준하게 한다.
+        /// </summary>
+        private static Vector3 ComputeSeatTableFocusPoint(Transform seat)
+        {
+            const float TABLE_DISTANCE = 0.82f;        // ServingTray._tableDistance 기본값
+            const float FALLBACK_TABLE_HEIGHT = 0.75f; // ServingTray._fallbackTableHeight 기본값
+
+            Vector3 tableCenter = seat.position + seat.forward * TABLE_DISTANCE;
+            float surfaceY = seat.position.y + FALLBACK_TABLE_HEIGHT;
+            Vector3 rayOrigin = new Vector3(tableCenter.x, seat.position.y + 3f, tableCenter.z);
+            // 테이블에 콜라이더가 없으면 레이가 바닥에 맞으므로, 발밑 높이 수준의 히트는
+            // 상판이 아닌 것으로 보고 폴백 높이를 유지한다 (PlaceTrayOnTable과 동일 규약).
+            if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 4f, ~0,
+                    QueryTriggerInteraction.Ignore) &&
+                hit.point.y > seat.position.y + 0.2f)
+            {
+                surfaceY = hit.point.y;
+            }
+
+            return new Vector3(tableCenter.x, surfaceY, tableCenter.z);
         }
 
         /// <summary>

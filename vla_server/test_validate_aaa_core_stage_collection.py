@@ -4,11 +4,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from validate_aaa_core_stage_collection import validate_episode
+from validate_aaa_core_stage_collection import (
+    expected_cyclic_order_distribution,
+    validate_episode,
+)
 
 
 class ValidateAAACoreStageCollectionTests(unittest.TestCase):
-    def build_episode(self, root: Path, dropped_ticks: int = 0) -> Path:
+    def build_episode(
+        self,
+        root: Path,
+        dropped_ticks: int = 0,
+        order_number: int = 1,
+    ) -> Path:
         episode = root / "episode_test_001"
         episode.mkdir()
         stages = (
@@ -71,7 +79,7 @@ class ValidateAAACoreStageCollectionTests(unittest.TestCase):
             "cameraStableId": "teleop_first_person_camera",
             "stepCount": len(steps),
             "actionCount": len(stages),
-            "orderNumber": "1",
+            "orderNumber": str(order_number),
             "files": [
                 {
                     "relativePath": "steps.jsonl",
@@ -99,6 +107,12 @@ class ValidateAAACoreStageCollectionTests(unittest.TestCase):
 
         self.assertFalse(result.is_valid)
         self.assertIn("droppedTickCount가 0이 아닙니다.", result.errors)
+
+    def test_255_episode_distribution_matches_15_number_cycle(self):
+        self.assertEqual(
+            expected_cyclic_order_distribution(255),
+            {order: 17 for order in range(1, 16)},
+        )
 
 
 if __name__ == "__main__":

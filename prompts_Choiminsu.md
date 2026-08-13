@@ -2611,3 +2611,70 @@
   - 저장된 manifest가 완전·학습 가능·무결하며 드롭 수가 0일 때만 `Accepted`로 이동하게 했다.
   - 기존 정상 16편은 16/16 통과하고 드롭 틱 2개가 있던 과거 에피소드는 정확히 거부하는 독립 검증을 확인했다.
   - 팀원용 프롬프트에 번호별 11편, 최신 세션 176편, 원본 보존 및 변환·업로드 금지 계약을 고정했다.
+
+---
+
+## 📌 37단계: AAA 1~15번 균등 255편 수집 계약
+
+### 사용자의 지시 프롬프트 원문
+
+> 15번까지 나오는 걸로 바꾸고 다시 학습 데이터 모아
+
+> 그리고 데이터 수집하는 사람이 2명으로 줄었어 1인당 몇 개씩 하는 게 좋은지 말해
+
+> 엉 나도 16번 있는 데이터는 지우고 총 260번 되도록 다시 찍어 거부하도록은 하지마
+
+> 260편 하면 숫자가 고르게 안 나오니까 1~ 15 까지 다 써서 260 가까워지도록 그만큼 찍어 딱 260 안 나오니까
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 1~15번을 완전히 균등하게 수집하기 위해 260편에 가장 가까운 15의 배수인 255편을 작업자별 목표로 채택한다.
+- 각 작업자는 번호마다 17편을 수집하며, 2명 합산 목표는 510편이다.
+- 자동수집기는 성공한 에피소드에서만 번호를 증가시키고 15번 다음에는 1번으로 순환한다. 검증기는 255편의 번호별 목표가 각각 17편인지 확인한다.
+- 과거 16번 데이터가 존재해도 검증기 자체가 파일을 거부·삭제하지 않으며, 새 AAA 수집 경로만 1~15번을 생성하도록 제한한다.
+
+### 🕒 [2026-08-13 15:04] - AAA 1~15번 균등 수집 설정
+
+- **변경 목적**: 두 작업자가 주문 번호 편향 없이 핵심 3단계 데이터를 공동 수집하도록 작업자별 목표를 255편으로 고정한다.
+- **수정/추가된 파일**:
+  - [AAA.unity](file:///C:/mainproject/Assets/_Project/Scenes/AAA.unity) (수정)
+  - [CoreStageAutoCollector.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Collection/CoreStageAutoCollector.cs) (수정)
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [validate_aaa_core_stage_collection.py](file:///C:/mainproject/vla_server/validate_aaa_core_stage_collection.py) (수정)
+  - [test_validate_aaa_core_stage_collection.py](file:///C:/mainproject/vla_server/test_validate_aaa_core_stage_collection.py) (수정)
+  - [AAA_CoreStage_Data_Collection_Prompt.md](file:///C:/mainproject/Docs/AAA_CoreStage_Data_Collection_Prompt.md) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - AAA의 목표 성공 편수를 255편, 생성 번호 범위를 1~15번으로 변경했다.
+  - 번호는 성공한 편에서만 증가하고 15번 다음 1번으로 돌아가므로 번호마다 정확히 17편이 생성된다.
+  - 팀원용 실행 프롬프트와 검증 명령을 작업자별 255편·번호별 17편 계약으로 동기화했다.
+
+---
+
+## 📌 38단계: AAA 배선대 정면 고정 시작 자세 보정
+
+### 사용자의 지시 프롬프트 원문
+
+> 위치가 배선대 앞이긴 한데 대각선에서 보고있잖아 고정위치를 배선대 앞이고 대각선이 아닌 정면에서 바라보게 하고싶어 위치 설정하고 나한테 확인받아
+
+> 수정해
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 기존 시작 오프셋 `(X +1.1m, Z -1.1m)`이 배선대 중앙 기준 대각선 위치와 yaw `315°`를 만드는 직접 원인이므로, X 오프셋을 `0m`로 변경한다.
+- AI 직원은 배선대 중앙과 같은 X축에서 정면 1.1m 떨어진 위치에 고정하고, 트레이의 미세 위치가 아니라 `ServingMat` 중앙을 바라보도록 yaw 기준점을 변경해 정확한 정면 시작을 보장한다.
+- 기존 `a0/a1=0`, 초기 pitch `0°`, 세 단계 수집 흐름과 주문 번호 분포는 변경하지 않는다.
+
+### 🕒 [2026-08-13 15:10] - AAA 배선대 정면 고정 위치 보정
+
+- **변경 목적**: AI 직원이 배선대 대각선이 아니라 중앙 정면에서 모든 핵심 단계 에피소드를 시작하게 한다.
+- **수정/추가된 파일**:
+  - [CoreStageAutoCollector.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Collection/CoreStageAutoCollector.cs) (수정)
+  - [AAA.unity](file:///C:/mainproject/Assets/_Project/Scenes/AAA.unity) (수정)
+  - [AAA_CoreStage_Data_Collection_Prompt.md](file:///C:/mainproject/Docs/AAA_CoreStage_Data_Collection_Prompt.md) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 시작 위치 오프셋을 `(1.1, -1.1)`에서 `(0, -1.1)`로 바꿨다.
+  - 시작 yaw가 배선대 트레이의 순간 위치가 아니라 `ServingMat` 중앙을 기준으로 계산되게 했다.
+  - Unity 6000.3.19f1 스크립트 재컴파일과 콘솔 오류 검사를 통과했다.

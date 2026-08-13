@@ -33,8 +33,8 @@ namespace AI.Teleop.Collection
         [Header("자동수집 실행")]
         [SerializeField] private bool _autoStart = true;
         [Min(1)]
-        [SerializeField] private int _targetEpisodeCount = 176;
-        [Range(1, 16)]
+        [SerializeField] private int _targetEpisodeCount = 255;
+        [Range(1, 15)]
         [SerializeField] private int _firstOrderNumber = 1;
         [Min(0f)]
         [SerializeField] private float _betweenEpisodesSeconds = 0.4f;
@@ -43,7 +43,7 @@ namespace AI.Teleop.Collection
 
         [Header("고정 시작 자세")]
         [SerializeField] private Vector2 _startOffsetFromServingMat =
-            new Vector2(1.1f, -1.1f);
+            new Vector2(0f, -1.1f);
         [SerializeField] private float _initialCameraPitchDegrees;
 
         [Header("화면 중앙 판정")]
@@ -152,7 +152,7 @@ namespace AI.Teleop.Collection
 
             _completedEpisodes = 0;
             _successfulEpisodes = 0;
-            int nextOrderNumber = Mathf.Clamp(_firstOrderNumber, 1, 16);
+            int nextOrderNumber = Mathf.Clamp(_firstOrderNumber, 1, 15);
             int consecutiveFailures = 0;
 
             while (_successfulEpisodes < _targetEpisodeCount)
@@ -246,7 +246,7 @@ namespace AI.Teleop.Collection
                 // 실패한 번호를 넘기면 번호별 표본 수가 틀어지므로 같은 번호를 재시도한다.
                 if (accepted)
                 {
-                    nextOrderNumber = nextOrderNumber >= 16
+                    nextOrderNumber = nextOrderNumber >= 15
                         ? 1
                         : nextOrderNumber + 1;
                 }
@@ -506,7 +506,8 @@ namespace AI.Teleop.Collection
                 matPosition.x + _startOffsetFromServingMat.x,
                 player.position.y,
                 matPosition.z + _startOffsetFromServingMat.y);
-            Vector3 flatDirection = tray.transform.position - startPosition;
+            // 배선대 중앙과 X축을 맞추고 중앙을 바라보게 하여 대각선 시작을 방지한다.
+            Vector3 flatDirection = matPosition - startPosition;
             flatDirection.y = 0f;
             if (flatDirection.sqrMagnitude < 0.0001f)
             {

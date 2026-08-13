@@ -12,6 +12,7 @@ from pathlib import Path
 
 EXPECTED_TEMPLATE = "aaa_core_stage_pixel_en_v1"
 EXPECTED_ANNOTATION_SOURCE = "unity_oracle_core_stage_expert"
+MAX_ORDER_NUMBER = 15
 EXPECTED_STAGE_COUNTS = {
     "LOOK_AT_ORDER_MONITOR": 7,
     "LOOK_AT_SERVING_TRAY": 9,
@@ -61,7 +62,7 @@ def parse_order_number(manifest: dict, errors: list[str]) -> int | None:
     except (TypeError, ValueError):
         errors.append("orderNumber가 정수가 아닙니다.")
         return None
-    if not 1 <= order_number <= 16:
+    if order_number < 1:
         errors.append(f"orderNumber 범위 오류: {order_number}")
         return None
     return order_number
@@ -305,6 +306,15 @@ def find_session_dirs(root: Path) -> list[Path]:
     return sorted(set(sessions))
 
 
+def expected_cyclic_order_distribution(expected: int) -> dict[int, int]:
+    """1번부터 15번까지 순환 수집했을 때의 정확한 번호별 목표를 반환한다."""
+    base_count, remainder = divmod(expected, MAX_ORDER_NUMBER)
+    return {
+        order: base_count + (1 if order <= remainder else 0)
+        for order in range(1, MAX_ORDER_NUMBER + 1)
+    }
+
+
 def validate_collection(
     root: Path,
     expected: int | None,
@@ -335,12 +345,21 @@ def validate_collection(
     if expected_per_order is not None:
         mismatches = {
             order: order_counts.get(order, 0)
-            for order in range(1, 17)
+            for order in range(1, MAX_ORDER_NUMBER + 1)
             if order_counts.get(order, 0) != expected_per_order
         }
         if mismatches:
             errors.append(
                 f"번호별 목표 {expected_per_order}편 불일치: {mismatches}"
+            )
+
+    if expected is not None and expected_per_order is None:
+        expected_distribution = expected_cyclic_order_distribution(expected)
+        if dict(sorted(order_counts.items())) != expected_distribution:
+            errors.append(
+                f"{expected}편 번호 분포 불일치: "
+                f"실제={dict(sorted(order_counts.items()))}, "
+                f"기대={expected_distribution}"
             )
 
     print(f"[AAA 검증] 세션: {', '.join(path.name for path in sessions)}")

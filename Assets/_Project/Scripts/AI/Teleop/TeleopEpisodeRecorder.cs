@@ -950,9 +950,9 @@ namespace AI.Teleop
             int targetOrderNumber,
             out string error)
         {
-            if (targetOrderNumber < 1 || targetOrderNumber > 16)
+            if (targetOrderNumber < 1 || targetOrderNumber > 15)
             {
-                error = "AAA 핵심 단계 수집 주문 번호는 1~16이어야 합니다.";
+                error = "AAA 핵심 단계 수집 주문 번호는 1~15여야 합니다.";
                 return false;
             }
 

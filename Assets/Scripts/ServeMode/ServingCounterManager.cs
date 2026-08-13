@@ -173,9 +173,9 @@ namespace Scripts.ServeMode
             out string error)
         {
             preparedTray = null;
-            if (orderNumber < 1 || orderNumber > 16)
+            if (orderNumber < 1 || orderNumber > 15)
             {
-                error = "핵심 단계 수집 주문 번호는 1~16이어야 합니다.";
+                error = "핵심 단계 수집 주문 번호는 1~15여야 합니다.";
                 return false;
             }
 

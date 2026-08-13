@@ -162,6 +162,131 @@ namespace Scripts.ServeMode
             return true;
         }
 
+        /// <summary>
+        /// AAA 핵심 단계 수집용 완성 트레이를 손님·주문·조리 대기 없이 배선대에 즉시 준비한다.
+        /// 실제 스택, ServingMat, 음식 적재 API를 그대로 사용해 본게임과 같은 픽업 대상이 된다.
+        /// </summary>
+        public bool TryPrepareCoreStageTrainingTray(
+            AIActor actor,
+            int orderNumber,
+            out ServingTray preparedTray,
+            out string error)
+        {
+            preparedTray = null;
+            if (orderNumber < 1 || orderNumber > 16)
+            {
+                error = "핵심 단계 수집 주문 번호는 1~16이어야 합니다.";
+                return false;
+            }
+
+            if (actor == null || _station == null || _mat == null ||
+                _stackedTrays == null || _menuSource == null)
+            {
+                error = "AIActor, TrayStation, ServingMat, 트레이 스택 또는 메뉴 원본이 준비되지 않았습니다.";
+                return false;
+            }
+
+            // 직전 성공 편의 트레이가 손에 남아 있으면 소유권부터 분리한 뒤 정상 스택으로 되돌린다.
+            if (actor.HeldItem != null)
+            {
+                ServingTray heldTray = actor.HeldItem.GetComponent<ServingTray>();
+                if (heldTray == null)
+                {
+                    error = "AI 직원이 트레이가 아닌 물체를 들고 있습니다.";
+                    return false;
+                }
+
+                actor.TakeHeldItem();
+                if (!RecycleServedTrayToStack(heldTray))
+                {
+                    error = "직전 핵심 단계 트레이를 스택으로 되돌리지 못했습니다.";
+                    return false;
+                }
+            }
+
+            CollectAllTraysToStack();
+            ActionResult takeResult = _station.TakeTrayFrom(actor);
+            if (!takeResult.Success)
+            {
+                error = "핵심 단계 트레이를 스택에서 꺼내지 못했습니다: " +
+                    takeResult.FailReason;
+                return false;
+            }
+
+            PickupableItem trayItem = actor.HeldItem;
+            preparedTray = trayItem != null
+                ? trayItem.GetComponent<ServingTray>()
+                : null;
+            if (preparedTray == null)
+            {
+                error = "트레이 스택에서 꺼낸 물체가 ServingTray가 아닙니다.";
+                return false;
+            }
+
+            TrayOrderTag tag = trayItem.GetComponent<TrayOrderTag>();
+            if (tag == null)
+            {
+                tag = trayItem.gameObject.AddComponent<TrayOrderTag>();
+            }
+            tag.ResetTag();
+            ServeModeReflection.SetAutoProperty(tag, "Number", orderNumber);
+
+            MenuItemData[] choices = ServeModeReflection.GetField<MenuItemData[]>(
+                _menuSource,
+                "_menuChoices");
+            var validMenus = new List<MenuItemData>();
+            if (choices != null)
+            {
+                foreach (MenuItemData choice in choices)
+                {
+                    if (choice != null &&
+                        GetExpectedItemPrefix(choice, preparedTray) != null)
+                    {
+                        validMenus.Add(choice);
+                    }
+                }
+            }
+
+            if (validMenus.Count == 0)
+            {
+                actor.TakeHeldItem();
+                RecycleServedTrayToStack(preparedTray);
+                preparedTray = null;
+                error = "핵심 단계 트레이에 실을 수 있는 완성 메뉴가 없습니다.";
+                return false;
+            }
+
+            LoadFoods(
+                preparedTray,
+                new List<MenuItemData>
+                {
+                    validMenus[Random.Range(0, validMenus.Count)],
+                });
+
+            ActionResult placeResult = _mat.PlaceTrayFrom(actor);
+            if (!placeResult.Success)
+            {
+                actor.TakeHeldItem();
+                RecycleServedTrayToStack(preparedTray);
+                preparedTray = null;
+                error = "완성 트레이를 배선대에 올리지 못했습니다: " +
+                    placeResult.FailReason;
+                return false;
+            }
+
+            Physics.SyncTransforms();
+            if (_mat.CurrentTray != preparedTray || tag.Number != orderNumber)
+            {
+                RecycleServedTrayToStack(preparedTray);
+                preparedTray = null;
+                error = "배선대 트레이 또는 모니터 번호의 최종 상태가 일치하지 않습니다.";
+                return false;
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
         private void Update()
         {
             AdvanceQueue();

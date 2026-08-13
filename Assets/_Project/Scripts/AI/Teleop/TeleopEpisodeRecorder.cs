@@ -36,6 +36,8 @@ namespace AI.Teleop
         private const string DATASET_DIRECTORY_NAME = "ServeModeTeleopDataset";
         private const string SERVE_DATASET_DIRECTORY_NAME = "Serve";
         private const string COLLECT_DATASET_DIRECTORY_NAME = "CollectAndReturnTray";
+        private const string CORE_STAGE_INSTRUCTION = "acquire serving tray";
+        private const string CORE_STAGE_PICKUP = "PICKUP_SERVING_TRAY";
 
         [Header("승인된 설정과 역할")]
         [SerializeField] private ServeModeTeleopConfig _config;
@@ -59,6 +61,7 @@ namespace AI.Teleop
             new List<TeleopPrivateKeyBinding>();
 
         private ITeleopActionSource _activeActionSource;
+        private ITeleopEpisodeLabelSource _activeLabelSource;
         private TeleopFixedRateClock _clock;
         private TeleopFirstPersonCameraRig _teleopCameraRig;
         private AI_Movement _teleopMovement;
@@ -113,6 +116,7 @@ namespace AI.Teleop
         private bool _isFinalizing;
         private bool _isShuttingDown;
         private bool _hasRecordedWorkerPose;
+        private bool _coreStageCollectionMode;
         private object _externalControlOwner;
         private string _asynchronousRecorderError;
 
@@ -155,6 +159,7 @@ namespace AI.Teleop
         {
             CacheLocalComponents();
             _activeActionSource = _activeActionSource ?? _bufferedActionSource;
+            _activeLabelSource = _activeActionSource as ITeleopEpisodeLabelSource;
             SubscribeTaskTracker();
             _sessionId = "session_" + DateTime.UtcNow.ToString(
                 "yyyyMMdd_HHmmss_fff",
@@ -266,11 +271,50 @@ namespace AI.Teleop
             int targetOrderNumber,
             out string error)
         {
+            return TryBeginEpisodeInternal(
+                taskType,
+                targetOrderNumber,
+                false,
+                out error);
+        }
+
+        /// <summary>
+        /// 손님 탐색·서빙을 제외하고 배선대 모니터 보기부터 실제 트레이 픽업까지만 기록한다.
+        /// 단계 라벨은 현재 외부 행동 소스가 제공하며 지시문에는 주문 번호를 넣지 않는다.
+        /// </summary>
+        public bool TryBeginCoreStagePickupEpisode(
+            int targetOrderNumber,
+            out string error)
+        {
+            return TryBeginEpisodeInternal(
+                TeleopTaskType.Serve,
+                targetOrderNumber,
+                true,
+                out error);
+        }
+
+        private bool TryBeginEpisodeInternal(
+            TeleopTaskType taskType,
+            int targetOrderNumber,
+            bool coreStageCollectionMode,
+            out string error)
+        {
             if (_isRecording || _isFinalizing || _externalControlOwner != null)
             {
                 error = _externalControlOwner != null
                     ? "리플레이 또는 외부 제어가 TeleopWorkerRig를 사용 중입니다."
                     : "이미 녹화 또는 종료 flush가 진행 중입니다.";
+                return false;
+            }
+
+            _coreStageCollectionMode = coreStageCollectionMode;
+            if (_coreStageCollectionMode &&
+                (_activeLabelSource == null ||
+                 _config != null && _config.EnableFirstPersonPipelineLabels))
+            {
+                error = _activeLabelSource == null
+                    ? "핵심 단계 자동수집 행동 소스가 FSM 라벨 인터페이스를 제공하지 않습니다."
+                    : "핵심 단계 자동수집 설정에서는 기존 1인칭 파이프라인 라벨을 꺼야 합니다.";
                 return false;
             }
 
@@ -390,6 +434,56 @@ namespace AI.Teleop
             return true;
         }
 
+        /// <summary>
+        /// 자동수집기가 실제 손에 ServingTray가 들어온 틱을 검증한 뒤 성공 종료를 요청한다.
+        /// 번호 비교는 하지 않으며 PICKUP_SERVING_TRAY 단계와 실제 보유 상태만 검사한다.
+        /// </summary>
+        public bool TryRequestCoreStagePickupSuccess(out string error)
+        {
+            if (!_isRecording || !_coreStageCollectionMode)
+            {
+                error = "핵심 단계 픽업 에피소드가 기록 중이 아닙니다.";
+                return false;
+            }
+
+            if (_activeLabelSource == null ||
+                _activeLabelSource.CurrentStage != CORE_STAGE_PICKUP)
+            {
+                error = "현재 FSM 단계가 PICKUP_SERVING_TRAY가 아닙니다.";
+                return false;
+            }
+
+            PickupableItem held = _teleopActor != null
+                ? _teleopActor.HeldItem
+                : null;
+            if (held == null || held.GetComponent<ServingTray>() == null)
+            {
+                error = "실제 손에 ServingTray가 들어오지 않았습니다.";
+                return false;
+            }
+
+            RequestTermination(
+                TeleopTerminationReason.Success,
+                "AAA 핵심 단계 자동수집에서 실제 ServingTray 픽업을 확인했습니다.");
+            error = string.Empty;
+            return true;
+        }
+
+        /// <summary>자동수집 제한시간 또는 조준 실패를 학습 제외 에피소드로 종료한다.</summary>
+        public void RequestCoreStageFailure(string detail)
+        {
+            if (!_isRecording || !_coreStageCollectionMode)
+            {
+                return;
+            }
+
+            RequestTermination(
+                TeleopTerminationReason.InteractionFailed,
+                string.IsNullOrWhiteSpace(detail)
+                    ? "AAA 핵심 단계 자동수집 실패"
+                    : detail);
+        }
+
         /// <summary>F4 두 번째 입력으로 현재 에피소드를 학습 제외 수동 중단한다.</summary>
         public void RequestManualStop()
         {
@@ -465,6 +559,7 @@ namespace AI.Teleop
             }
 
             _activeActionSource = actionSource;
+            _activeLabelSource = actionSource as ITeleopEpisodeLabelSource;
             error = string.Empty;
             return true;
         }
@@ -826,6 +921,13 @@ namespace AI.Teleop
 
             if (taskType == TeleopTaskType.Serve)
             {
+                if (_coreStageCollectionMode)
+                {
+                    return PrepareCoreStageMetadata(
+                        targetOrderNumber,
+                        out error);
+                }
+
                 return PrepareServeMetadata(targetOrderNumber, out error);
             }
 
@@ -839,6 +941,42 @@ namespace AI.Teleop
             TeleopHoldoutKey collectKey =
                 TeleopHoldoutKey.CreateCollectAndReturnTray(null);
             _holdoutAssignment = _config.CreateHoldoutPolicy().Resolve(collectKey);
+            WarnIfUnassigned(_holdoutAssignment);
+            error = string.Empty;
+            return true;
+        }
+
+        private bool PrepareCoreStageMetadata(
+            int targetOrderNumber,
+            out string error)
+        {
+            if (targetOrderNumber < 1 || targetOrderNumber > 16)
+            {
+                error = "AAA 핵심 단계 수집 주문 번호는 1~16이어야 합니다.";
+                return false;
+            }
+
+            ServingTray currentTray = _servingMat != null
+                ? _servingMat.CurrentTray
+                : null;
+            TrayOrderTag tag = currentTray != null
+                ? currentTray.GetComponent<TrayOrderTag>()
+                : null;
+            if (currentTray == null || tag == null || tag.Number != targetOrderNumber)
+            {
+                error = $"배선대 위에 주문 #{targetOrderNumber} 트레이가 준비되지 않았습니다.";
+                return false;
+            }
+
+            _targetServingTray = currentTray;
+            _customerAppearanceId = "core_stage_collection";
+            _targetSeatId = "serving_mat";
+            _normalizedInstruction = CORE_STAGE_INSTRUCTION;
+            TeleopHoldoutKey key = TeleopHoldoutKey.CreateServe(
+                targetOrderNumber,
+                _customerAppearanceId,
+                _targetSeatId);
+            _holdoutAssignment = _config.CreateHoldoutPolicy().Resolve(key);
             WarnIfUnassigned(_holdoutAssignment);
             error = string.Empty;
             return true;
@@ -956,13 +1094,29 @@ namespace AI.Teleop
             }
 
             _pipelineAutoLabeler?.Tick(observedAt);
-            bool usesPipelineLabels = _config.EnableFirstPersonPipelineLabels;
-            string stageBeforeAction = usesPipelineLabels
-                ? _pipelineAutoLabeler.CurrentStage
-                : _taskTracker.CurrentStage;
-            string vlmResultBeforeAction = usesPipelineLabels
-                ? _pipelineAutoLabeler.VlmResult
-                : string.Empty;
+            if (_coreStageCollectionMode)
+            {
+                _activeLabelSource?.Tick(observedAt);
+            }
+            if (_pendingTerminationReason != TeleopTerminationReason.None)
+            {
+                return false;
+            }
+
+            bool usesExternalLabels =
+                _coreStageCollectionMode && _activeLabelSource != null;
+            bool usesPipelineLabels =
+                !usesExternalLabels && _config.EnableFirstPersonPipelineLabels;
+            string stageBeforeAction = usesExternalLabels
+                ? _activeLabelSource.CurrentStage
+                : usesPipelineLabels
+                    ? _pipelineAutoLabeler.CurrentStage
+                    : _taskTracker.CurrentStage;
+            string vlmResultBeforeAction = usesExternalLabels
+                ? _activeLabelSource.VlmResult
+                : usesPipelineLabels
+                    ? _pipelineAutoLabeler.VlmResult
+                    : string.Empty;
             TeleopObservation observation = CaptureObservation(observedAt);
 
             // 새 소스 표본이 없으면 연속 이동 채널만 ZOH로 유지한다.
@@ -1052,6 +1206,13 @@ namespace AI.Teleop
                 PickupableItem heldAfter = _recordedActor.HeldItem;
                 _taskTracker.ObserveInteraction(interaction, heldBefore, heldAfter);
                 _pipelineAutoLabeler?.ObserveInteraction(interaction, heldAfter);
+                if (_coreStageCollectionMode)
+                {
+                    _activeLabelSource?.ObserveInteraction(
+                        interaction,
+                        heldAfter != null &&
+                        heldAfter.GetComponent<ServingTray>() != null);
+                }
 
                 ApplyNormalizedActionToRawInput(step.rawInput, appliedAction);
                 step.action = appliedAction;
@@ -1164,9 +1325,12 @@ namespace AI.Teleop
                 instructionLanguage = TeleopDatasetSchema.INSTRUCTION_LANGUAGE,
                 taskStage = taskStage ?? string.Empty,
                 vlmResult = vlmResult ?? string.Empty,
-                annotationSource = _config.EnableFirstPersonPipelineLabels
-                    ? _pipelineAutoLabeler.AnnotationSource
-                    : "online",
+                annotationSource =
+                    _coreStageCollectionMode && _activeLabelSource != null
+                    ? _activeLabelSource.AnnotationSource
+                    : _config.EnableFirstPersonPipelineLabels
+                        ? _pipelineAutoLabeler.AnnotationSource
+                        : "online",
                 actorBindingVersion = _config.ActorBindingVersion,
                 rigsAreSeparated =
                     _roleBindings.CookRig != _roleBindings.TeleopWorkerRig,
@@ -1431,12 +1595,16 @@ namespace AI.Teleop
                 _pendingDroppedTicksBeforeStep,
                 CaptureObservation(now),
                 raw,
-                _config.EnableFirstPersonPipelineLabels
-                    ? _pipelineAutoLabeler.CurrentStage
-                    : "terminal",
-                _config.EnableFirstPersonPipelineLabels
-                    ? _pipelineAutoLabeler.VlmResult
-                    : string.Empty);
+                _coreStageCollectionMode && _activeLabelSource != null
+                    ? _activeLabelSource.CurrentStage
+                    : _config.EnableFirstPersonPipelineLabels
+                        ? _pipelineAutoLabeler.CurrentStage
+                        : "terminal",
+                _coreStageCollectionMode && _activeLabelSource != null
+                    ? _activeLabelSource.VlmResult
+                    : _config.EnableFirstPersonPipelineLabels
+                        ? _pipelineAutoLabeler.VlmResult
+                        : string.Empty);
             terminal.hasAction = false;
             terminal.actionFrameIndex = -1;
             terminal.action = TeleopAction.Zero;
@@ -1572,6 +1740,7 @@ namespace AI.Teleop
             {
                 RestoreRuntimeOwnership();
                 _isFinalizing = false;
+                _coreStageCollectionMode = false;
                 _pendingTerminationReason = TeleopTerminationReason.None;
                 _pendingTerminationDetail = string.Empty;
                 _finalizeCoroutine = null;
@@ -1680,7 +1849,9 @@ namespace AI.Teleop
             _targetOrderNumber = taskType == TeleopTaskType.Serve
                 ? targetOrderNumber
                 : -1;
-            _normalizedInstruction = _taskTracker.NormalizedInstruction;
+            _normalizedInstruction = _coreStageCollectionMode
+                ? CORE_STAGE_INSTRUCTION
+                : _taskTracker.NormalizedInstruction;
             _startedAtUtcIso8601 = DateTime.UtcNow.ToString(
                 "O",
                 CultureInfo.InvariantCulture);
@@ -1724,6 +1895,19 @@ namespace AI.Teleop
 
         private void FillHint(TeleopStepRecord step)
         {
+            if (_coreStageCollectionMode)
+            {
+                // AAA 픽셀 계약은 단계·행동만 감독하고 방향 힌트나 주문 번호 정답을 입력에 넣지 않는다.
+                step.hint = "unavailable";
+                step.targetVisible = false;
+                step.debugTargetDistance = _targetServingTray == null
+                    ? -1f
+                    : Vector3.Distance(
+                        _recordingCamera.transform.position,
+                        _targetServingTray.transform.position);
+                return;
+            }
+
             if (_config.EnableFirstPersonPipelineLabels)
             {
                 step.hint = "unavailable";

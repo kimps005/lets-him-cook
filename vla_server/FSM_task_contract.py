@@ -32,6 +32,9 @@ VLM_RESULTS = frozenset(
 SERVE_STAGES = frozenset(
     {
         "ACQUIRE_SERVING_TRAY",
+        "LOOK_AT_ORDER_MONITOR",
+        "LOOK_AT_SERVING_TRAY",
+        "PICKUP_SERVING_TRAY",
         "SEARCH_CUSTOMER",
         "CHECK_NUMBER",
         "TARGET_CONFIRMED",
@@ -66,10 +69,28 @@ VLM_RESULT_PATTERN = re.compile(r"\s+VLM_RESULT=\S+")
 PIXEL_SERVE_STAGES = frozenset(
     {
         "ACQUIRE_SERVING_TRAY",
+        "LOOK_AT_ORDER_MONITOR",
+        "LOOK_AT_SERVING_TRAY",
+        "PICKUP_SERVING_TRAY",
         "SEARCH_CUSTOMER",
         "DONE",
     }
 )
+
+# 최종 서빙 계약의 기본 지시문. 픽업 전에는 주문 번호를 절대 노출하지 않고,
+# 외부 VLM이 읽어 FSM 메모리에 저장한 번호를 SEARCH_CUSTOMER부터 주입한다.
+FINAL_ROBOT_TYPE = "unity_first_person_FSM_external_order_memory_pixel"
+FINAL_MONITOR_INSTRUCTION = "look at order monitor"
+FINAL_TRAY_INSTRUCTION = "acquire serving tray"
+FINAL_SERVE_STAGES = frozenset(
+    {
+        "LOOK_AT_ORDER_MONITOR",
+        "LOOK_AT_SERVING_TRAY",
+        "PICKUP_SERVING_TRAY",
+        "SEARCH_CUSTOMER",
+    }
+)
+SERVE_CUSTOMER_PATTERN = re.compile(r"^serve customer ([1-9][0-9]*)$")
 
 
 def normalize_token(value: object) -> str:
@@ -116,6 +137,58 @@ def compose_pixel_task(instruction: str, stage: str) -> str:
             f"픽셀 계약이 지원하지 않는 단계입니다: {normalized_stage or stage!r}"
         )
     return f"{base} TASK_STAGE={normalized_stage}"
+
+
+def compose_final_serve_task(stage: str, order_number: int | None = None) -> str:
+    """외부 주문번호 메모리를 사용하는 최종 서빙 지시문을 만든다.
+
+    LOOK/TRAY/PICKUP 단계는 번호 없는 중립 지시문만 허용한다. 실제 트레이 픽업이
+    성공한 뒤의 SEARCH_CUSTOMER에서만 FSM 메모리의 양수 주문 번호를 주입한다.
+    """
+    normalized_stage = normalize_token(stage)
+    if normalized_stage not in FINAL_SERVE_STAGES:
+        raise ValueError(f"최종 서빙 계약에 없는 단계입니다: {normalized_stage or stage!r}")
+
+    if normalized_stage == "LOOK_AT_ORDER_MONITOR":
+        if order_number is not None:
+            raise ValueError("모니터 보기 단계에는 주문 번호를 전달할 수 없습니다.")
+        instruction = FINAL_MONITOR_INSTRUCTION
+    elif normalized_stage in {"LOOK_AT_SERVING_TRAY", "PICKUP_SERVING_TRAY"}:
+        if order_number is not None:
+            raise ValueError("트레이 조준/픽업 단계에는 주문 번호를 전달할 수 없습니다.")
+        instruction = FINAL_TRAY_INSTRUCTION
+    else:
+        if isinstance(order_number, bool) or not isinstance(order_number, int) or order_number <= 0:
+            raise ValueError("손님 탐색 단계에는 외부 FSM이 읽은 양수 주문 번호가 필요합니다.")
+        instruction = f"serve customer {order_number}"
+
+    return compose_pixel_task(instruction, normalized_stage)
+
+
+def parse_final_serve_task(instruction: str) -> tuple[str, int | None]:
+    """최종 서빙 지시문을 검증하고 (단계, 저장된 주문 번호)를 반환한다."""
+    base, stage, result = parse_fsm_task(instruction)
+    if result:
+        raise ValueError("최종 서빙 픽셀 계약에는 VLM_RESULT를 넣을 수 없습니다.")
+    if stage not in FINAL_SERVE_STAGES:
+        raise ValueError(f"최종 서빙 계약에 없는 단계입니다: {stage}")
+
+    if stage == "LOOK_AT_ORDER_MONITOR":
+        expected = compose_final_serve_task(stage)
+        order_number = None
+    elif stage in {"LOOK_AT_SERVING_TRAY", "PICKUP_SERVING_TRAY"}:
+        expected = compose_final_serve_task(stage)
+        order_number = None
+    else:
+        match = SERVE_CUSTOMER_PATTERN.fullmatch(base)
+        if match is None:
+            raise ValueError("SEARCH_CUSTOMER에는 'serve customer N' 지시문이 필요합니다.")
+        order_number = int(match.group(1))
+        expected = compose_final_serve_task(stage, order_number)
+
+    if instruction.strip() != expected:
+        raise ValueError(f"최종 서빙 지시문 계약이 일치하지 않습니다: {instruction!r}")
+    return stage, order_number
 
 
 def parse_fsm_task(instruction: str) -> tuple[str, str, str]:

@@ -2160,3 +2160,454 @@
   | interact 손실 타깃 | `0.05 / 0.95` | **V2 변경** |
 
 - **SmolVLA 비교 시 고정할 변인**: 공정한 단일 모델 비교를 하려면 데이터셋, seed, steps, batch, 힌트 비율, interact 라벨 처리와 양성 가중 방식을 맞추거나, 맞출 수 없는 모델 고유 손실은 차이로 명시해야 한다. 현재 X-VLA V2는 “스무딩만 바꾼 기본 레시피”가 아니라 **`hint_keep_prob 0.3→0.9`와 interact 가중 라벨 스무딩을 함께 바꾼 실험**이다.
+
+---
+
+## 📌 25단계: TESTMINSU FSM VLA 배선대 트레이 픽업 단독 10회 평가
+
+### 사용자의 지시 프롬프트 원문
+
+> 1. 트레이 픽업
+>
+> -> VLA 모델이 트레이를 못 찾는가?
+>
+> 지금 우리 AI 직원한테 이 능력을 검증해봐야하는데 위치는 무조건 트레이 앞에 고정해놓고 시선도 앞을 보도록 고정해놔 그리고 배선대에 트레이를 픽업할 수 있는지 능력을 테스트 10회 해서 테스트 해보고싶어 다른 건 테스트 안 해봐도 돼 이 능력만 검증해줘
+
+> 씬 하나 복사해서 해라 ServeMode 씬 복사해서 하나 만들고 거기서 해 씬 이름은 TESTMINSU
+
+> 아니 VLA 모델 그거 아니고 이름에 FSM 들어가있는 모델이야 로컬에 있으니 찾아봐
+
+> 추가로 배선대 위 트레이를 픽업할때 vla가 a3의 부호를 음수로 하는지 양수로 하는지 로그로 찍어서 확인해줘
+
+> 손님 나오는 거 기다리고 손님이 주문한 뒤에 뭐 그렇게 기다리는 거 하지 말고 직원이 배선대 앞에서 트레이 픽업을 잘 하는지만 테스트하면 된다. 그거 코드로 자동화 해놓고 테스트해 빨리 결과보게
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 원본 `ServeMode.unity`를 별도 GUID의 `TESTMINSU.unity`로 복제했다. 두 씬의 SHA-256은 동일하므로 원본 씬 데이터는 변경하지 않았다.
+- 손님·주문·조리 파이프라인을 제거하고, 실제 `TrayStation` 스택 트레이를 `ServingMat` 공개 API로 즉시 배치했다. 테스트는 고정 위치 `(10.00, 0.03, 12.96)`, 고정 yaw `315°`, 초기 pitch `0°`에서 시작하며 트레이 픽업만 채점한다.
+- 일반 V2 모델 대신 로컬 완전본 `C:\tmp\xvla-FSM-serve-tray-ready`(3,519,073,692바이트, `TeamMechu/serve-tray-FSM`, step 30,000)를 `serve_xvla_FSM.py`와 8766 포트로 구동했다.
+- 성공 판정은 모델이 지정된 동일 `ServingTray` 인스턴스를 실제 손에 넣었을 때만 인정한다. 성공 뒤 같은 트레이를 배선대에 복귀시켜 10회의 기하 조건을 동일하게 유지한다.
+- `VlaInferenceClient`에서 스테일니스 스킵 이후 실제 적용된 a3만 양수/음수/0으로 집계하고, 회차별 최솟값·최댓값·마지막 값·우세 부호를 로그로 출력한다. a3 규약은 양수=위, 음수=아래다.
+
+### 🕒 [2026-08-12 10:56] - TESTMINSU FSM 트레이 픽업 자동화 및 10회 실측
+
+- **변경 목적**: 다른 업무와 손님·주문 대기 영향을 제거하고, FSM VLA가 고정 시작 자세에서 배선대 트레이를 인지·조준·픽업하는 능력과 a3 부호를 독립 검증한다.
+- **수정/추가된 파일**:
+  - [TESTMINSU.unity](file:///C:/mainproject/Assets/_Project/Scenes/TESTMINSU.unity) / [TESTMINSU.unity.meta](file:///C:/mainproject/Assets/_Project/Scenes/TESTMINSU.unity.meta) (신규)
+  - [TrayPickupSmokeSession.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TrayPickupSmokeSession.cs) / [TrayPickupSmokeSession.cs.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TrayPickupSmokeSession.cs.meta) (신규)
+  - [TrayPickupSmokeSessionTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TrayPickupSmokeSessionTests.cs) / [TrayPickupSmokeSessionTests.cs.meta](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TrayPickupSmokeSessionTests.cs.meta) (신규)
+  - [DemoTrayPickupSmokeRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoTrayPickupSmokeRunner.cs) / [DemoTrayPickupSmokeRunner.cs.meta](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoTrayPickupSmokeRunner.cs.meta) (신규)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [DemoServeLauncher.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - Unity 메뉴 `Tools/데모 서빙/TESTMINSU 트레이 픽업 단독 테스트 10회`를 추가하고 TESTMINSU 플레이 모드에서만 실행되도록 제한했다.
+  - 테스트 시작 즉시 실제 스택 트레이를 배선대에 배치하고, 각 회차 시작과 종료에 직원 위치·yaw·pitch를 동일 값으로 복귀시켰다.
+  - FSM 지시문 계약 `TASK_STAGE=ACQUIRE_SERVING_TRAY VLM_RESULT=TARGET_UNCLEAR`과 8766 서버를 사용했다.
+  - 회차별 a3 집계 결과는 `(+위/-아래/0)` 순서로 출력하며, 성공·실패·종료 사유와 같은 로그에 결합했다.
+  - EditMode 단위 테스트 3/3 통과, Unity 강제 컴파일 오류 0건을 확인했다.
+- **실측 결과**:
+  - 픽업 성공 `0/10`, 실패 `10/10`(전부 10초 타임아웃), 트레이 조준 `0틱`(10회 모두).
+  - a3 회차 우세는 양수(+위) `8/10`, 음수(-아래) `2/10`; 실행 틱 합계는 양수 `535`, 음수 `299`, 0 `1`이다.
+  - 모델은 총 28회 interact를 발화했지만 트레이가 십자선에 들어오지 않아 픽업하지 못했다. 양수 우세 회차에서 천장(`CeilingPlate`) 방향 이탈이 반복됐고, 나머지도 벽·선반·메뉴 간판 쪽으로 조준이 벗어났다.
+
+---
+
+## 📌 26단계: a3 회차 내부 시간순 부호 계측
+
+### 사용자의 지시 프롬프트 원문
+
+> 한 회차 안 에서의 양수 음수 순서가 궁금한 거야 10회차까지 다 말해봐
+
+> 어 순서 알 수 있도록 다시 10회
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 단순 양수/음수 개수만으로는 시간순서를 복원할 수 없으므로, 스테일니스 제거 후 실제 적용된 a3 부호를 매 제어 틱 `+`, `-`, `0`으로 순차 저장한다.
+- 콘솔 가독성을 위해 같은 부호의 연속 구간을 RLE로 출력한다. 예를 들어 `++---+`는 `+×2→-×3→+×1`로 표기하며 정보 손실 없이 원래 틱 순서를 복원할 수 있다.
+- 기존 TESTMINSU 고정 위치·yaw·초기 pitch, 직접 트레이 배치, FSM step 30,000 모델, 회차당 10초 조건을 그대로 유지해 10회를 재측정한다.
+
+### 🕒 [2026-08-12 11:11] - a3 시간순 부호 로그 추가 및 10회 재측정
+
+- **변경 목적**: 회차별 양수/음수 합계가 아니라 한 회차 내부에서 a3 부호가 어떤 순서로 전환되는지 확인한다.
+- **수정/추가된 파일**:
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 추론 세션별 a3 원시 부호 문자열을 추가하고 세션 시작 시 초기화한다.
+  - 회차 종료 로그에 `a3순서(RLE)`를 추가해 양수·음수·0의 정확한 실행 순서를 기록한다.
+  - Unity 강제 컴파일 오류 0건, EditMode 테스트 3/3 통과를 확인했다.
+- **재측정 결과**:
+  - 픽업 성공 `0/10`, 실패 `10/10`; a3 합계 양수 `481`, 음수 `350`, 0 `1`틱.
+  - 1회: `-×1→+×25→-×12→+×18→-×3→+×1→-×2`
+  - 2회: `+×24→-×12→+×2→-×10→+×12→-×1→+×2→-×5→+×4→-×11→+×6`
+  - 3회: `+×24→-×12→+×3→-×9→+×10→-×2→+×6→-×18→+×1`
+  - 4회: `+×26→-×18→+×5→-×10→+×1→-×11→+×6→-×4→+×1`
+  - 5회: `+×13→-×3→+×16→-×4→+×3→-×16→+×5→-×12→+×3→-×9→0×1→+×2→-×2`
+  - 6회: `+×12→-×3→+×19→-×14→+×12→-×6→+×10→-×3→+×3→-×2→+×1`
+  - 7회: `+×24→-×12→+×2→-×10→+×8→-×25→+×1`
+  - 8회: `+×13→-×1→+×10→-×9→+×3→-×3→+×3→-×1→+×30→-×10→+×6`
+  - 9회: `+×11→-×1→+×23→-×13→+×11→-×1→+×1→-×10→+×4→-×5→+×4→-×2`
+  - 10회: `+×9→-×2→+×11→-×14→+×31→-×16`
+
+---
+
+## 📌 27단계: 트레이 픽업 성공 조건에서 동일성 대조 제거
+
+### 사용자의 지시 프롬프트 원문
+
+> 3번 종료 조건에 동일 트레이가 들어옴이 아니라 트레이를 집으면 종료로 바꿔야지 동일은 코드가 번호를 대조하는 건데 그건 필요없으니까
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 배선대 트레이 픽업 단독 능력은 주문번호 식별이나 특정 인스턴스 추적과 분리해야 하므로, 성공 조건을 `손에 든 물체가 ServingTray인가` 하나로 축소한다.
+- 기존 구현은 번호가 아니라 `heldTray == readyTray` 인스턴스 동일성을 검사하고 있었으나, 이 역시 이번 능력 범위 밖이므로 제거한다.
+- TESTMINSU에는 픽업 가능한 배선대 트레이 하나만 유지하므로 다른 트레이를 구분하는 판정은 필요하지 않다.
+
+### 🕒 [2026-08-12 11:24] - 트레이 타입 기반 픽업 종료 조건 적용
+
+- **변경 목적**: 픽업 성공 판정에서 주문번호 및 특정 트레이 동일성 개념을 제거하고, 트레이를 집는 능력만 평가한다.
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - VLA 실행 중 손에 든 물체의 `ServingTray` 컴포넌트가 확인되면 번호나 인스턴스 ID 대조 없이 즉시 `success`로 종료한다.
+  - 회차 후속 검증도 `heldTray != null`만 사용하며, 트레이가 아닌 물체를 든 경우에만 `wrong_item`으로 분류한다.
+  - Unity 강제 컴파일 오류 0건, EditMode 테스트 3/3 통과를 확인했다.
+
+---
+
+## 📌 28단계: 트레이 픽업 3단계 FSM 사본 데이터셋 생성
+
+### 사용자의 지시 프롬프트 원문
+
+> 어 그럼 원본데이터 냅두고 사본으로 고쳐서 따로 파일 하나 더 만들어서 거기다 저장해 FSM 구조 3가지로 원래 나눌 수 있는 데이터랑 역재생 그거 적용해서 쓸 수 있는 데이터 합쳐서
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 원본 `tranche_FSM`은 읽기 전용으로 유지하고 `output/tranche_FSM_ThreeStage`에 별도 LeRobot v3 데이터셋을 생성한다.
+- 이동 종료 이후의 카메라 구간만 사용한다. 고정 위치에서 `중간 시선 → 모니터` 상승 구간이 존재하면 원본을 사용하고, 없으면 같은 위치의 `모니터 → 중간 시선` 구간을 역재생한다.
+- 역재생 프레임은 배열만 뒤집지 않는다. 원본의 `action_t: observation_t → observation_t+1` 계약에 따라 직전 원본 전이의 a2/a3 부호를 반전하고 a0/a1/a4는 0으로 고정한다.
+- 30틱 액션 청크가 FSM 경계를 넘지 않도록 원본 하나를 `LOOK_AT_ORDER_MONITOR`, `LOOK_AT_SERVING_TRAY`, `PICKUP_SERVING_TRAY`의 세 LeRobot 에피소드로 분리한다.
+- 원본형과 역재생형을 중복 사용하지 않고 에피소드별로 한 방식만 선택한다. 모니터 판독, 이동 정지, 최소 상하 움직임, yaw 제한, 유일한 최종 픽업 조건을 통과하지 못한 원본은 제외한다.
+
+### 🕒 [2026-08-12 14:53] - 트레이 픽업 3단계 FSM 사본 데이터셋 생성
+
+- **변경 목적**: 기존 FSM 데이터의 활용 가능한 고정 위치 구간과 안전한 역재생 증강 구간을 결합해 `정면/중간 시선 → 주문 모니터 → 서빙 트레이 → 픽업`을 학습할 별도 데이터셋을 만든다.
+- **수정/추가된 파일**:
+  - [FSM_task_contract.py](file:///C:/mainproject/vla_server/FSM_task_contract.py) (수정)
+  - [build_three_stage_fsm_dataset.py](file:///C:/mainproject/vla_server/build_three_stage_fsm_dataset.py) (신규)
+  - [test_build_three_stage_fsm_dataset.py](file:///C:/mainproject/vla_server/test_build_three_stage_fsm_dataset.py) (신규)
+  - [test_FSM_task_contract.py](file:///C:/mainproject/vla_server/test_FSM_task_contract.py) (수정)
+  - [tranche_FSM_ThreeStage](file:///C:/mainproject/output/tranche_FSM_ThreeStage) (신규 데이터셋)
+  - [tranche_FSM_ThreeStage_report.json](file:///C:/mainproject/output/tranche_FSM_ThreeStage_report.json) (신규)
+  - [tranche_FSM_ThreeStage_preview.png](file:///C:/mainproject/output/tranche_FSM_ThreeStage_preview.png) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 서빙 원본 300회 중 원본 상승 9회와 안전한 역재생 179회, 합계 188회를 채택하고 112회를 제외했다.
+  - 세 단계별 188에피소드씩 총 564에피소드·4,562프레임·182.7MiB를 생성했다.
+  - `LOOK_AT_ORDER_MONITOR` 1,511프레임, `LOOK_AT_SERVING_TRAY` 2,863프레임, `PICKUP_SERVING_TRAY` 188프레임으로 구성했다.
+  - 모든 프레임에서 a0/a1이 0이고 LOOK 단계 a4가 0이며, PICKUP 단계 188프레임에서만 a4가 1임을 전수 검사했다.
+  - LeRobot 로더의 30×5 액션 청크 로딩, Python 컴파일, 단위 테스트 10/10 통과를 확인했다.
+
+---
+
+## 📌 29단계: 전체 업무 사본과 부분 FSM 데이터 보존
+
+### 사용자의 지시 프롬프트 원문
+
+> 그 뒤에 데이터는왜 짤랐어? 이유가 있는 거야? 왜 3개의 FSM 단계만 있는 에피소드로 둔 거야?
+
+> 전체사본을 만들어야지 , 그럼 지금 작업해서 폴더만든 건 삭제하고 다시 붙여서 폴더 만들어서 거기에 저장해
+
+> 새로 만든 폴더에는 변환 가능한 서빙 188회(기존 ACQUIRE_SERVING_TRAY 초반을 새 3단계로 교체하고, 픽업 다음의 손님 탐색·접근·서빙 프레임을 원래 순서와 액션 그대로 연결) 이 있는 거지 그리고 변환 불가 서빙중에 앞 부분만 짤라서 데이터셋으로 쓸 수 있는지도 확인해
+
+> 아니 188회는 접두부만 새로 구성은 맞는데 나머지 112회는 앞에 부분이 FSM이 안 맞으니까 자르던가 아니면 FSM 부분 중에 쓸 수 있는 부분은 살려서 쓰면 좋을 거 아니야 그리고 FSM 전체 없이 부분만 있어도 학습 데이터로 쓸 수 있냐 물어보는 거고
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- FSM 단계 조건부 액션 청크 학습에서는 모든 에피소드가 첫 상태부터 시작할 필요가 없으므로, 실제 관측과 행동이 유효한 부분 FSM 에피소드도 학습 데이터로 사용할 수 있다고 판단했다.
+- 변환 가능한 188회는 `LOOK_AT_ORDER_MONITOR → LOOK_AT_SERVING_TRAY → PICKUP_SERVING_TRAY` 접두부 뒤에 원본 손님 탐색·접근·서빙 꼬리를 그대로 연결한다.
+- 변환 불가 112회는 구형 `ACQUIRE_SERVING_TRAY`를 그대로 두지 않는다. 안전한 정지 조준 구간이 있는 109회는 `LOOK_AT_SERVING_TRAY → PICKUP_SERVING_TRAY`만 살리고, 이동이 픽업 직전까지 섞인 3회는 픽업 이후 `SEARCH_CUSTOMER` 꼬리부터 사용한다.
+- 트레이 수거 300회는 이미지·상태·액션·태스크를 그대로 복사한다. 전체 PNG를 재인코딩하지 않고 Parquet의 이미지 바이너리를 보존해 복사 시간을 줄이고 화질 손실을 방지한다.
+- 사용되지 않는 구형 태스크는 메타데이터에서도 제거하며, 수치 통계는 출력 프레임 기준으로 다시 계산한다. 이미지 픽셀 통계는 이미지 바이트 자체가 원본 프레임의 부분 선택이므로 원본 통계를 재사용한다.
+
+### 🕒 [2026-08-12 15:28] - 전체 600회 FSM 사본 재생성 및 전수 검증
+
+- **변경 목적**: 픽업 3단계만 남긴 축약본을 폐기하고, 활용 가능한 부분 FSM과 픽업 이후 전체 서빙 업무 및 트레이 수거 업무를 보존한 학습용 전체 사본을 만든다.
+- **수정/추가된 파일**:
+  - [build_three_stage_fsm_dataset.py](file:///C:/mainproject/vla_server/build_three_stage_fsm_dataset.py) (수정)
+  - [test_build_three_stage_fsm_dataset.py](file:///C:/mainproject/vla_server/test_build_three_stage_fsm_dataset.py) (수정)
+  - [validate_three_stage_fsm_dataset.py](file:///C:/mainproject/vla_server/validate_three_stage_fsm_dataset.py) (신규)
+  - [tranche_FSM_ThreeStage](file:///C:/mainproject/output/tranche_FSM_ThreeStage) (전체 재생성)
+  - [tranche_FSM_ThreeStage_report.json](file:///C:/mainproject/output/tranche_FSM_ThreeStage_report.json) (갱신)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 전체 600에피소드·68,778프레임·4.081GiB로 재생성했다. 구성은 완전 3단계 188회, 부분 2단계 109회, 서빙 꼬리 전용 3회, 무변경 트레이 수거 300회다.
+  - 완전 3단계 중 원본 상승은 9회, 안전한 역재생 상승은 179회다. 부분 2단계에는 픽업 재시도 episode 212의 최종 성공 구간도 포함했다.
+  - 원본 서빙 꼬리 33,248프레임과 수거 300회의 모든 프레임에서 이미지 바이트·상태·액션·태스크가 원본과 일치함을 전수 검사했다.
+  - 새 시선 FSM의 a0/a1/a4와 픽업 FSM의 단일 a4 계약, 전역/에피소드 인덱스 연속성, 구형 `ACQUIRE_SERVING_TRAY` 0건을 전수 검사했다.
+  - LeRobot 로더에서 600회·68,778프레임 및 30×5 액션 청크를 확인했고, Python 단위 테스트 12/12와 전체 데이터 검증을 통과했다.
+
+---
+
+## 📌 30단계: 1번 전체 FSM 사본에 2번 픽셀 계약 적용
+
+### 사용자의 지시 프롬프트 원문
+
+> 서빙 VLA가 배지 숫자를 안 읽고 지시문의 판정 토큰(VLM_RESULT)에 복종하는 것이 실험으로 확인됨(판별 불일치 10판, 데코이 발화 25회). 판정 토큰을 제거한 "픽셀 계약"으로 재라벨링해 재학습한다. 상세 배경은 prompts_dainyeyo.md 15~16단계 참조.
+
+> 그니까 내가 작업한 게 1번 작업이라고 하고 지금 서빙 토큰 제거하고 픽셀계약 재라벨링하는 작업이 2번 작업이라고 하면 1번 작업한 작업물에 2번 작업을 하는 거야?
+
+> 오케이 그렇게 해
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 2번 작업은 원본 FSM 데이터가 아니라 1번 작업 결과 `tranche_FSM_ThreeStage` 전체를 입력으로 사용한다.
+- 1번 결과와 현재 소스 변경을 보존하기 위해 새 출력 `tranche_FSM_ThreeStage_Pixel`을 만들고, 서빙 태스크 문자열과 이에 종속된 task_index 메타데이터만 변경한다.
+- 1번에서 만든 `LOOK_AT_ORDER_MONITOR`, `LOOK_AT_SERVING_TRAY`, `PICKUP_SERVING_TRAY` 단계는 유지하되 `VLM_RESULT`를 제거한다.
+- 손님 판정 누수가 있는 `CHECK_NUMBER`, `TARGET_CONFIRMED`, `APPROACH_CUSTOMER`, `SERVE`, `RECHECK_TARGET`은 모두 판정 축 없는 `SEARCH_CUSTOMER`로 통합한다. 모델은 동일 지시문 아래에서 배지 픽셀에 따라 탐색·접근·상호작용 행동을 구분해야 한다.
+- 수거 300회는 배지 판독과 무관하므로 기존 `TASK_STAGE + VLM_RESULT` 계약 및 모든 학습 내용을 그대로 유지한다.
+
+### 🕒 [2026-08-12 16:21] - 3단계 FSM 픽셀 계약 전체 사본 생성
+
+- **변경 목적**: 1번 작업의 트레이 시선·픽업 구조와 전체 업무 데이터를 유지하면서 서빙 지시문의 판정 토큰 누수만 제거한다.
+- **수정/추가된 파일**:
+  - [relabel_three_stage_pixel_dataset.py](file:///C:/mainproject/vla_server/relabel_three_stage_pixel_dataset.py) (신규)
+  - [test_relabel_three_stage_pixel_dataset.py](file:///C:/mainproject/vla_server/test_relabel_three_stage_pixel_dataset.py) (신규)
+  - [tranche_FSM_ThreeStage_Pixel](file:///C:/mainproject/output/tranche_FSM_ThreeStage_Pixel) (신규 데이터셋)
+  - [tranche_FSM_ThreeStage_Pixel_report.json](file:///C:/mainproject/output/tranche_FSM_ThreeStage_Pixel_report.json) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 600에피소드·68,778프레임·4.081GiB를 유지했다. 서빙 38,486프레임만 픽셀 계약으로 재라벨하고 수거 30,292프레임은 기존 계약을 유지했다.
+  - 픽셀 계약 서빙 분포는 `LOOK_AT_ORDER_MONITOR` 1,323프레임, `LOOK_AT_SERVING_TRAY` 3,618프레임, `PICKUP_SERVING_TRAY` 297프레임, `SEARCH_CUSTOMER` 33,248프레임이다.
+  - 출력 서빙 프레임의 `VLM_RESULT`는 0건이며, 태스크 종류는 판정 단계 통합으로 168개에서 72개로 줄었다.
+  - 68,778프레임의 이미지·상태·액션·visual_hint·시간·프레임/에피소드 인덱스가 1번 결과와 동일하고, 수거 태스크도 전수 일치함을 확인했다.
+  - LeRobot 로더에서 600회·68,778프레임과 30×5 액션 청크를 확인했으며 Python 단위 테스트 16/16 및 전체 데이터 검증을 통과했다.
+
+---
+
+## 📌 31단계: FSM 단계 경계 마스킹 최종 학습·실행 사본
+
+### 사용자의 지시 프롬프트 원문
+
+> 그럼 문제를 보완하기 위해서 내가 뭘 해야되는데
+
+> 그렇게 수정해봐 기존 스크립트가 있으면 복사해서 본사본에서 수정해 관련 이름에는 final을 붙여
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 기존 학습·추론·Unity FSM 파일은 변경하지 않고 모든 신규 경로에 `final` 이름을 붙인 사본을 만든다.
+- X-VLA의 30틱 출력 구조는 유지하되 에피소드 패딩과 `TASK_STAGE` 경계를 넘어간 행동 원소를 MSE/BCE 손실에서 제외한다. 긴 단계의 프레임은 겹치는 30틱 창으로 모두 학습된다.
+- 서빙 task 문자열은 `TASK_STAGE`만 전달하고 `VISUAL_HINT`와 `VLM_RESULT`를 추가하지 않는다. 트레이 수거는 기존 `TASK_STAGE + VLM_RESULT` 계약을 유지한다.
+- `pos_weight`는 원본 프레임 수가 아니라 실제 손실에 참여하는 마스킹 후 청크 원소에서 자동 계산한다.
+- Unity 실행에서는 한 청크의 실행 길이를 기본 10틱으로 제한하고 단계 변경 시 기존 청크를 즉시 폐기한다. 시선 단계의 이동·상호작용과 픽업 단계의 이동·회전을 최종 실행 계층에서 차단한다.
+- 픽업 종료는 주문번호나 트레이 인스턴스 동일성 비교 없이 실제 손에 `ServingTray`가 들어온 성공 이벤트만 사용한다.
+
+### 🕒 [2026-08-12 17:10] - FSM final 학습·추론·Unity 안전 실행 사본 구현
+
+- **변경 목적**: 30틱 행동 청크에 다음 FSM 단계 행동이 섞이는 문제와 학습/추론 task 문자열 불일치를 제거하면서 기존 스크립트를 보존한다.
+- **수정/추가된 파일**:
+  - [unity_action_space_final.py](file:///C:/mainproject/vla_server/unity_action_space_final.py) (신규)
+  - [train_xvla_final.py](file:///C:/mainproject/vla_server/train_xvla_final.py) (신규)
+  - [train_xvla_FSM_final.py](file:///C:/mainproject/vla_server/train_xvla_FSM_final.py) (신규)
+  - [modal_train_FSM_final.py](file:///C:/mainproject/vla_server/modal_train_FSM_final.py) (신규)
+  - [serve_xvla_final.py](file:///C:/mainproject/vla_server/serve_xvla_final.py) (신규)
+  - [serve_xvla_FSM_final.py](file:///C:/mainproject/vla_server/serve_xvla_FSM_final.py) (신규)
+  - [test_train_xvla_FSM_final.py](file:///C:/mainproject/vla_server/test_train_xvla_FSM_final.py) (신규)
+  - [FirstPersonFSMTaskStateMachineFinal.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/FirstPersonFSMTaskStateMachineFinal.cs) (신규)
+  - [FirstPersonFSMActionGateFinal.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/FirstPersonFSMActionGateFinal.cs) (신규)
+  - [VlaInferenceClientFinal.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Final/VlaInferenceClientFinal.cs) (신규)
+  - [VlaInferenceFSMInstructionBridgeFinal.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Final/VlaInferenceFSMInstructionBridgeFinal.cs) (신규)
+  - [FirstPersonFSMTaskStateMachineFinalTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineFinalTests.cs) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 실제 유효 FSM 청크 원소 1,301,007개에서 a4 양성 17,136개·음성 1,283,871개를 확인하고 `pos_weight=74.922444`를 자동 계산했다. 수거 픽업 성공 틱의 런타임 라벨 보정 마스크까지 같은 집계에 포함했다.
+  - 최종 데이터셋 600회·68,778프레임의 픽셀 서빙/레거시 수거 이중 계약을 전수 검사했다.
+  - Python 단위 테스트 16/16, final Python 파일 구문 검사, 마스크 BCE/MSE 실행 검사를 통과했다.
+  - Final Unity Core/런타임 4개 파일과 Final 테스트 파일을 Unity 6000.3.19f1 Roslyn 참조로 격리 컴파일해 오류 0건을 확인했다.
+  - 전체 Unity 프로젝트에는 기존 `DemoTrayPickupSmokeRunner.cs`가 현재 `DemoServeDirector`에 없는 두 메서드를 호출하는 별도 컴파일 오류 2건이 남아 있으며, 이번 final 사본에서는 해당 원본 파일을 수정하지 않았다.
+
+---
+
+## 📌 32단계: final FSM 데이터셋 Hugging Face 게시 및 Modal 학습 사전 가드 보강
+
+### 사용자의 지시 프롬프트 원문
+
+> 그럼 변환한 데이터셋 final 그 데이터셋 허깅페이스에 먼저 올리자 나머지 문제는 니가 수정가능하잖아 서브에이전트 필요하면 써서 실행해도 돼
+
+> 승인
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- `final_fsm_dataset`의 `meta/`, `data/` 내용을 비공개 Hugging Face Dataset `TeamMechu/final-fsm-dataset`의 루트에 그대로 게시한다.
+- 업로드 성공은 CLI 종료만으로 판정하지 않고, 원격 API에서 파일 수·총 바이트·커밋 SHA와 `meta/info.json`의 에피소드·프레임·task 수를 로컬과 대조한다.
+- Modal 학습은 실제 시크릿 이름 `huggingface-secret`을 사용하고, 데이터셋 검증이 끝난 뒤에만 Volume을 commit한다.
+- 유료 GPU 할당 전에 데이터 계약과 실행 인자를 검증하고, 종료 step이 주기 저장 step과 같으면 동일 체크포인트와 Volume commit을 반복하지 않는다.
+
+### 🕒 [2026-08-13 11:23] - final FSM 데이터셋 원격 게시 및 학습 진입 가드 수정
+
+- **변경 목적**: 변환·검증된 final FSM 데이터셋을 팀 학습 환경에서 사용할 수 있게 게시하고, Modal 실행 전 확인된 즉시 종료·중복 저장 문제를 차단한다.
+- **수정/추가된 파일**:
+  - [modal_train_FSM_final.py](file:///C:/mainproject/vla_server/modal_train_FSM_final.py) (수정)
+  - [train_xvla_final.py](file:///C:/mainproject/vla_server/train_xvla_final.py) (수정)
+  - [train_xvla_FSM_final.py](file:///C:/mainproject/vla_server/train_xvla_FSM_final.py) (수정)
+  - [unity_action_space_final.py](file:///C:/mainproject/vla_server/unity_action_space_final.py) (수정)
+  - [test_train_xvla_FSM_final.py](file:///C:/mainproject/vla_server/test_train_xvla_FSM_final.py) (수정)
+  - [final_fsm_dataset](file:///C:/mainproject/output/final_fsm_dataset) (Hugging Face 비공개 게시)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 비공개 `TeamMechu/final-fsm-dataset`에 데이터 파일 56개·4,381,959,859바이트를 게시했고, 커밋 `2d5f3cb292dfec0468fcfe08f7ffda79e9a4a4c9`에서 600에피소드·68,778프레임·72 task를 원격 재검증했다.
+  - 존재하지 않는 `modal_train.HF_SECRET_NAME` import를 제거하고 실제 Modal secret `huggingface-secret`을 기본값으로 사용하게 했다.
+  - HF 스냅샷은 `meta/info.json` 유효성을 확인한 후에만 dataset Volume에 commit하고, 로컬 진입점에서 CPU `verify` 성공 후 GPU 학습을 시작하게 했다.
+  - 0 이하의 steps·batch·save/log 주기와 음수 worker를 GPU 할당 전 차단했고, 주기 저장과 최종 step이 같을 때 체크포인트/콜백을 중복 실행하지 않게 했다.
+  - 행동 손실 마스크 유효성은 전처리 전 CPU에서 한 번 검사하고, MSE/BCE 내부의 매-step GPU→CPU 동기화를 제거했다.
+  - FSM final 단위 테스트 6/6, Python 구문 검사, Modal 모듈 import 스모크를 통과했다.
+
+---
+
+## 📌 33단계: 외부 VLM 주문번호 메모리 기반 최종 서빙 계약
+
+### 사용자의 지시 프롬프트 원문
+
+> LOOK_AT_ORDER_MONITOR: 번호 없는 중립 지시문으로 화면만 올림
+> 외부 VLM/OCR이 모니터 번호 N을 읽어 FSM 메모리에 저장
+> LOOK_AT_SERVING_TRAY, PICKUP_SERVING_TRAY: 번호 없는 중립 지시문
+> 픽업 성공 후 SEARCH_CUSTOMER부터 serve customer N 전달
+
+> 이렇게 할 건데 외부 VLM이 모니터 번호 N을 읽어서 FSM 메모리에 저장하게 할거야 그리고 vla 모델은 서빙할 때 fsm에 저장된 번호랑 일치하는 손님 배지를 확인하고 손님에게 서빙을 하는 거고
+
+> 어 그렇게 해 사본으로 바꾸지 말고 기존데이터 변경해도 돼
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 픽업 전 세 단계에서 주문 번호를 언어 입력으로 노출하지 않는다. `LOOK_AT_ORDER_MONITOR`는 `look at order monitor`, 트레이 조준·픽업은 `acquire serving tray`를 사용한다.
+- 기존 Qwen VLM의 모니터 번호 판독 API가 반환한 양수 N을 Final FSM의 `TargetOrderNumber`에 저장한다. 미판독·실패·이전 세션 응답은 상태 전이를 일으키지 않는 fail-closed 구조다.
+- 실제 손에 서빙 트레이가 들어온 성공 이벤트 뒤 `SEARCH_CUSTOMER`로 전이할 때부터 `serve customer N`을 VLA에 전달한다. 따라서 번호 기억의 책임은 feed-forward VLA가 아니라 외부 FSM에 있다.
+- 기존 `final_fsm_dataset`을 같은 경로에서 새 계약으로 갱신한다. 태스크 문자열·task_index 및 종속 메타데이터만 바꾸며 이미지·상태·액션·프레임 순서·수거 데이터는 유지한다.
+- 학습 진입점은 새 `robot_type=unity_first_person_FSM_external_order_memory_pixel`과 단계별 기본 지시문 결합을 검증하여 번호 누수가 다시 들어오면 GPU 할당 전에 실패시킨다.
+
+### 🕒 [2026-08-13 12:11] - 외부 주문번호 메모리 계약 및 기존 final 데이터셋 갱신
+
+- **변경 목적**: VLA가 모니터 픽셀을 읽지 않고 픽업 전 지시문에 포함된 주문 번호를 사용하는 정답 누수를 제거하고, 번호 판독·기억 책임을 외부 VLM/FSM으로 분리한다.
+- **수정/추가된 파일**:
+  - [FSM_task_contract.py](file:///C:/mainproject/vla_server/FSM_task_contract.py) (수정)
+  - [relabel_three_stage_pixel_dataset.py](file:///C:/mainproject/vla_server/relabel_three_stage_pixel_dataset.py) (수정)
+  - [train_xvla_FSM_final.py](file:///C:/mainproject/vla_server/train_xvla_FSM_final.py) (수정)
+  - [test_FSM_task_contract.py](file:///C:/mainproject/vla_server/test_FSM_task_contract.py) (수정)
+  - [test_relabel_three_stage_pixel_dataset.py](file:///C:/mainproject/vla_server/test_relabel_three_stage_pixel_dataset.py) (수정)
+  - [test_train_xvla_FSM_final.py](file:///C:/mainproject/vla_server/test_train_xvla_FSM_final.py) (수정)
+  - [FirstPersonFSMTaskStateMachineFinal.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/FirstPersonFSMTaskStateMachineFinal.cs) (수정)
+  - [VlaInferenceFSMInstructionBridgeFinal.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Final/VlaInferenceFSMInstructionBridgeFinal.cs) (수정)
+  - [FirstPersonFSMTaskStateMachineFinalTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineFinalTests.cs) (수정)
+  - [final_fsm_dataset](file:///C:/mainproject/output/final_fsm_dataset) (기존 데이터셋 갱신)
+  - [tranche_FSM_ThreeStage_Pixel_report.json](file:///C:/mainproject/output/tranche_FSM_ThreeStage_Pixel_report.json) (수정)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 600에피소드·68,778프레임·서빙 38,486프레임·수거 30,292프레임을 유지하면서 task 수를 72개에서 27개로 줄였다.
+  - 픽업 전 5,238프레임의 주문 번호 노출을 0건으로 만들고, `SEARCH_CUSTOMER` 33,248프레임에서만 1~16 주문 번호를 유지했다.
+  - 기존 final과 새 final의 52개 데이터 Parquet에서 task_index 외 모든 열이 동일하고, 원본 3단계 데이터와 비교해 수거 task도 전수 동일함을 확인했다.
+  - LeRobot 0.4.4 로더 계약 검사, 24개 Python 단위 테스트, Python 구문 검사, Final Unity 런타임·테스트 Roslyn 격리 컴파일을 통과했다. 마스킹 후 `pos_weight=74.92244397759103`은 변경되지 않았다.
+  - Unity 전체 EditMode 테스트는 코드 실패가 아니라 로컬 Unity 라이선스 미활성화로 실행할 수 없어 격리 컴파일로 대체했다.
+
+---
+
+## 📌 34단계: AAA 핵심 3단계 팀 공용 자동수집 씬
+
+### 사용자의 지시 프롬프트 원문
+
+> 그럼 나머지는 니가 다 수정하고 재검증까지 하고 2번 핵심단계 데이터 부족은 지금 codex나 클로드코드 이용해서 자동으로 수집될 수 있도록 스크립트랑 씬 하나 복사해서 거기서 하도록 해줘 씬 이름은 AAA로 만들어 팀원들도 써서 데이터 같이 모을 거니까 일단 그거부터 해
+
+> 승인 다 만들고 나면 내가 먼저 테스트 해보고 괜찮으면 공유 할 거야
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 기존 `FirstPersonVlmVlaRecording` 씬과 기존 데이터셋은 보존하고 독립 `AAA` 씬·전용 설정을 만든다.
+- 손님 생성·주문·조리 대기를 제거하고 본게임의 트레이 스택·음식 적재·ServingMat API로 1~16번 완성 트레이를 즉시 준비한다.
+- 매 편 Player를 배선대 앞 동일 위치와 정면 yaw·pitch로 복원하고 `a0/a1=0`을 강제한 상태에서 `LOOK_AT_ORDER_MONITOR → LOOK_AT_SERVING_TRAY → PICKUP_SERVING_TRAY`를 자동 시연한다.
+- 단계 라벨은 Unity 화면 중앙 기하 판정에서만 생성하며 `VLM_RESULT`와 주문 번호를 VLA 입력에 넣지 않는다. 픽업 성공은 번호 동일성 대조 없이 실제 손의 `ServingTray` 보유로만 판정한다.
+- 성공 에피소드는 `Accepted`, 실패·타임아웃은 `Rejected`로 분리하고 장치명·세션 경로와 CSV 결과를 남겨 팀원 결과가 충돌하지 않게 한다.
+
+### 🕒 [2026-08-13 13:22] - AAA 핵심 단계 자동수집 환경 구현
+
+- **변경 목적**: 최종 FSM 데이터에서 희소한 모니터 시선·트레이 시선·픽업 행동을 팀원이 같은 조건으로 반복 수집할 수 있게 한다.
+- **수정/추가된 파일**:
+  - [AAA.unity](file:///C:/mainproject/Assets/_Project/Scenes/AAA.unity) (신규)
+  - [AAACoreStageTeleopConfig.asset](file:///C:/mainproject/Assets/_Project/ScriptableObjects/AI/Teleop/AAACoreStageTeleopConfig.asset) (신규)
+  - [CoreStageAutoCollector.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Collection/CoreStageAutoCollector.cs) (신규)
+  - [ITeleopEpisodeLabelSource.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/ITeleopEpisodeLabelSource.cs) (신규)
+  - [TeleopEpisodeRecorder.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/TeleopEpisodeRecorder.cs) (수정)
+  - [ServingCounterManager.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/ServingCounterManager.cs) (수정)
+  - [DemoTrayPickupSmokeRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoTrayPickupSmokeRunner.cs) (미참조 컴파일 오류 파일 삭제)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - `AAA` Play 진입 시 기본 10편을 자동 실행하고 주문 번호는 1부터 16까지 순환하도록 구성했다.
+  - 모니터와 트레이가 각각 화면 중앙에서 3틱 안정화될 때만 다음 단계로 전이하며, 픽업 단계에서는 화면 중앙 유지 후 `a4=1`을 한 번 발화하고 복구 가능한 실패는 4틱 뒤 재시도한다.
+  - 140틱 내 실제 트레이를 들지 못하면 학습 제외 실패로 종료하고, 완료 디렉터리를 `AAA_CoreStageDataset/Accepted|Rejected/<장치명>/...`으로 분리한다.
+  - 기존 녹화 씬과 기존 final 데이터셋은 변경하지 않았고, AAA 씬 GUID·컴포넌트·전용 설정 연결 및 fileID 유일성을 검사했다.
+  - Unity 6000.3.19f1 Roslyn으로 Core·Assembly-CSharp·Final 런타임 전체를 격리 컴파일해 오류 0건을 확인했다. Unity 배치 PlayMode는 로컬 Editor 라이선스가 없어 실행하지 못했으므로 실제 10편 수집은 사용자 선행 테스트 대상으로 남겼다.
+
+---
+
+## 📌 35단계: AAA 최종 3단계 보존 변환 계약
+
+### 사용자의 지시 프롬프트 원문
+
+> 근데 궁금한게 , 오류만 고쳐도 AAA의 세 단계 라벨을 ACQUIRE_SERVING_TRAY 하나로 덮어쓰는 문제가 있습니다 이 문제가 왜 나는 거야? 쉽게 설명해
+
+> 어 그럼 잘 알도록 수정해
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- AAA 에피소드는 `instructionTemplateVersion=aaa_core_stage_pixel_en_v1`로 식별하고, 기존 픽업 이벤트 기반 픽셀 재라벨러보다 Unity가 직접 기록한 세 단계 정답을 우선한다.
+- 행동 프레임의 단계 순서가 `LOOK_AT_ORDER_MONITOR → LOOK_AT_SERVING_TRAY → PICKUP_SERVING_TRAY`와 정확히 일치하고 `VLM_RESULT`가 비어 있으며 annotation source가 Unity 자동수집기인지 검증한다. 하나라도 어긋나면 기존 대분류로 조용히 폴백하지 않고 변환을 실패시킨다.
+- 모니터 단계는 `look at order monitor`, 트레이 조준·픽업은 `acquire serving tray` 최종 지시문으로 저장하여 외부 주문번호 메모리 계약을 유지한다.
+- AAA 전용 출력은 최종 학습기가 요구하는 `unity_first_person_FSM_external_order_memory_pixel` robot type으로 생성한다. 기존 에피소드의 재라벨링 경로는 유지한다.
+
+### 🕒 [2026-08-13 13:50] - AAA 3단계 보존 변환 및 16편 실데이터 검증
+
+- **변경 목적**: AAA가 정확히 기록한 모니터 보기·트레이 보기·픽업 단계를 구형 변환기가 `ACQUIRE_SERVING_TRAY` 하나로 합치는 정보 손실을 방지한다.
+- **수정/추가된 파일**:
+  - [convert_to_lerobot_FSM.py](file:///C:/mainproject/vla_server/convert_to_lerobot_FSM.py) (수정)
+  - [test_convert_to_lerobot_FSM.py](file:///C:/mainproject/vla_server/test_convert_to_lerobot_FSM.py) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 존재하지 않는 레거시 카메라 상수·선별 함수 참조와 `screen_episode` 인자 불일치를 현재 변환기 계약에 맞게 수정해 시작 오류를 제거했다.
+  - AAA 단계·순서·빈 VLM 결과·annotation source를 fail-closed로 검사하고, 검증된 원본 단계를 깊은 복사 후 그대로 사용하도록 분기했다.
+  - 실제 16편을 dry-run한 결과 모니터 112프레임, 트레이 144프레임, 픽업 48프레임으로 원본 분포가 보존됐다.
+  - 16편·304 행동 프레임을 임시 LeRobot 데이터셋으로 실제 변환하고 최종 robot type 및 세 task 문자열을 LeRobot 0.4.4로 다시 로드해 검증했다.
+  - 관련 단위 테스트 13개, Python 구문 검사, `git diff --check`를 통과했다.
+
+---
+
+## 📌 36단계: AAA 팀 공용 176편 수집 배포
+
+### 사용자의 지시 프롬프트 원문
+
+> 그럼 지금 학습 데이터 수집 관련한 거 깃에 푸시까지 하자 제목은 260813 최민수, 내용은 알아서 넣고 어떻게 수집하면 되는지 프롬프트까지 만들어줘 팀원이 크로드 코드나 codex에 복붙하면 바로 데이터셋 수집되도록
+
+### 에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- 팀원 3명이 각각 유효 176편을 모아 총 528편을 확보하며, 주문 번호 1~16은 작업자마다 각각 11편으로 균형을 맞춘다.
+- `AAA` 씬의 기본 목표를 176편으로 바꾸고, 시도 횟수가 아니라 엄격한 manifest 검사를 통과한 성공 편수만 목표에 포함한다.
+- 픽업 실패, 무결성 실패, 드롭 프레임·드롭 틱은 자동으로 `Rejected`에 격리하고 같은 주문 번호를 다시 시도한다. 연속 5회 실패하면 무한 수집과 디스크 고갈을 막기 위해 중단한다.
+- 별도 Python 검증기는 SHA-256, 3단계 순서·프레임 수, a0/a1, a3 방향, a4 단일 발화, 중립 지시문, 번호 누수, terminal 손 점유까지 다시 검사한다.
+- Codex와 Claude Code가 공통으로 실행할 수 있는 복붙 프롬프트에 Git 브랜치 동기화, Unity Play, 최신 세션 검증, 결과 보고와 금지 사항을 명시한다.
+
+### 🕒 [2026-08-13 14:13] - AAA 팀 수집 자동 검수 및 실행 프롬프트 배포
+
+- **변경 목적**: 팀원별 176편의 핵심 3단계 데이터를 같은 조건과 품질 기준으로 수집하고, 오류 편이 학습 데이터에 섞이지 않도록 한다.
+- **수정/추가된 파일**:
+  - [AAA.unity](file:///C:/mainproject/Assets/_Project/Scenes/AAA.unity) (수정)
+  - [CoreStageAutoCollector.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Collection/CoreStageAutoCollector.cs) (수정)
+  - [validate_aaa_core_stage_collection.py](file:///C:/mainproject/vla_server/validate_aaa_core_stage_collection.py) (신규)
+  - [test_validate_aaa_core_stage_collection.py](file:///C:/mainproject/vla_server/test_validate_aaa_core_stage_collection.py) (신규)
+  - [AAA_CoreStage_Data_Collection_Prompt.md](file:///C:/mainproject/Docs/AAA_CoreStage_Data_Collection_Prompt.md) (신규)
+  - [prompts_Choiminsu.md](file:///C:/mainproject/prompts_Choiminsu.md) (수정)
+- **세부 변경점**:
+  - 기본 성공 목표를 176편으로 설정하고 실패 번호 재시도와 연속 5회 실패 차단을 추가했다.
+  - 저장된 manifest가 완전·학습 가능·무결하며 드롭 수가 0일 때만 `Accepted`로 이동하게 했다.
+  - 기존 정상 16편은 16/16 통과하고 드롭 틱 2개가 있던 과거 에피소드는 정확히 거부하는 독립 검증을 확인했다.
+  - 팀원용 프롬프트에 번호별 11편, 최신 세션 176편, 원본 보존 및 변환·업로드 금지 계약을 고정했다.

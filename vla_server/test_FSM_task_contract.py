@@ -4,14 +4,48 @@ from FSM_task_contract import (
     RESULT_CONFIRMED,
     RESULT_UNCLEAR,
     compose_fsm_task,
+    compose_final_serve_task,
     compose_pixel_task,
     compose_step_task,
     parse_fsm_task,
+    parse_final_serve_task,
     relabel_fsm_steps,
 )
 
 
 class FSMTaskContractTests(unittest.TestCase):
+    def test_final_serve_contract_hides_number_until_customer_search(self):
+        self.assertEqual(
+            compose_final_serve_task("LOOK_AT_ORDER_MONITOR"),
+            "look at order monitor TASK_STAGE=LOOK_AT_ORDER_MONITOR",
+        )
+        self.assertEqual(
+            compose_final_serve_task("LOOK_AT_SERVING_TRAY"),
+            "acquire serving tray TASK_STAGE=LOOK_AT_SERVING_TRAY",
+        )
+        search = compose_final_serve_task("SEARCH_CUSTOMER", 7)
+        self.assertEqual(search, "serve customer 7 TASK_STAGE=SEARCH_CUSTOMER")
+        self.assertEqual(parse_final_serve_task(search), ("SEARCH_CUSTOMER", 7))
+
+    def test_final_serve_contract_rejects_number_leak_and_missing_memory(self):
+        with self.assertRaises(ValueError):
+            compose_final_serve_task("LOOK_AT_ORDER_MONITOR", 7)
+        with self.assertRaises(ValueError):
+            compose_final_serve_task("SEARCH_CUSTOMER")
+        with self.assertRaises(ValueError):
+            parse_final_serve_task(
+                "serve customer 7 TASK_STAGE=LOOK_AT_ORDER_MONITOR"
+            )
+
+    def test_three_stage_tray_pickup_contract(self):
+        for stage in (
+            "LOOK_AT_ORDER_MONITOR",
+            "LOOK_AT_SERVING_TRAY",
+            "PICKUP_SERVING_TRAY",
+        ):
+            value = compose_fsm_task("serve customer 3", stage, RESULT_UNCLEAR)
+            self.assertEqual(parse_fsm_task(value)[1], stage)
+
     def test_compose_replaces_existing_suffix(self):
         value = compose_fsm_task(
             "serve customer 7 TASK_STAGE=SEARCH_CUSTOMER "

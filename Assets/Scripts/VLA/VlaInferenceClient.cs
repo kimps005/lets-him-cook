@@ -12,6 +12,43 @@ using UnityEngine;
 
 namespace Scripts.VLA
 {
+    /// <summary>VLA interact 상승 에지 한 번의 런타임 감사 정보다.</summary>
+    public readonly struct InteractionAuditEvent
+    {
+        public readonly int FireIndex;
+        public readonly string AuditGroup;
+        public readonly string Stage;
+        public readonly bool HeldTray;
+        public readonly string HeldItemName;
+        public readonly bool ActionSucceeded;
+        public readonly string FailureReason;
+        public readonly string Detail;
+        public readonly Vector3 ActorPosition;
+        public readonly float TargetDistanceMeters;
+
+        public InteractionAuditEvent(
+            int fireIndex,
+            string auditGroup,
+            string stage,
+            bool heldTray,
+            string heldItemName,
+            ActionResult result,
+            Vector3 actorPosition,
+            float targetDistanceMeters)
+        {
+            FireIndex = fireIndex;
+            AuditGroup = auditGroup;
+            Stage = stage;
+            HeldTray = heldTray;
+            HeldItemName = heldItemName ?? string.Empty;
+            ActionSucceeded = result.Success;
+            FailureReason = result.FailReason ?? string.Empty;
+            Detail = result.Detail ?? string.Empty;
+            ActorPosition = actorPosition;
+            TargetDistanceMeters = targetDistanceMeters;
+        }
+    }
+
     /// <summary>
     /// VLA 추론 클라이언트 골격 (ai_prd.md FR-5, §4.6 비동기 구조).
     /// 관측(프레임+5차원 상태+지시문)을 WebSocket으로 서버(vla_server/serve_xvla.py)에 보내고,
@@ -98,6 +135,18 @@ namespace Scripts.VLA
 
         /// <summary>a4(interact)가 상승 에지로 발화한 누적 횟수 — 평가 계측용(§5.4.2).</summary>
         public int InteractFireCount { get; private set; }
+
+        /// <summary>감사 테스트가 회차별 발화 상태를 수집하는 이벤트다.</summary>
+        public event Action<InteractionAuditEvent> InteractionAudited;
+
+        /// <summary>현재 감사 회차의 그룹명이다. 감사 러너가 설정하며 일반 실행에서는 비어 있다.</summary>
+        public string AuditGroup { get; set; } = string.Empty;
+
+        /// <summary>현재 감사 대상 위치다. 유효하지 않으면 거리를 -1로 기록한다.</summary>
+        public Vector3 AuditTargetPosition { get; set; }
+
+        /// <summary>감사 대상 위치가 설정됐는지 나타낸다.</summary>
+        public bool HasAuditTarget { get; set; }
 
         /// <summary>
         /// 타깃 탐색 단계에서 VLA의 이동·회전만 적용하고 interact는 잠근다.
@@ -530,8 +579,31 @@ namespace Scripts.VLA
             bool firing = action.interact >= 0.5f;
             if (!InteractionsSuspended && firing && !_prevInteractFiring)
             {
-                ExecuteFsmAwareInteraction();
                 InteractFireCount++;
+                PickupableItem heldBefore = _movement.HeldItem;
+                ServingTray heldTray = heldBefore != null
+                    ? heldBefore.GetComponent<ServingTray>()
+                    : null;
+                ActionResult result = ExecuteFsmAwareInteraction();
+                float targetDistance = HasAuditTarget
+                    ? Vector3.Distance(_movement.transform.position, AuditTargetPosition)
+                    : -1f;
+                var auditEvent = new InteractionAuditEvent(
+                    InteractFireCount,
+                    AuditGroup,
+                    _fsmBridge != null ? _fsmBridge.CurrentStage : string.Empty,
+                    heldTray != null,
+                    heldBefore != null ? heldBefore.name : string.Empty,
+                    result,
+                    _movement.transform.position,
+                    targetDistance);
+                Debug.Log(
+                    $"[VlaInferenceClient] INTERACT_AUDIT fire={auditEvent.FireIndex}, " +
+                    $"group={auditEvent.AuditGroup}, stage={auditEvent.Stage}, " +
+                    $"heldTray={auditEvent.HeldTray}, heldItem={auditEvent.HeldItemName}, " +
+                    $"success={auditEvent.ActionSucceeded}, reason={auditEvent.FailureReason}, " +
+                    $"distance={auditEvent.TargetDistanceMeters:F2}m");
+                InteractionAudited?.Invoke(auditEvent);
             }
             _prevInteractFiring = firing;
         }

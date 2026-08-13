@@ -3195,3 +3195,33 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 재학습 데이터셋은 최소한 다음 에피소드를 포함해야 함: 빈 트레이 탐색 양성/음성, 3m 지점에서 최종 접근, 픽업 interact 직전·직후, 반납 스테이션을 다양한 각도·거리·가림 상태에서 인식, 0.5/1/1.25/2m 지점에서 반납 interact, 반납 성공 후 정지 상태, 실패 후 재탐색·재접근 회복 시퀀스
   - 특히 현재 실패 비중이 반납 스테이션 인식에 있으므로 `RETURN_TRAY`, `RECHECK_TRAY_STATION`, `TARGET_UNCLEAR`, 회전 중단, interact 성공 프레임을 명시적으로 라벨링해야 함
   - 현재 테스트에 사용한 모델은 `TeamMechu/xvla-FSM-serve-tray`이며, `serve_xvla_FSM.py`에서 실행한 X-VLA 기반 FSM 파인튜닝 체크포인트다. 일반 베이스 모델 `lerobot/xvla-base`가 아닌 트레이 수거·반납 전용 체크포인트다.
+
+### 🕒 [2026-08-12 15:08] - 트레이 수거 interact 감사 10회 실행 및 원인 보고
+
+- **변경 목적**: 트레이가 없는 위치 5회와 트레이가 있는 위치 5회를 동일한 수거·반납 흐름으로 실행하고, VLA interact 발화와 실제 FSM 상호작용 성공을 분리해 검증
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [TrayInteractionAuditPolicy.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/TrayInteractionAuditPolicy.cs) (신규)
+  - [TrayInteractionAuditPolicyTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/TrayInteractionAuditPolicyTests.cs) (신규)
+  - [DemoTrayCollectionSmokeRunner.cs](file:///C:/mainproject/Assets/Editor/DemoServeLauncher.cs) (수정)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정)
+  - [TrayCollectionInteractionAuditReport.md](file:///C:/mainproject/Docs/TrayCollectionInteractionAuditReport.md) (신규)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - 10회 실행 결과: 픽업 0/10, 반납 0/10, `TrayStation` 편입 0/10
+  - 트레이 없음 1~4회차에서 VLA interact 발화 67회가 발생했으나 모두 `heldTray=False`, `unknown_action`으로 FSM에서 거부됨
+  - 트레이 없음 5회차와 트레이 있음 6~10회차는 3m 접근 단계에서 `tray_approach_failed`로 종료되어 VLA 픽업·반납 단계에 도달하지 못함
+  - 실행 후 집계 조건을 `tray_absent && !heldTray`로 보정해 `RECHECK_EMPTY_TRAY` 단계의 오탐 발화도 기록하도록 수정
+  - 픽업·반납 성능을 판단하기 전에 3m 접근점의 NavMesh 샘플링 및 경로 연결성 진단이 선행되어야 한다는 결론을 보고서에 기록
+
+### 🕒 [2026-08-12 14:35] - 트레이 수거·반납 스모크 테스트 팀 공유 보고서 작성
+
+- **변경 목적**: 트레이 수거 테스트의 실행 횟수, 성공·실패 통계, 실패 원인, 실행 구조와 재학습 데이터 요구사항을 팀원에게 공유
+- **수정/추가된 파일**:
+  - [TrayCollectionSmokeTestReport.md](file:///C:/mainproject/docs/TrayCollectionSmokeTestReport.md) (신규)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - 최종 2m 조건 10회 실행 결과를 성공 8회, 실패 2회, 성공률 80%로 정리
+  - 1.25m와 2m 비교 결과 및 반납 스테이션 재인식 실패 패턴을 기록
+  - NavMesh 선행 접근, 자동 조준, FSM 전이, VLA interact, 코드 성공 판정의 역할을 분리해 문서화
+  - 타임아웃·재시도 설정과 재학습에 필요한 반납 스테이션·interact·실패 복구 샘플 요구사항을 정리

@@ -35,6 +35,29 @@ namespace Editor
             }
         }
 
+        [MenuItem(MENU_ROOT + "트레이 수거 interact 감사 10회", priority = 7)]
+        private static void StartTrayCollectionAudit()
+        {
+            DemoServeDirector director = AssembleDirector(false, false, out _);
+            if (director == null)
+            {
+                return;
+            }
+            if (director.IsDemoRunning)
+            {
+                director.StopDemo();
+            }
+            director.StartTrayCollectionAudit(
+                10,
+                5,
+                result => Debug.Log(
+                    $"[TrayCollectionAudit] episode={result.episode}, group={result.group}, " +
+                    $"pickup={result.pickupConfirmed}, return={result.returnConfirmed}, " +
+                    $"fires={result.interactFires}, heldTrayFires={result.heldTrayFires}, " +
+                    $"falsePositive={result.falsePositiveFires}, detail={result.detail}"),
+                summary => Debug.Log(summary));
+        }
+
         [MenuItem(MENU_ROOT + "리허설 배치 시작", priority = 2)]
         private static void StartRehearsal() =>
             StartRehearsalCore(v2Oracle: false, v2Vlm: false, cycles: 50, modelPickup: false);

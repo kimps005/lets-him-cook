@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using Gameplay;
+using AI.Teleop.Core;
 using Scripts.Camera;
 using Scripts.VLA;
 using Unity.AI.Navigation;
@@ -142,6 +143,8 @@ namespace Scripts.ServeMode.Demo
         [Header("빈 트레이 VLM 수거")]
         [Tooltip("빈 트레이 탐색부터 반납까지의 제한 시간(초).")]
         [SerializeField] private float _collectTimeoutSeconds = 60f;
+        [SerializeField] private float _collectApproachDistanceMeters = 3f;
+        [SerializeField] private float _collectReturnApproachDistanceMeters = 2f;
 
         [Tooltip("수거용 VLA 서버 연결 대기 시간(초).")]
         [SerializeField] private float _vlaConnectTimeoutSeconds = 10f;
@@ -219,6 +222,91 @@ namespace Scripts.ServeMode.Demo
             new List<ServingTray>();
 
         public bool IsDemoRunning => _loop != null;
+
+        private void StartTrayCollectionAuditInternal(int totalEpisodes, int trayAbsentEpisodes,
+            Action<TrayCollectionAuditResult> onEpisode, Action<string> onComplete)
+        {
+            if (_loop != null)
+            {
+                Debug.LogWarning("[TrayCollectionAudit] 이미 다른 데모 실행 중입니다.");
+                return;
+            }
+            _loop = StartCoroutine(RunTrayCollectionAudit(
+                totalEpisodes, trayAbsentEpisodes, onEpisode, onComplete));
+        }
+
+        private IEnumerator RunTrayCollectionAudit(int totalEpisodes, int trayAbsentEpisodes,
+            Action<TrayCollectionAuditResult> onEpisode, Action<string> onComplete)
+        {
+            if (!EnsureReady())
+            {
+                _loop = null;
+                onComplete?.Invoke("setup_failed");
+                yield break;
+            }
+
+            int success = 0;
+            int falsePositive = 0;
+            for (int index = 0; index < totalEpisodes; index++)
+            {
+                _seatGuard.FillCollectibleEmptyTrays(_collectibleTrayBuffer);
+                ServingTray tray = _collectibleTrayBuffer.Count > 0
+                    ? _collectibleTrayBuffer[0]
+                    : null;
+                bool absent = index < trayAbsentEpisodes;
+                string group = absent ? "tray_absent" : "tray_present";
+                Vector3 target = tray != null
+                    ? tray.transform.position + (absent ? Vector3.right * 4f : Vector3.zero)
+                    : _trayStation.transform.position + Vector3.right * 4f;
+                TrayCollectionAuditResult result = default;
+                yield return CollectEmptyTrayCycle(tray, target, group, r => result = r);
+                result.episode = index + 1;
+                result.group = group;
+                result.trayExpected = !absent;
+                success += result.returnConfirmed ? 1 : 0;
+                falsePositive += result.falsePositiveFires;
+                onEpisode?.Invoke(result);
+                Debug.Log($"[TrayCollectionAudit] {index + 1}/{totalEpisodes} group={group}, " +
+                    $"pickup={result.pickupConfirmed}, return={result.returnConfirmed}, " +
+                    $"fires={result.interactFires}, heldTrayFires={result.heldTrayFires}, " +
+                    $"falsePositive={result.falsePositiveFires}, detail={result.detail}");
+                yield return null;
+            }
+            string summary = $"[TrayCollectionAudit] 완료 — total={totalEpisodes}, " +
+                $"returnSuccess={success}, falsePositiveFires={falsePositive}";
+            Debug.Log(summary);
+            _loop = null;
+            onComplete?.Invoke(summary);
+        }
+
+        /// <summary>트레이 수거 interact 감사 한 회차의 결과다.</summary>
+        [Serializable]
+        public struct TrayCollectionAuditResult
+        {
+            public int episode;
+            public string group;
+            public bool trayExpected;
+            public int interactFires;
+            public int heldTrayFires;
+            public int falsePositiveFires;
+            public bool pickupConfirmed;
+            public bool returnConfirmed;
+            public string detail;
+        }
+
+        /// <summary>트레이 있음 5회·트레이 없음 5회의 감사 실행을 시작한다.</summary>
+        public void StartTrayCollectionAudit(int totalEpisodes, int trayAbsentEpisodes,
+            Action<TrayCollectionAuditResult> onEpisode, Action<string> onComplete)
+        {
+            if (_loop != null)
+            {
+                Debug.LogWarning("[TrayCollectionAudit] 이미 다른 데모 실행 중입니다.");
+                return;
+            }
+
+            _loop = StartCoroutine(RunTrayCollectionAudit(
+                totalEpisodes, trayAbsentEpisodes, onEpisode, onComplete));
+        }
 
         private void Awake()
         {
@@ -614,9 +702,22 @@ namespace Scripts.ServeMode.Demo
         /// </summary>
         private IEnumerator CollectEmptyTrayCycle(ServingTray dispatchedTray)
         {
+            Vector3 target = dispatchedTray != null
+                ? dispatchedTray.transform.position
+                : _movement.transform.position + _movement.transform.forward * 3f;
+            yield return CollectEmptyTrayCycle(
+                dispatchedTray, target, "tray_present", null);
+        }
+
+        private IEnumerator CollectEmptyTrayCycle(
+            ServingTray dispatchedTray,
+            Vector3 observationTarget,
+            string auditGroup,
+            Action<TrayCollectionAuditResult> onDone)
+        {
             _seatGuard.FillCollectibleEmptyTrays(_collectibleTrayBuffer);
             var eligibleTrays = new HashSet<ServingTray>(_collectibleTrayBuffer);
-            if (dispatchedTray == null || !eligibleTrays.Contains(dispatchedTray))
+            if (dispatchedTray != null && !eligibleTrays.Contains(dispatchedTray))
             {
                 yield break;
             }
@@ -631,10 +732,54 @@ namespace Scripts.ServeMode.Demo
                 yield break;
             }
 
+            bool approachedTray = false;
+            bool approachedStation = false;
+            bool pickupConfirmed = false;
+            bool returnConfirmed = false;
+            int firesBefore = 0;
+            int heldTrayFires = 0;
+            int falsePositiveFires = 0;
+            void OnAuditInteraction(InteractionAuditEvent audit)
+            {
+                if (audit.HeldTray)
+                {
+                    heldTrayFires++;
+                }
+                // 트레이가 없는 조건에서는 FSM 단계와 관계없이 손에 트레이가 없는 interact 발화를 오탐으로 집계한다.
+                // VLA가 RECHECK_EMPTY_TRAY에서도 interact를 출력할 수 있으므로 APPROACH 단계만 검사하면 누락된다.
+                if (audit.AuditGroup == "tray_absent" && !audit.HeldTray)
+                {
+                    falsePositiveFires++;
+                }
+            }
+
+            _policy.AuditGroup = auditGroup;
+            _policy.AuditTargetPosition = observationTarget;
+            _policy.HasAuditTarget = true;
+            _policy.InteractionAudited += OnAuditInteraction;
+
+            // 모든 회차가 같은 관측 계약을 사용하도록 먼저 3m 지점까지 NavMesh로 이동한다.
+            Vector3 trayApproach = ResolveApproachPosition(observationTarget, _collectApproachDistanceMeters);
+            bool trayArrived = false;
+            yield return NavigateTo(trayApproach, ok => trayArrived = ok);
+            if (!trayArrived)
+            {
+                onDone?.Invoke(new TrayCollectionAuditResult
+                {
+                    group = auditGroup,
+                    trayExpected = dispatchedTray != null,
+                    detail = "tray_approach_failed"
+                });
+                _policy.InteractionAudited -= OnAuditInteraction;
+                yield break;
+            }
+            FaceTowardHorizontal(observationTarget);
+            AimCameraAtTarget(observationTarget);
+            approachedTray = true;
+
             _movement.DebugControlSuppressed = true;
             ServingTray pickedTray = null;
             string endReason = "timeout";
-            int firesBefore = 0;
             try
             {
                 _policy.StartInference();
@@ -670,11 +815,34 @@ namespace Scripts.ServeMode.Demo
                         endReason = "wrong_or_loaded_tray";
                         break;
                     }
-                    if (pickedTray == null && heldTrayIsEmpty)
+                if (pickedTray == null && heldTrayIsEmpty)
+                {
+                    pickedTray = heldTray;
+                    pickupConfirmed = true;
+                    Debug.Log($"[DemoServeDirector] VLM 빈 트레이 픽업 확인 — {pickedTray.name}");
+                }
+
+                if (pickedTray != null && !approachedStation && _trayStation != null)
+                {
+                    _policy.ActionsSuspended = true;
+                    _policy.InteractionsSuspended = true;
+                    Vector3 stationApproach = ResolveApproachPosition(
+                        _trayStation.transform.position, _collectReturnApproachDistanceMeters);
+                    bool stationArrived = false;
+                    yield return NavigateTo(stationApproach, ok => stationArrived = ok);
+                    if (!stationArrived)
                     {
-                        pickedTray = heldTray;
-                        Debug.Log($"[DemoServeDirector] VLM 빈 트레이 픽업 확인 — {pickedTray.name}");
+                        endReason = "return_approach_failed";
+                        break;
                     }
+                    FaceTowardHorizontal(_trayStation.transform.position);
+                    AimCameraAtTarget(_trayStation.transform.position);
+                    _policy.InteractionsSuspended = false;
+                    _policy.ActionsSuspended = false;
+                    approachedStation = true;
+                    Debug.Log(
+                        $"[TrayCollectionAudit] 반납 스테이션 2m 선행 접근 완료 — group={auditGroup}");
+                }
 
                     _fsmDriver.Tick(heldTray != null, heldTrayIsEmpty);
 
@@ -688,6 +856,7 @@ namespace Scripts.ServeMode.Demo
                         pickedTray.transform.IsChildOf(_trayStation.transform))
                     {
                         endReason = "success";
+                        returnConfirmed = true;
                         break;
                     }
                     yield return null;
@@ -700,6 +869,9 @@ namespace Scripts.ServeMode.Demo
                     $"발화={_policy.InteractFireCount - firesBefore}회, " +
                     $"FSM=\"{_fsmDriver.CurrentInstruction}\", " +
                     $"VLM=\"{_fsmDriver.LastVlmStatus}\"");
+                _policy.InteractionAudited -= OnAuditInteraction;
+                _policy.AuditGroup = string.Empty;
+                _policy.HasAuditTarget = false;
                 _fsmDriver.EndRollout();
                 if (_policy.IsRunning)
                 {
@@ -711,6 +883,17 @@ namespace Scripts.ServeMode.Demo
                 {
                     ReturnStaleHeldItem();
                 }
+                onDone?.Invoke(new TrayCollectionAuditResult
+                {
+                    group = auditGroup,
+                    trayExpected = dispatchedTray != null,
+                    interactFires = _policy.InteractFireCount - firesBefore,
+                    heldTrayFires = heldTrayFires,
+                    falsePositiveFires = falsePositiveFires,
+                    pickupConfirmed = pickupConfirmed,
+                    returnConfirmed = returnConfirmed,
+                    detail = endReason + (approachedTray && approachedStation ? "_after_navmesh" : string.Empty)
+                });
             }
         }
 
@@ -1694,6 +1877,7 @@ namespace Scripts.ServeMode.Demo
             // 목적지를 홀 메시 위로 스냅한다 — 홀 전용 베이크라 홀 밖 목적지는 여기서 걸러진다.
             if (!TrySampleOnNavMesh(destination, out Vector3 goal, HALL_AREA_MASK))
             {
+                Debug.LogWarning($"[TrayNavAudit] goal_sample_failed destination={destination:F2}, areaMask={HALL_AREA_MASK}");
                 Debug.LogWarning($"[DemoServeDirector] 목적지 {destination:F1} 근처에 NavMesh가 없습니다.");
                 onDone(false);
                 yield break;
@@ -1726,6 +1910,7 @@ namespace Scripts.ServeMode.Demo
                         _path.corners.Length < 2)
                     {
                         _movement.SetMoveInput(Vector2.zero);
+                        Debug.LogWarning($"[TrayNavAudit] path_failed from={rig.position:F2}, goal={goal:F2}, status={_path.status}, corners={_path.corners.Length}");
                         Debug.LogWarning("[DemoServeDirector] NavMesh 경로 계산 실패.");
                         onDone(false);
                         yield break;
@@ -1773,6 +1958,30 @@ namespace Scripts.ServeMode.Demo
         /// 지점을 NavMesh 위로 스냅한다. <paramref name="areaMask"/>가 어떤 영역을 인정할지 정한다 —
         /// 목적지·후보 지점은 <see cref="HALL_AREA_MASK"/>(홀만), 출발점은 <c>NavMesh.AllAreas</c>.
         /// </summary>
+        private Vector3 ResolveApproachPosition(Vector3 target, float distanceMeters)
+        {
+            Vector3 away = _movement.transform.position - target;
+            away.y = 0f;
+            if (away.sqrMagnitude < 0.001f) away = Vector3.back;
+            away.Normalize();
+            Vector3 candidate = target + away * distanceMeters;
+            bool sampled = TrySampleOnNavMesh(candidate, out Vector3 snapped, HALL_AREA_MASK);
+            Vector3 resolved = sampled ? snapped : candidate;
+            Debug.Log($"[TrayNavAudit] approach target={target:F2}, current={_movement.transform.position:F2}, candidate={candidate:F2}, sampled={sampled}, resolved={resolved:F2}, distance={distanceMeters:F1}");
+            return resolved;
+        }
+
+        private void AimCameraAtTarget(Vector3 target)
+        {
+            if (_cameraRig == null || _hintCamera == null) return;
+            Vector3 toTarget = target + Vector3.up * TRAY_AIM_HEIGHT - _hintCamera.transform.position;
+            float desiredPitch = -Mathf.Atan2(toTarget.y,
+                new Vector2(toTarget.x, toTarget.z).magnitude) * Mathf.Rad2Deg;
+            _cameraRig.ExternalPitchControl = true;
+            _cameraRig.ApplyPitchDelta(desiredPitch - _cameraRig.PitchDegrees);
+            Debug.Log($"[TrayCollectionAudit] AI 카메라 조준 — target={target:F2}");
+        }
+
         private static bool TrySampleOnNavMesh(Vector3 position, out Vector3 sampled, int areaMask)
         {
             if (NavMesh.SamplePosition(position, out NavMeshHit hit, 2f, areaMask))

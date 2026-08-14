@@ -94,7 +94,8 @@ def tts():
     import tts_service as T
 
     engine = load_text_to_speech("/opt/supertonic/assets/onnx", False)
-    style = load_voice_style(["/opt/supertonic/assets/voice_styles/F2.json"], verbose=False)
+    # F1 전환 (2026-08-14 사용자 청음 비교) — 로컬 폴백 wav도 같은 날 F1로 재합성
+    style = load_voice_style(["/opt/supertonic/assets/voice_styles/F1.json"], verbose=False)
     # total_step 8→6: 확산 스텝은 품질↔속도 선형 트레이드오프 (4단계 검토).
     # 짧은 대사 청감 차이가 미미한 구간이라 지연 단축 우선 — 품질 이슈 시 8로 복귀
     return T.create_app(engine, style, total_step=6, speed=1.05)

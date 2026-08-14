@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using UnityEngine;
 
 namespace AI.Voice
@@ -19,6 +20,14 @@ namespace AI.Voice
         [SerializeField] private bool _enableDebugHotkeys = true;
         [SerializeField] private string _debugSpeakText = "삼 번 손님, 주문하신 메뉴 나왔습니다. 잠시만 기다려 주세요.";
 
+        [Header("응답 대기 템포")]
+        [Tooltip("맞장구 시작 지연(초) — 사람 반응 속도를 흉내내 기계적 즉답감을 없앤다")]
+        [SerializeField] private float _ackDelaySeconds = 0.3f;
+        [Tooltip("재생 큐가 빈 채 이 시간(초)이 지나면 틈새 필러로 침묵을 메운다")]
+        [SerializeField] private float _gapGraceSeconds = 0.45f;
+        [Tooltip("응답 1건을 기다리는 동안 틈새 필러 최대 재생 횟수")]
+        [SerializeField] private int _maxGapFillers = 2;
+
         /// <summary>STT 인식 텍스트(숫자 정규화 적용 후). 메인 스레드에서 호출된다.</summary>
         public event Action<string> TranscriptReceived;
 
@@ -28,6 +37,11 @@ namespace AI.Voice
         private TtsAudioPlayer _player;
         private VoiceFallbackPlayer _fallback;
         private QwenDialogueClient _dialogue; // 선택적 — 없으면 STT는 이벤트 중계만 한다
+
+        // 틈새 필러 상태 — 맞장구가 끝났는데 응답 오디오가 아직 안 온 침묵 구간 감시
+        private bool _awaitingReply;
+        private float _gapSilenceSeconds;
+        private int _gapFillersPlayed;
 
         private void Awake()
         {
@@ -62,6 +76,7 @@ namespace AI.Voice
             _stt.OnTranscript += HandleTranscript;
             _stt.OnError += HandleVoiceError;
             _tts.OnAudioChunk += _player.EnqueueSamples;
+            _tts.OnAudioChunk += HandleReplyChunkArrived;
             _tts.OnError += HandleVoiceError;
             if (_dialogue != null)
             {
@@ -80,6 +95,7 @@ namespace AI.Voice
             _stt.OnTranscript -= HandleTranscript;
             _stt.OnError -= HandleVoiceError;
             _tts.OnAudioChunk -= _player.EnqueueSamples;
+            _tts.OnAudioChunk -= HandleReplyChunkArrived;
             _tts.OnError -= HandleVoiceError;
             if (_dialogue != null)
             {
@@ -96,6 +112,8 @@ namespace AI.Voice
 
         private void Update()
         {
+            WatchReplyGap();
+
             if (!_enableDebugHotkeys)
             {
                 return;
@@ -111,12 +129,50 @@ namespace AI.Voice
             }
         }
 
+        /// <summary>
+        /// 틈새 필러 감시 — 맞장구는 끝났는데 응답 오디오가 아직 안 왔을 때의 침묵을
+        /// "음…" 류 필러로 메운다. _gapGraceSeconds가 맞장구 지연(_ackDelaySeconds)보다
+        /// 커야 맞장구 시작 전에 필러가 끼어들지 않는다.
+        /// </summary>
+        private void WatchReplyGap()
+        {
+            if (!_awaitingReply || _player.IsSpeaking)
+            {
+                _gapSilenceSeconds = 0f;
+                return;
+            }
+            _gapSilenceSeconds += Time.deltaTime;
+            if (_gapSilenceSeconds < _gapGraceSeconds || _gapFillersPlayed >= _maxGapFillers)
+            {
+                return;
+            }
+            _fallback.PlayFiller();
+            _gapFillersPlayed++;
+            _gapSilenceSeconds = 0f;
+        }
+
         private void HandleMicCaptured(float[] samples, int sampleRate)
         {
-            // 즉답 맞장구 — 인식·응답이 도는 수 초를 체감 0초로 만든다.
+            // 즉답 맞장구 — 인식·응답이 도는 수 초를 체감 0초로 만든다. 단 사람 반응
+            // 속도만큼(_ackDelaySeconds) 늦춰 기계적 즉답감을 없앤다 (템포 보정).
             // 진짜 응답 오디오는 같은 재생 큐의 뒤에 자연히 이어진다.
-            _fallback.PlayAck();
+            StartCoroutine(PlayAckAfterDelay());
+            _awaitingReply = _dialogue != null; // 응답이 올 예정일 때만 틈새 감시
+            _gapSilenceSeconds = 0f;
+            _gapFillersPlayed = 0;
             _stt.SendAudio(samples, sampleRate);
+        }
+
+        private IEnumerator PlayAckAfterDelay()
+        {
+            yield return new WaitForSeconds(_ackDelaySeconds);
+            _fallback.PlayAck();
+        }
+
+        private void HandleReplyChunkArrived(float[] samples, int sampleRate)
+        {
+            // 응답 오디오 첫 도달 — 이후 침묵은 문장 사이 간격이므로 필러를 끼우지 않는다
+            _awaitingReply = false;
         }
 
         private void HandleTranscript(string text)
@@ -132,7 +188,9 @@ namespace AI.Voice
 
         private void HandleVoiceError(string reason)
         {
-            // ADR-3: 침묵 대신 폴백 대사 — 원인은 로그로만 노출
+            // ADR-3: 침묵 대신 폴백 대사 — 원인은 로그로만 노출.
+            // 오류 대사가 응답을 대신하므로 틈새 필러 감시도 함께 끝낸다.
+            _awaitingReply = false;
             Debug.LogWarning($"[AiVoiceRig] 음성 서버 오류: {reason}");
             _fallback.PlayError();
         }

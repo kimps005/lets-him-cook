@@ -940,3 +940,38 @@
 - **변경 목적**: 18단계 논의(민수 안 평가·하이브리드 권고·끝-끝 실측)를 팀원이 이어받을 수 있도록 단일 문서화.
 - **수정/추가된 파일**: [HANDOFF_customer_search.md](file:///C:/mainproject/HANDOFF_customer_search.md) (신규)
 - **세부 변경점**: 결론 요약 / 거리별 배지 가독성 사다리(실측) / 민수 안 기각 논리(재논의 방지) / 하이브리드 흐름 / 다음 사람 할 일(VLM 원거리 검출 스모크 → 통과 시 구현, 불통과 시 순회 단독안) / 진단 도구 사용법·함정 3개.
+
+### 🕒 [2026-08-14 10:32] - 핑퐁 A·B·C 실기동 통과 + Ack 맞장구 7종 확장 (3→10종)
+- **변경 목적**: ① 핑퐁 단축 A·B·C의 Unity 실기동 사용자 확인 완료("훨씬 빨라졌어") ② 맞장구 멘트 다양성 부족 피드백 → 내용 중립 Ack 7종 추가 (로컬 합성이라 Modal 비용 0)
+- **수정/추가된 파일**:
+  - Assets/_Project/Audio/AiVoiceFallback/Ack{GotIt,Understood,YesYes,Heard,HoldOn,RightAway,OnIt}.wav + .meta (신규 7종) — 로컬 Supertonic F2 합성(step 8·speed 1.05, 기존 3종과 동일 설정), 각 1.2~1.7초
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — _ackClips 3→10종 배선
+- **세부 변경점**:
+  - 멘트: "넵!" / "네, 알겠습니다!" / "아, 네네!" / "넵, 들었어요!" / "어, 잠깐만요!" / "네에, 금방요!" / "바로바로 할게요!" — 명령 내용을 모르는 시점에 재생되므로 특정 행동 전제 문구 배제
+  - .meta는 uuid4 신규 GUID로 직접 생성(기존 AckYesBoss.wav.meta 임포트 설정 복제) — 프리팹 배선과 GUID 일치, 에디터 포커스 시 자동 임포트
+  - 코드 수정 0건 (Ack 랜덤 선택은 기존 배열 기반 로직 그대로)
+  - **운영 실측 메모**: Qwen 콜드 스타트 230~250초(L40S, 볼륨 캐시). Modal 과금은 토큰이 아니라 컨테이너 가동 시간 — 3종 웜 유지 시 시간당 약 $4(L40S ~$2 주범). keep-warm은 테스트 시에만 켤 것. 크레딧 $13.54 잔여, Workspace 지출 한도 $25 중 $8.54 잔여(크레딧보다 먼저 걸림)
+
+### 🕒 [2026-08-14 10:55] - 응답 대기 템포 보정 (맞장구 지연 시작 + 틈새 필러)
+- **변경 목적**: 사용자 피드백 "맞장구는 말하자마자 바로 나오는데 진짜 응답은 2~3초 뒤라 어색하다" — 원인은 지연이 아니라 템포(기계적 즉답 + 맞장구 종료 후 ~2초 완전 침묵의 대비). 침묵 구간을 사람 대화 패턴("넵! … 음… 그러니까… → 응답")으로 메운다.
+- **수정/추가된 파일**:
+  - [AiVoiceRig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/AiVoiceRig.cs) (수정) — ① 맞장구를 `_ackDelaySeconds`(기본 0.3초) 늦춰 시작(사람 반응 속도 흉내) ② `WatchReplyGap`: 응답 대기 중 재생 큐가 `_gapGraceSeconds`(0.45초) 이상 비면 틈새 필러 재생, `_maxGapFillers`(2회) 상한. 응답 첫 오디오 청크 도달·서버 오류 시 감시 종료
+  - Assets/_Project/Audio/AiVoiceFallback/Filler{Hmm,LetsSee,Thinking}.wav + .meta (신규 3종) — "음…"/"어… 그러니까…"/"음… 그게…" 생각 소리, 로컬 Supertonic F2 합성
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — _fillerClips 1→4종 (생각 소리 3종을 앞순서로)
+- **세부 변경점**:
+  - 새 카테고리를 만들지 않고 기존 `_fillerClips`(지연 은폐용)를 틈새 필러로 재사용 — 용도가 동일하므로 VoiceFallbackPlayer·TtsAudioPlayer는 무수정 (기존 `IsSpeaking`·`PlayFiller()` 소비만)
+  - 침묵 유예 0.45초는 맞장구 지연 0.3초보다 커야 한다는 제약을 주석으로 명시(맞장구 시작 전 필러 선점 방지)
+  - 대화 컴포넌트가 없으면(`_dialogue == null`) 응답이 올 수 없으므로 틈새 감시 비활성 — 프리팹 부분 배포 호환 유지
+  - 검증: Voice 스크립트 8종 Unity 내장 Roslyn 컴파일 EXIT=0. **[11:10 갱신] Unity 실기동 사용자 확인 통과 — "자연스러워졌어"** (Ack 10종·틈새 필러·0.3초 지연 시작 전부 실전 검증 완료)
+
+### 🕒 [2026-08-14 11:40] - 손님 대사 오배선 수정 + 보이스 F2→F1 전환
+- **변경 목적**: ① 잡담 테스트 중 AI가 "제가 주문 안 했는데요?" 등 손님 시점 대사를 말하는 결함 — 원인은 1차 구축 때 이관한 Supertonic 검토 샘플 15종(손님 대사 데모) 중 09_wrong_confused(오류 대사)·04_wait_polite(필러 4번)가 프리팹에 배선돼 있던 것. 가드레일 기각/서버 오류/필러 라운드로빈 4번째에서 재생됨 ② 10보이스 청음 비교 후 사용자 F1 선택.
+- **수정/추가된 파일**:
+  - Assets/_Project/Audio/AiVoiceFallback/Error{Misheard,Blank}.wav + .meta (신규 2종) — 알바 페르소나 오류 대사("앗, 죄송해요! 잘 못 들었어요…" / "어… 죄송해요, 지금 머리가 하얘졌어요…"), F1 합성
+  - Assets/_Project/Audio/AiVoiceFallback/Ack 10종·Filler 3종 (덮어쓰기) — F1 재합성. 파일명·GUID 보존으로 프리팹 배선 무수정. 기존 Ack 3종 원문은 미기록이라 파일명 의미로 재작성("네, 사장님!"/"확인해볼게요!"/"잠시만요!")
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — _errorClips를 09_wrong_confused→신규 2종으로 교체, _fillerClips에서 04_wait_polite 제거(생각 소리 3종만 유지)
+  - [modal_serve_voice.py](file:///C:/mainproject/vla_server/modal_serve_voice.py) (수정) — TTS 보이스 스타일 F2.json→F1.json, Modal 재배포(이미지 캐시로 3.7초, URL 불변). 재배포 후 TTS 왕복 정상 확인
+- **세부 변경점**:
+  - 손님 대사 샘플 15종은 삭제하지 않고 배선만 해제 (STT 인식 테스트 자산, 삭제는 별도 결정)
+  - 코드 수정 0건 — wav 자산·프리팹·서버 설정 1줄
+  - Unity 실기동(F1 음색·오류 대사 확인) 사용자 확인 대기

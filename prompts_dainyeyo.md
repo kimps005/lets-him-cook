@@ -975,3 +975,39 @@
   - 손님 대사 샘플 15종은 삭제하지 않고 배선만 해제 (STT 인식 테스트 자산, 삭제는 별도 결정)
   - 코드 수정 0건 — wav 자산·프리팹·서버 설정 1줄
   - Unity 실기동(F1 음색·오류 대사 확인) 사용자 확인 대기
+
+---
+
+## 📌 13단계: 음성 4단계 ② — 서빙 파이프라인 연결 (VoiceServeBridge)
+
+### 지시 프롬프트 원문
+1. "이거 그러면 나중에 모델하고 연결하게 되면 쟤가 말을 다 끝내면 행동을 시작하는 거지?" → (병렬 설계 설명)
+2. "4단계 ② 설계안 잡아줘 지금 재학습중이라 모델 로직이 어떻게 바뀔지 잘 모르겠는데 일단 현재는 이런 상태야 (7구간 하이브리드 표) 일단 저기에 맞춰서 브랜치 새로 파서 테스트를 해볼까?"
+3. (설계 컨펌: 키워드 파서 시작 + 씬 무수정 런타임 부착) "커밋은 다 했고 ai-voice-serve로 브랜치 팠어 작업 진행해줘"
+
+### 기술적 해결책 및 ADR 요약
+
+**정찰 결과가 설계를 결정**: 하이브리드 7구간의 루트는 `DemoServeDirector`(Assets\Scripts\ServeMode\Demo), 단일 사이클 공개 API는 `RunOneCycle(timeout, onDone)`+`DemoCycleResult`. 번호 N을 외부 주입하는 API는 없고 파이프라인이 배선대 트레이에서 스스로 읽는다 → 음성 번호의 역할은 "주입"이 아니라 **"배선대 대조"**(§4.9 보류+재확인과 정합).
+
+**ADR-1 — 말·행동 병렬 발차.** 행동은 STT 완료 즉시 RunOneCycle 발차(Qwen 판단도 안 기다림), 복명복창은 Qwen이 병렬 생성. 보류·바쁨처럼 행동이 없는 경우만 브리지가 안내 발화를 책임지고 Qwen 질의를 생략(TryHandleTranscript→true) — "가져다드릴게요"와 "없는데요"의 모순 발화 방지.
+
+**ADR-2 — 의도 파싱은 결정적 키워드 파서로 시작.** STT가 숫자를 이미 정규화("3번")하고 서빙 동사는 좁은 집합("서빙/가져다/갖다/전달/배달")이라 LLM 파싱 실패 모드 없이 시작 가능. Qwen 구조화 출력 전환은 재학습 안정 후 업그레이드 카드. 오탐(멋대로 발차)이 미탐보다 해로우므로 키워드는 보수적으로 유지.
+
+**ADR-3 — 씬 무수정 런타임 부착.** DemoServeLauncher의 관례(플레이 중 조립, 씬 파일 무수정)를 따라 `VoiceRigLauncher` 에디터 메뉴가 프리팹을 Instantiate — 팀 규칙 6-5 씬 점유 충돌을 원천 회피. 배관이 없으면 AssembleDirector를 리플렉션 재사용(인자 개수 사전 검증 관례 답습)하되 **StartDemo는 켜지 않는다** — 발차 주도권은 음성.
+
+**ADR-4 — 재학습 대비 얇은 어댑터.** 기존 게임 코드 수정 0건, 소비하는 공개 표면 6개만(RunOneCycle/IsDemoRunning/EnsureReady/ServingMat.CurrentTray/TrayOrderTag.Number/ServingTray.HasLoadedItems). 내부 로직이 갈려도 표면이 살아 있으면 브리지 무수정. EnsureReady 없이 사이클 진입 금지(DemoRehearsalBatch와 동일 — 생략 시 널 참조 실측)를 답습.
+
+### 🕒 [2026-08-14 11:29] - 4단계 ② 구현: VoiceServeBridge + VoiceRigLauncher (브랜치 ai-voice-serve)
+- **변경 목적**: 음성 명령("삼 번 서빙해")으로 하이브리드 서빙 파이프라인을 발차하는 브리지 — 13단계 ADR 참조.
+- **수정/추가된 파일**:
+  - [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (신규) — 키워드 의도 파서 + §4.9 배선대 대조(없음/빈 트레이/번호 불일치 → 보류+재확인 발화) + RunOneCycle 발차 + DemoCycleResult detail별 결과 보고 대사(한글 수사). 배선대 없는 씬(VoiceSandbox)에서는 Awake에서 자기 비활성
+  - [VoiceRigLauncher.cs](file:///C:/mainproject/Assets/Editor/VoiceRigLauncher.cs) (신규) — 메뉴 `Tools/데모 서빙/음성 리그 부착 (배관 없으면 조립)`. 기존 디렉터 재사용(V2 스모크 등 다른 모드로 조립돼 있으면 그대로), F9 루프 가동 중이면 경고
+  - [AiVoiceRig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/AiVoiceRig.cs) (수정) — 서빙 브리지 선택적 조회 + 완전 처리 시 Qwen 질의 생략 분기 (~10줄)
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — VoiceServeBridge 10번째 컴포넌트 추가
+- **세부 변경점**:
+  - 검증: 런타임(Voice 9종)·에디터(런처) Roslyn 컴파일 각각 EXIT=0. Unity 실기동 시나리오 6종(정상 발차/번호 불일치 보류/번호 생략/잡담/서빙 중 재명령/샌드박스 무영향) 사용자 확인 대기
+  - **[11:52 갱신] 첫 실기동에서 STT/TTS 접속 실패 결함 수정**: 프리팹 자산의 `_serverUrl`이 로컬 초기값(`ws://127.0.0.1:876x`)이라 런타임 인스턴스화 시 연결 실패 — VoiceSandbox 씬 인스턴스에만 Modal 주소가 덮어써져 있어 지금까지 안 드러났던 것. 프리팹 기본값을 Modal wss 주소로 교체 (Qwen은 코드 기본값이 이미 Modal이라 무관)
+  - **[12:05 갱신] 음성 서빙 실기동 1차 통과("1번 서빙해" 전달 성공) + 순간이동 결함 수정**: 명령 시 리그가 배선대 앞으로 순간이동 — 원인은 `EnsureReady()`의 시작 지점 정렬 `TeleportRig`(리허설 배치의 시작 분포 규약용). [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs)에 `EnsureReady(bool alignRigToStart = true)` 매개변수를 추가해 음성 경로만 정렬을 끄고(사이클의 ② NavigateTo가 현 위치에서 걸어감), 복구용 홈 자세 캡처는 정렬 여부와 무관하게 유지. 배치·F9는 기본값이라 기존 규약 불변. Voice+디렉터 동시 Roslyn 컴파일 EXIT=0
+  - **[12:12 갱신] 순간이동 제거 후속 결함 — 경로 탐색 실패 수정**: 정렬을 끄자 조립 스폰 위치(주방 구석)가 NavMesh 베이크 볼륨 **밖**이라 "배선대 접근 실패 — 사이클 중단"(정렬 순간이동이 이 문제를 가리고 있었음). 사용자 결정: 메시 크기는 유지, 대기 위치를 메시 안으로. [VoiceRigLauncher.cs](file:///C:/mainproject/Assets/Editor/VoiceRigLauncher.cs)가 **부착 시 1회** `EnsureReady()`(정렬 포함)를 호출해 직원을 배선대 앞 대기 지점(배치 규약과 동일, 메시 안 보장)에 배치 — 이후 음성 명령은 정렬 없이 현 위치에서 걷는다. 에디터 컴파일 EXIT=0
+  - **[12:20 갱신] 발차 연출 변경 — "말 먼저, 몸은 반박자 뒤" (ADR-1 병렬 발차의 사용자 결정 수정)**: 맞장구 도중 걸어나가는 게 부자연스럽다는 피드백. [TtsAudioPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/TtsAudioPlayer.cs)에 `IsStreamedClipPlaying`(서버 TTS 스트림 재생 중 판정 — 에셋 클립과 구분) 추가, [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)의 발차를 `LaunchCycleAfterSpeech` 코루틴으로 — 응답 스트림 재생 시작(같은 큐라 맞장구 종료 보장) + 0.1초 뒤 RunOneCycle. 응답 오디오 미도달(기각·장애) 시 8초 타임아웃 후 무발화 출발. 명령 접수 즉시 `_cycleRunning=true`라 연출 대기 중 재명령도 드롭. 컴파일 EXIT=0
+  - 검증 절차: ServeMode 씬 플레이 → 트레이에 번호 배정 후 배선대에 올림 → 메뉴 "음성 리그 부착" → V키 명령

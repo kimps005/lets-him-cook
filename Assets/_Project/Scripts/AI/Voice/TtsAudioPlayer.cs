@@ -22,6 +22,15 @@ namespace AI.Voice
             get { return (_source != null && _source.isPlaying) || _clipQueue.Count > 0; }
         }
 
+        /// <summary>
+        /// 서버 TTS 스트림 청크가 지금 재생 중이면 true. 맞장구·필러(에셋 클립)와 구분되므로
+        /// "진짜 응답이 나오기 시작했다"의 판정에 쓴다 (VoiceServeBridge 발차 연출).
+        /// </summary>
+        public bool IsStreamedClipPlaying
+        {
+            get { return _source != null && _source.isPlaying && _currentClipIsStreamed; }
+        }
+
         private void Awake()
         {
             // 프리팹 YAML을 단순하게 유지하려고 AudioSource는 런타임에 보장한다

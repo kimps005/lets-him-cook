@@ -37,6 +37,7 @@ namespace AI.Voice
         private TtsAudioPlayer _player;
         private VoiceFallbackPlayer _fallback;
         private QwenDialogueClient _dialogue; // 선택적 — 없으면 STT는 이벤트 중계만 한다
+        private VoiceServeBridge _serveBridge; // 선택적 — 없으면 서빙 명령도 일반 대화로 흐른다
 
         // 틈새 필러 상태 — 맞장구가 끝났는데 응답 오디오가 아직 안 온 침묵 구간 감시
         private bool _awaitingReply;
@@ -51,6 +52,7 @@ namespace AI.Voice
             _player = GetComponent<TtsAudioPlayer>();
             _fallback = GetComponent<VoiceFallbackPlayer>();
             _dialogue = GetComponent<QwenDialogueClient>(); // 없어도 정상 (대화 기능만 비활성)
+            _serveBridge = GetComponent<VoiceServeBridge>(); // 없어도 정상 (서빙 연동만 비활성)
 
             // 방어: 프리팹 구성이 깨졌으면 어떤 컴포넌트가 빠졌는지 즉시 알린다
             if (_mic == null || _stt == null || _tts == null || _player == null || _fallback == null)
@@ -179,6 +181,12 @@ namespace AI.Voice
         {
             Debug.Log($"[AiVoiceRig] STT 인식: \"{text}\"");
             TranscriptReceived?.Invoke(text);
+            // 4단계 ② 서빙 브리지: 말·행동 병렬 발차. true면 브리지가 안내 발화까지
+            // 책임진 경우(보류·바쁨)라 Qwen 질의를 생략한다 — 모순 발화 방지
+            if (_serveBridge != null && _serveBridge.TryHandleTranscript(text))
+            {
+                return;
+            }
             // 4단계 ① 대화 축: 인식 텍스트를 페르소나 응답으로 잇는다 (응답은 OnReply → Speak)
             if (_dialogue != null)
             {

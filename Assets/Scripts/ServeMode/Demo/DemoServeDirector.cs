@@ -333,8 +333,12 @@ namespace Scripts.ServeMode.Demo
         /// 배선 검증(_movement/_cameraRig 확보) + NavMesh 베이크. **사이클 실행 전 반드시 호출돼야 한다**
         /// — F9 루프는 StartDemo가, 리허설 배치는 StartBatch가 부른다. 리허설 경로가 이것을 건너뛰어
         /// _movement 널 참조로 죽은 실측(2026-08-03)이 이 메서드를 공용으로 분리한 이유다.
+        /// <paramref name="alignRigToStart"/>가 거짓이면 시작 지점 정렬 순간이동을 생략한다 —
+        /// 음성 명령 경로(VoiceServeBridge)는 리그가 현 위치에서 걸어가는 것이 자연스럽고,
+        /// 사이클의 ② 배선대 이동(NavigateTo)이 어디서 출발하든 경로를 잡아준다.
+        /// 배치·F9는 기본값(참)이라 시작 분포 규약이 그대로 유지된다.
         /// </summary>
-        public bool EnsureReady()
+        public bool EnsureReady(bool alignRigToStart = true)
         {
             if (!TryValidateSetup(out string error))
             {
@@ -347,7 +351,12 @@ namespace Scripts.ServeMode.Demo
             // 시작 분포가 사이클과 일치하고, 여기서 복구용 홈 자세도 캡처한다.
             // (영역 비용 전환 이후로는 주방도 걷기 영역이라 "메시 밖 시작"을 피하려는 조치는 아니다.)
             Vector3 home = ResolveMatStand();
-            TeleportRig(home, _movement.transform.rotation);
+            if (alignRigToStart)
+            {
+                TeleportRig(home, _movement.transform.rotation);
+            }
+            // 복구용 홈 자세는 정렬 여부와 무관하게 배선대 앞으로 캡처한다 — 이동 실패 복구가
+            // "매장 임의 지점"이 아니라 늘 같은 안전 지점으로 돌아가야 연쇄 실패를 막는다.
             _homePosition = home;
             _homeRotation = _movement.transform.rotation;
             _homePoseCaptured = true;

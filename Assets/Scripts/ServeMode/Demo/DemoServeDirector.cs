@@ -1534,8 +1534,8 @@ namespace Scripts.ServeMode.Demo
                  attempt++)
             {
                 bool completed = false;
-                VlmTrayNumberResult decision = null;
-                if (!vlm.TryRequestTrayNumberDecision(result =>
+                VlmOrderNumberResult decision = null;
+                if (!vlm.TryRequestOrderNumberByVlm(result =>
                     {
                         decision = result;
                         completed = true;

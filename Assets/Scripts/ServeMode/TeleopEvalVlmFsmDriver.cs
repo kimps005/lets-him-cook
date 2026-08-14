@@ -23,29 +23,39 @@ namespace Scripts.ServeMode
         private enum RuntimeStage
         {
             None = 0,
-            AcquireServingTray = 1,
-            SearchCustomer = 2,
-            ApproachCustomer = 3,
-            Serve = 4,
-            SearchEmptyTray = 5,
-            ApproachEmptyTray = 6,
-            SearchTrayStation = 7,
-            ReturnTray = 8,
-            Done = 9,
+            LookAtOrderMonitor = 1,
+            LookAtServingTray = 2,
+            PickupServingTray = 3,
+            SearchCustomer = 4,
+            ApproachCustomer = 5,
+            Serve = 6,
+            SearchEmptyTray = 7,
+            ApproachEmptyTray = 8,
+            SearchTrayStation = 9,
+            ReturnTray = 10,
+            Done = 11,
         }
 
-        private const string SERVE_INSTRUCTION_TEMPLATE = "serve customer {0}";
+        private const string ORDER_MONITOR_INSTRUCTION = "look at order monitor";
+        private const string SERVING_TRAY_INSTRUCTION = "acquire serving tray";
         private const string COLLECT_INSTRUCTION = "collect and return the tray";
+        private const float ORDER_MONITOR_SETTLE_SECONDS = 0.4f;
+        private const float PICKUP_STOP_DISTANCE_METERS = 2f;
 
         [Header("연결")]
         [SerializeField] private VlaInferenceFSMInstructionBridge _bridge;
         [SerializeField] private VlaInferenceClient _policy;
         [SerializeField] private QwenVlmFsmClient _vlm;
         [SerializeField] private UnityEngine.Camera _observationCamera;
+        [SerializeField] private TeleopEvalHallNavMeshAssist _navMeshAssist;
 
         private RuntimeTask _task;
         private RuntimeStage _stage;
         private int _targetOrderNumber = -1;
+        private int _vlmReadOrderNumber = -1;
+        private bool _orderNumberVlmRequested;
+        private bool _orderMonitorAligned;
+        private bool _servingTrayAligned;
         private float _nextVlmRequestAt;
         private int _rolloutGeneration;
         private bool _emptyTrayCheckStarted;
@@ -79,12 +89,14 @@ namespace Scripts.ServeMode
             VlaInferenceFSMInstructionBridge bridge,
             VlaInferenceClient policy,
             QwenVlmFsmClient vlm,
-            UnityEngine.Camera observationCamera)
+            UnityEngine.Camera observationCamera,
+            TeleopEvalHallNavMeshAssist navMeshAssist = null)
         {
             _bridge = bridge;
             _policy = policy;
             _vlm = vlm;
             _observationCamera = observationCamera;
+            _navMeshAssist = navMeshAssist;
             _vlm?.Configure(observationCamera);
         }
 
@@ -100,17 +112,21 @@ namespace Scripts.ServeMode
                 return false;
             }
 
-            _targetOrderNumber = targetOrderNumber;
-            if (!_bridge.BeginServe(string.Format(
-                    SERVE_INSTRUCTION_TEMPLATE,
-                    targetOrderNumber)))
+            _targetOrderNumber = -1;
+            _vlmReadOrderNumber = -1;
+            _orderNumberVlmRequested = false;
+            _orderMonitorAligned = false;
+            _servingTrayAligned = false;
+            if (!_bridge.BeginServe(ORDER_MONITOR_INSTRUCTION))
             {
                 error = "FSM 브리지가 기본 서빙 지시문을 거부했습니다.";
                 return false;
             }
 
             _task = RuntimeTask.Serve;
-            _stage = RuntimeStage.AcquireServingTray;
+            _stage = RuntimeStage.LookAtOrderMonitor;
+            // 먼저 X-VLA가 모니터 방향으로 카메라를 정렬할 시간을 확보한 뒤 외부 VLM을 호출한다.
+            _nextVlmRequestAt = Time.unscaledTime + ORDER_MONITOR_SETTLE_SECONDS;
             error = string.Empty;
             Debug.Log(
                 $"[VlmFsm] 서빙 시작 — target={targetOrderNumber}, VLM={_vlm.ModelName}",
@@ -160,9 +176,12 @@ namespace Scripts.ServeMode
                 return false;
             }
 
+            _policy.ClearPickupMotionConstraint();
             _rolloutGeneration++;
             _vlm.ResetSession(true);
             _targetOrderNumber = -1;
+            _orderMonitorAligned = false;
+            _servingTrayAligned = false;
             _nextVlmRequestAt = Time.unscaledTime;
             _task = RuntimeTask.None;
             _stage = RuntimeStage.None;
@@ -195,7 +214,7 @@ namespace Scripts.ServeMode
         {
             if (_task == RuntimeTask.None || _stage == RuntimeStage.None ||
                 _stage == RuntimeStage.Done || _bridge == null || _vlm == null ||
-                _policy == null || !_policy.IsRunning)
+                _policy == null)
             {
                 // 진단(2026-08-07): 이 진입 차단이 조용해서 "요청이 안 나간 것"의 원인이 안 보였다.
                 LogBlock($"Tick 진입 차단 — task={_task}, stage={_stage}, " +
@@ -216,7 +235,64 @@ namespace Scripts.ServeMode
 
         private void TickServe(bool holdingServingTray)
         {
-            if (_stage == RuntimeStage.AcquireServingTray)
+            if (_stage == RuntimeStage.LookAtOrderMonitor)
+            {
+                if (!_orderMonitorAligned)
+                {
+                    _navMeshAssist?.AlignOrderMonitorForFsm();
+                    _orderMonitorAligned = true;
+                    _nextVlmRequestAt = Time.unscaledTime + ORDER_MONITOR_SETTLE_SECONDS;
+                    Debug.Log(
+                        $"[VlmFsm] LOOK_AT_ORDER_MONITOR 초기 정렬 완료 — VLM 요청까지 {ORDER_MONITOR_SETTLE_SECONDS:F1}초 대기",
+                        this);
+                    return;
+                }
+
+                if (!_orderNumberVlmRequested && CanRequestVlm())
+                {
+                    int vlmGeneration = _rolloutGeneration;
+                    _orderNumberVlmRequested = true;
+                    if (_vlm.TryRequestOrderNumberByVlm(result =>
+                            ApplyVlmOrderNumber(vlmGeneration, result)))
+                    {
+                        ScheduleNextRequest();
+                    }
+                }
+                return;
+            }
+
+            if (_stage == RuntimeStage.LookAtServingTray)
+            {
+                if (!_servingTrayAligned)
+                {
+                    _navMeshAssist?.AlignServingTrayForFsm();
+                    if (_navMeshAssist != null &&
+                        _navMeshAssist.TryGetServingTrayTargetPosition(out Vector3 trayPosition))
+                    {
+                        _policy.ConfigurePickupMotionConstraint(
+                            trayPosition,
+                            PICKUP_STOP_DISTANCE_METERS);
+                        Debug.Log(
+                            $"[VlmFsm] 픽업 이동 제약 활성화 — 정지 거리={PICKUP_STOP_DISTANCE_METERS:F1}m",
+                            this);
+                    }
+                    _servingTrayAligned = true;
+                    _nextVlmRequestAt = Time.unscaledTime + ORDER_MONITOR_SETTLE_SECONDS;
+                    Debug.Log(
+                        $"[VlmFsm] LOOK_AT_SERVING_TRAY 초기 정렬 완료 — 픽업 단계 전환까지 {ORDER_MONITOR_SETTLE_SECONDS:F1}초 대기",
+                        this);
+                    return;
+                }
+
+                if (Time.unscaledTime >= _nextVlmRequestAt)
+                {
+                    _bridge.NotifyServingTrayViewReady();
+                    _stage = RuntimeStage.PickupServingTray;
+                }
+                return;
+            }
+
+            if (_stage == RuntimeStage.PickupServingTray)
             {
                 if (!holdingServingTray)
                 {
@@ -256,6 +332,35 @@ namespace Scripts.ServeMode
             {
                 ScheduleNextRequest();
             }
+        }
+
+        private void ApplyVlmOrderNumber(int generation, VlmOrderNumberResult result)
+        {
+            _orderNumberVlmRequested = false;
+            if (generation != _rolloutGeneration || _task != RuntimeTask.Serve ||
+                _stage != RuntimeStage.LookAtOrderMonitor || result == null)
+            {
+                return;
+            }
+
+            if (!result.Success || result.Number < 1 || result.Number > 15)
+            {
+                Debug.LogWarning(
+                    $"[VlmFsm] VLM_NUMBER_INVALID — 번호를 저장하지 않고 서빙을 중단합니다. " +
+                    $"read={result.Number}, reason={result.Reason}", this);
+                _stage = RuntimeStage.Done;
+                return;
+            }
+
+            // VLM 판독값을 그대로 저장한다. Unity의 정답 번호로 교정하지 않는다.
+            _vlmReadOrderNumber = result.Number;
+            _targetOrderNumber = _vlmReadOrderNumber;
+            _bridge.NotifyOrderNumberRead(_vlmReadOrderNumber);
+            _stage = RuntimeStage.LookAtServingTray;
+            _nextVlmRequestAt = Time.unscaledTime + 1f;
+            Debug.Log(
+                $"[VlmFsm] ExternalOrderMemory 저장 — vlmReadOrderNumber={_vlmReadOrderNumber}, " +
+                $"confidence={result.Confidence:F2}", this);
         }
 
         private void TickCollection(bool holdingServingTray, bool heldTrayIsEmpty)
@@ -318,6 +423,8 @@ namespace Scripts.ServeMode
             _task = RuntimeTask.None;
             _stage = RuntimeStage.None;
             _targetOrderNumber = -1;
+            _vlmReadOrderNumber = -1;
+            _orderNumberVlmRequested = false;
         }
 
         private void ApplyServeDecision(

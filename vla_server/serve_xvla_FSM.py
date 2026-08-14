@@ -45,7 +45,8 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
             "status": "ok",
             "device": device,
             "model_family": MODEL_FAMILY_NAME,
-            "instruction_contract": "TASK_STAGE + VLM_RESULT",
+            "instruction_contract":
+                "serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT",
         }
 
     @app.websocket("/infer")

@@ -20,6 +20,7 @@ from torch import nn
 
 # §2.1 채널 계약. `convert_to_lerobot.ACTION_CHANNELS`와 같은 순서여야 한다.
 ACTION_MODE_NAME = "unity_serve5"
+FINAL_CHECKPOINT_ACTION_MODE_NAME = "unity_serve5_final"
 REAL_ACTION_DIM = 5
 INTERACT_IDX = 4
 MODEL_ACTION_DIM = 20  # 사전학습 호환 패딩 폭(`max_action_dim`). 체크포인트 교체 시 재확인
@@ -36,6 +37,11 @@ def register_unity_action_space() -> None:
     from lerobot.policies.xvla.action_hub import ACTION_REGISTRY, BaseActionSpace, register_action
 
     if ACTION_MODE_NAME in ACTION_REGISTRY:
+        # 최종 체크포인트가 사용하는 이름도 동일한 5채널 계약으로 해석한다.
+        ACTION_REGISTRY.setdefault(
+            FINAL_CHECKPOINT_ACTION_MODE_NAME,
+            ACTION_REGISTRY[ACTION_MODE_NAME],
+        )
         return
 
     @register_action(ACTION_MODE_NAME)
@@ -66,6 +72,7 @@ def register_unity_action_space() -> None:
         def _pad_to_model_dim(self, x: torch.Tensor) -> torch.Tensor:
             if x is None or x.size(-1) == self.dim_action:
                 return x
+
             if x.size(-1) != self.real_dim:
                 raise ValueError(
                     f"행동 차원이 계약과 다르다: {x.size(-1)} (기대 {self.real_dim} 또는 {self.dim_action})"
@@ -109,6 +116,10 @@ def register_unity_action_space() -> None:
             if action.size(-1) > max(self.gripper_idx):
                 action[..., self.gripper_idx] = torch.sigmoid(action[..., self.gripper_idx])
             return action[..., : self.real_dim]
+
+    # 모델 config의 명칭만 다른 최종 체크포인트를 기존 구현에 연결한다.
+    # 별도 클래스를 만들지 않아 학습·추론 양쪽의 채널 계약과 가중치 구조를 공유한다.
+    ACTION_REGISTRY[FINAL_CHECKPOINT_ACTION_MODE_NAME] = ACTION_REGISTRY[ACTION_MODE_NAME]
 
 
 def set_pos_weight(value: float) -> None:

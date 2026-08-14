@@ -25,7 +25,7 @@ namespace Scripts.VLA
 
         [Header("FSM 시작 작업")]
         [SerializeField] private InitialTask _initialTask = InitialTask.None;
-        [SerializeField] private string _serveInstruction = "serve customer 1";
+        [SerializeField] private string _serveInstruction = "look at order monitor";
         [SerializeField] private string _collectInstruction =
             "collect and return the tray";
 
@@ -37,6 +37,7 @@ namespace Scripts.VLA
             _fsm.CurrentTask;
         public string CurrentStage => _fsm.CurrentStage;
         public string VlmResult => _fsm.VlmResult;
+        public int ServeOrderNumber => _fsm.ServeOrderNumber;
         public string ModelInstruction => string.IsNullOrWhiteSpace(_baseInstruction)
             ? string.Empty
             : _fsm.BuildModelInstruction(_baseInstruction);
@@ -90,6 +91,18 @@ namespace Scripts.VLA
         public void NotifyServingTrayAcquired()
         {
             _fsm.NotifyServingTrayAcquired();
+            SyncInstructionOrThrow();
+        }
+
+        public void NotifyOrderNumberRead(int orderNumber)
+        {
+            _fsm.NotifyOrderNumberRead(orderNumber);
+            SyncInstructionOrThrow();
+        }
+
+        public void NotifyServingTrayViewReady()
+        {
+            _fsm.NotifyServingTrayViewReady();
             SyncInstructionOrThrow();
         }
 

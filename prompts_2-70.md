@@ -3214,6 +3214,32 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 실행 후 집계 조건을 `tray_absent && !heldTray`로 보정해 `RECHECK_EMPTY_TRAY` 단계의 오탐 발화도 기록하도록 수정
   - 픽업·반납 성능을 판단하기 전에 3m 접근점의 NavMesh 샘플링 및 경로 연결성 진단이 선행되어야 한다는 결론을 보고서에 기록
 
+### 📌 다음 단계: 외부 주문 메모리 기반 서빙 FSM 계약 교체
+
+- **사용자 지시 원문**: `LOOK_AT_ORDER_MONITOR → 외부 VLM/OCR → ExternalOrderMemory에 번호 저장 → LOOK_AT_SERVING_TRAY → PICKUP_SERVING_TRAY → SEARCH_CUSTOMER + serve customer N` 흐름으로 적용하고, OCR 오인식은 교정하지 않고 읽은 값 그대로 사용한다.
+- **기술적 해결책 및 ADR 요약**:
+  - 초기 모델 입력에서 고객 번호를 제거하고 `look at order monitor`를 사용한다.
+  - OCR 결과가 1~15이면 그대로 저장하고, 1~15 밖이거나 판독 실패면 `OCR_INVALID`로 서빙을 중단한다.
+  - `serve customer N`은 `SEARCH_CUSTOMER` 단계에서만 허용하며 Unity 정답 번호를 보정 경로로 사용하지 않는다.
+
+### 🕒 [2026-08-14 11:00] - 외부 주문 메모리 서빙 FSM 1차 적용
+
+- **변경 목적**: 허깅페이스 `TeamMechu/xvla-FSM-final-1110-30k`의 4단계 서빙 계약에 맞춰 평가 러너의 번호 전달 시점을 외부 VLM/OCR 이후로 이동
+- **수정/추가된 파일**:
+  - [FSM_task_contract.py](file:///C:/mainproject/vla_server/FSM_task_contract.py) (수정)
+  - [test_FSM_task_contract.py](file:///C:/mainproject/vla_server/test_FSM_task_contract.py) (수정)
+  - [FirstPersonFSMTaskStateMachine.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/FirstPersonFSMTaskStateMachine.cs) (수정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (수정)
+  - [VlaInferenceFSMInstructionBridge.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceFSMInstructionBridge.cs) (수정)
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (수정)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (수정)
+- **세부 변경점**:
+  - 서빙 시작을 `LOOK_AT_ORDER_MONITOR`로 변경하고 OCR 결과 이후 트레이 응시·픽업 단계로 전이
+  - OCR 판독값을 정답 번호와 비교하지 않고 그대로 `_targetOrderNumber`에 반영
+  - Python 계약에서 초기 단계에 `serve customer N`을 금지하고 SEARCH_CUSTOMER에서만 1~15를 허용
+  - Python 단위 테스트 6개 통과, Unity 스크립트 검증에서 오류 없음 확인
+  - Unity EditMode 전체 테스트는 기존 56개가 통과했으나, 새 테스트가 포함된 재실행은 Editor 도메인 재로드 상태 때문에 별도 확인이 필요함
+
 ### 🕒 [2026-08-12 14:35] - 트레이 수거·반납 스모크 테스트 팀 공유 보고서 작성
 
 - **변경 목적**: 트레이 수거 테스트의 실행 횟수, 성공·실패 통계, 실패 원인, 실행 구조와 재학습 데이터 요구사항을 팀원에게 공유
@@ -3225,3 +3251,281 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 1.25m와 2m 비교 결과 및 반납 스테이션 재인식 실패 패턴을 기록
   - NavMesh 선행 접근, 자동 조준, FSM 전이, VLA interact, 코드 성공 판정의 역할을 분리해 문서화
   - 타임아웃·재시도 설정과 재학습에 필요한 반납 스테이션·interact·실패 복구 샘플 요구사항을 정리
+
+### 🕒 [2026-08-14 11:10] - 주문 번호 판독을 OCR 명칭에서 VLM 계약으로 정정
+
+- **변경 목적**: 주문 번호는 별도 OCR 엔진이 아니라 외부 Qwen VLM이 카메라 프레임에서 판독한다는 실제 아키텍처를 코드에 반영하고, VLM 호출이 VLA 정책 준비 상태 때문에 차단되던 문제를 수정
+- **수정/추가된 파일**:
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (수정)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (수정)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - `VlmTrayNumberResult/TryRequestTrayNumberDecision`을 `VlmOrderNumberResult/TryRequestOrderNumberByVlm`으로 변경
+  - 요청 도메인을 `OrderNumberVLM`으로 명시하고 `OCR` 명칭을 제거
+  - FSM 드라이버의 Tick을 `VlaInferenceClient.IsRunning`과 분리해 VLA 연결 대기 중에도 외부 VLM 주문 번호 판독이 실행되도록 수정
+  - Unity 스크립트 검증 결과 오류 0건 확인
+
+### 🕒 [2026-08-14 11:20] - VLM 호출 순서와 FSM 서버 런타임 갱신 수정
+
+- **변경 목적**: VLA가 주문 모니터를 바라보기 전에 VLM을 호출하던 순서 오류와, 계약 변경 전 Python 서버가 계속 실행되던 런타임 문제 해결
+- **수정/추가된 파일**:
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (수정)
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (수정)
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - `LOOK_AT_ORDER_MONITOR` 진입 후 3초 정렬 대기 뒤 `OrderNumberVLM` 호출
+  - 구참조 `VlmTrayNumberResult`, `TryRequestTrayNumberDecision`, 이전 필드명을 모두 제거
+  - Unity 컴파일 오류 3건을 수정하고 AssetDatabase 재컴파일 완료
+- 기존 8766 포트 서버를 종료하고 최신 FSM 계약을 로드한 서버로 재시작
+- 재실행 로그에서 `ExternalOrderMemory 저장 — vlmReadOrderNumber=4, confidence=0.95`를 확인
+
+### 📌 다음 단계: 테이블 홀 전용 NavMesh 선행 접근
+
+- **사용자 지시 원문**: `내비메쉬 범위를 테이블이 있는 홀만 범위로 하고, 배식대 근처 3m까지 내비메쉬가 가게 한 뒤부터 VLM/VLA가 수행하도록 일단 1번만 적용한다.`
+- **기술적 해결책 및 ADR 요약**:
+  - 평가 러너 시작 시 좌석(`Seat`)들의 AABB에 3m 여유를 둔 런타임 `NavMeshSurface`를 생성해 테이블 홀만 베이크한다.
+  - `ServingMat` 방향의 3m 접근점을 `NavMesh.CalculatePath`로 계산하고, 기존 `AI_Movement` 입력 API로 경로 코너를 추종한다.
+  - 접근 완료 후 기존 외부 VLM 주문번호 판독 및 VLA FSM을 실행하며, 모니터 카메라 피치·고객 탐색 NavMesh는 변경하지 않는다.
+
+### 🕒 [2026-08-14 11:47] - 테이블 홀 전용 NavMesh 선행 접근 적용
+
+- **변경 목적**: 평가 시작 위치에서 배식대 근처 3m까지의 전역 이동을 NavMesh로 안정화하고, 이후 구간만 VLM/VLA FSM에 위임
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (신규)
+  - [TeleopEvalHallNavMeshAssist.cs.meta](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs.meta) (신규)
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (수정)
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (수정)
+- **세부 변경점**:
+  - 좌석 좌표 기반 홀 전용 NavMesh를 런타임 베이크
+  - 배식대 3m 접근 성공 후 기존 FSM으로 제어권 전환
+- Unity 스크립트 검증 오류 0건 및 실제 플레이 로그에서 `홀 NavMesh 접근 완료 — 배식대까지 3.15m` 확인
+
+### 🕒 [2026-08-14 12:06] - 홀 전용 NavMesh 적용 후 FSM 스모크 10회 실행
+
+- **변경 목적**: 테이블 홀 전용 NavMesh 선행 접근을 포함한 최신 서빙 FSM 평가 동작과 성능을 확인
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260814_114947.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260814_114947.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - 10회 전체 실행 완료: 15.9분, 전 회차 `timeout`
+  - 도달률 0/10, 서빙 성공률 0/10, 아이템 획득 0/10, 상호작용 0/10
+  - 홀 NavMesh 배식대 최근접 거리는 회차별 1.12~3.16m로 기록됨
+  - VLM 주문번호 판독은 `read=0`으로 실패해 FSM의 트레이 픽업 이후 단계에 진입하지 못함
+
+### 🕒 [2026-08-14 12:13] - 주문번호 VLM 1회 프레임 진단
+
+- **변경 목적**: `read=0 / short visual evidence`의 원인을 원본 VLM 입력 프레임과 원문 응답으로 확인
+- **수정/추가된 파일**:
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (진단 메뉴 추가)
+  - [QwenVlmFsmClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs) (주문번호 원문 응답 로그 추가)
+  - [vlm_000_OrderNumberVLM.jpg](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/vlm_frames/vlm_000_OrderNumberVLM.jpg) (진단 프레임)
+- **세부 변경점**:
+  - 3초 모니터 응시 안정화 이후 캡처한 프레임에도 모니터가 없고 회색 배경과 조명만 보임
+  - VLM 원문은 `{"number":0,"confidence":0.0,"reason":"short visual evidence"}`
+  - 1차 원인은 모델 판독 능력보다 `AICamera` 렌더링/카메라 구도 또는 모니터가 관측 카메라에 포함되지 않는 문제로 판정
+
+### 🕒 [2026-08-14 12:28] - NavMesh 도착 후 주문 모니터 정렬 보정
+
+- **변경 목적**: 배식대 3m 접근 후 경로 방향을 그대로 유지해 모니터를 놓치던 문제 수정
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (수정)
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (수정)
+  - [vlm_000_OrderNumberVLM.jpg](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/vlm_frames/vlm_000_OrderNumberVLM.jpg) (검증 프레임 갱신)
+- **세부 변경점**:
+  - 실제 회전 주체인 `AI_Movement.transform`을 기준으로 주문 모니터 yaw 정렬
+  - `OrderNumberText`를 목표점으로 사용해 관측 카메라 pitch도 모니터 화면으로 정렬
+  - 검증 로그: 수평오차 `0.0도`, pitch 목표·현재 `31.8도`, 배식대 거리 `3.16m`
+  - 저장 프레임에서 모니터 숫자 `1`이 화면 중앙에 표시되는 것을 확인
+
+### 🕒 [2026-08-14 12:48] - 모니터 yaw/pitch 정렬 후 FSM 스모크 10회
+
+- **변경 목적**: NavMesh 3m 접근 후 주문 모니터 정렬 보정이 실제 FSM 평가 성능에 미치는 영향 확인
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260814_123222.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260814_123222.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (기록 추가)
+- **세부 변경점**:
+  - 10회 실행 완료: 15.9분, timeout 10회
+  - 고객 도달 1/10, 서빙 성공 0/10, 아이템 획득 0/10
+  - 상호작용 4/10, 타깃 트레이 보유 발화 0/10
+  - VLM 주문번호 판독은 1번을 5회 성공(`confidence=0.95`), 0/short visual evidence 5회
+  - 모니터 정렬 및 NavMesh 선행 접근은 정상이나, 픽업 전 빈손 interact와 고객 접근 문제가 남음
+
+### 🕒 [2026-08-14 13:12] - VLM 주문번호 입력 프레임 저장형 FSM 스모크 10회
+
+- **변경 목적**: 주문번호 판독 실패 회차의 실제 VLM 입력 화면을 저장해 실패 원인을 시각적으로 검증
+- **수정/추가된 파일**:
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (VLM 프레임 저장 전용 메뉴 및 10장 저장 한도 추가)
+  - [teleop_eval_10회_fsm_20260814_125547.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260814_125547.json) (신규 평가 리포트)
+  - [vlm_003_OrderNumberVLM.jpg](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/vlm_frames/vlm_003_OrderNumberVLM.jpg) (판독 실패 프레임)
+  - [vlm_004_OrderNumberVLM.jpg](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/vlm_frames/vlm_004_OrderNumberVLM.jpg) (판독 실패 프레임)
+- **세부 변경점**:
+  - VLM 주문번호 입력 프레임 10장 저장을 확인
+  - 주문번호 판독 8/10 성공, 2/10 실패(`short visual evidence`)
+  - 실패 프레임 003·004에서 모니터가 우측 상단에 잘려 있고 천장 비중이 커지는 구도 이탈을 확인
+  - 실패 원인은 VLM 인식 자체보다 회차별 카메라 pitch/yaw 안정화 전에 캡처되는 타이밍·구도 변동으로 좁힘
+
+### 🕒 [2026-08-14 13:31] - FSM 진입 시 주문 모니터 1회 초기 정렬 및 5회 검증
+
+- **변경 목적**: NavMesh 배식대 접근 후 `LOOK_AT_ORDER_MONITOR` 진입 시 스크린을 한 번 중앙 정렬하고 이후 제어권을 VLA에 반환
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (FSM용 1회 정렬 API)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (초기 정렬·0.4초 안정화 전이)
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (NavMesh 보조기 연결 전달)
+  - [TeleopEvalLauncher.cs](file:///C:/mainproject/Assets/Editor/TeleopEvalLauncher.cs) (5회 프레임 저장 메뉴)
+  - [teleop_eval_5회_fsm_20260814_132227.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_5회_fsm_20260814_132227.json) (신규 평가 리포트)
+- **세부 변경점**:
+  - NavMesh 접근 직후 정렬을 제거하고 `LOOK_AT_ORDER_MONITOR` 첫 Tick에서 1회 정렬
+  - 정렬 후 0.4초 대기 뒤 VLM 주문번호 판독 요청
+  - 5회 모두 NavMesh 접근 및 초기 중앙 정렬 로그 확인
+  - VLM 주문번호 판독 5/5 성공
+  - 저장 프레임 5장 모두 모니터가 화면에 들어오고 번호 `1`이 판독 가능한 상태로 확인
+  - 초기 실행 1회는 플레이 초기화 타이밍으로 `OrderManager` setup 실패했으나, 재시작 후 정상 평가 완료
+
+### 🕒 [2026-08-14 13:37] - FSM 배식대 NavMesh handoff 거리 2m 조정
+
+- **변경 목적**: 3m handoff에서 트레이 픽업이 발생하지 않아 VLA가 트레이를 더 가까운 거리에서 획득하도록 접근 지점 조정
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (NavMesh 접근 거리 3m→2m)
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (실제 요청 거리 기반 진단 로그)
+- **세부 변경점**:
+  - 평가 러너의 `NavigateToServingMatApproach` 인자를 `2f`로 변경
+  - NavMesh 홀 범위, FSM 단계, VLM/VLA 지시문은 변경하지 않음
+  - Unity 컴파일 오류 없음
+  - EditMode 테스트 58/58 통과
+
+### 🕒 [2026-08-14 13:43] - 3m handoff 및 트레이 초기 중앙 정렬 추가
+
+- **변경 목적**: 3m 접근 구조를 유지하면서 주문번호 판독 후 트레이 픽업 단계의 초기 시야를 보정
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (NavMesh 접근 거리 2m→3m 복구)
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (트레이 중앙 정렬 API 추가)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (LOOK_AT_SERVING_TRAY one-shot 정렬 전이 추가)
+- **세부 변경점**:
+  - 현재 `ServingMat.CurrentTray`를 초기 조준점으로 사용
+  - 트레이 yaw/pitch를 한 번 정렬하고 0.4초 안정화 후 VLA에 제어권 반환
+  - EditMode 테스트 58/58 통과 및 컴파일 오류 없음
+
+### 🕒 [2026-08-14 13:47] - 3m handoff 및 트레이 초기 정렬 1회 스모크
+
+- **변경 목적**: 주문번호 판독 후 트레이를 초기 중앙 정렬하는 새 FSM 경로가 실제 픽업 단계에서 작동하는지 검증
+- **수정/추가된 파일**:
+  - [teleop_eval_1회_fsm_20260814_134547.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260814_134547.json) (신규 평가 리포트)
+- **세부 변경점**:
+  - NavMesh 배식대 접근 완료: 3.16m
+  - 모니터 초기 중앙 정렬 및 주문번호 1 저장 성공
+  - 트레이 yaw/pitch 초기 중앙 정렬 성공: yaw 오차 0도, pitch 목표·현재 -16.1도
+  - 트레이 픽업 단계 진입은 확인했으나 VLA interact 0회, 타깃 트레이 보유 0/1
+  - 결론: 초기 트레이 시야 정렬은 작동하지만 VLA가 이후 이동·interact를 출력하지 않아 픽업 실패
+
+### 🕒 [2026-08-14 13:57] - 트레이 픽업 실패 원인 진단
+
+- **변경 목적**: 3m NavMesh handoff와 트레이 초기 중앙 정렬 이후에도 픽업이 실패한 직접 원인을 VLA·클라이언트·물리 범위별로 분리
+- **수정/추가된 파일**:
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (진단 기록 추가)
+- **세부 변경점**:
+  - NavMesh 접근은 `3.16m`, 트레이 초기 yaw 수평오차는 `0.0도`, pitch는 `-16.1도`, `minDistanceToMat`은 `1.255m`로 확인되어 거리·초기 조준은 주원인에서 제외
+  - FSM은 `ExternalOrderMemory 저장` 후 `LOOK_AT_SERVING_TRAY` 정렬을 거쳐 `PICKUP_SERVING_TRAY`에 진입했으며, `holdingServingTray=false`에서 대기하는 정상 순서 확인
+  - VLA RTT는 `853~896ms`, 언더플로 `24틱`, staleness 스킵 `553틱`으로 지연은 존재하지만 청크가 계속 수신되고 이동은 일부 적용됨
+  - `INTERACT_AUDIT`가 0건이므로 Unity 픽업 판정에서 실패한 것이 아니라 VLA `a4(interact) >= 0.5` 상승 에지 자체가 발생하지 않은 것으로 판정
+  - 단계 전환 때 구 지시문 청크 `obs_id=2`가 폐기되는 구조는 추가 지연을 만들지만, 이번 60초 전부의 직접 원인은 아니며 1순위 수정 대상은 `PICKUP_SERVING_TRAY`의 interact 출력·캘리브레이션 진단임
+
+### 🕒 [2026-08-14 14:04] - 픽업 action 채널 직접 계측 및 원인 정정
+
+- **변경 목적**: `PICKUP_SERVING_TRAY` 구간에서 VLA의 5채널 행동값을 직접 확인해 interact 미발화와 시선·이동 이탈을 분리
+- **수정/추가된 파일**:
+  - [teleop_eval_1회_fsm_20260814_140153.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260814_140153.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (진단 결과 및 기존 결론 정정 기록)
+- **세부 변경점**:
+  - 픽업 단계 최초 40틱에서 `interact=0.000`인 동안 `forward`가 최대 `0.932`까지 출력되어, 모델이 집기보다 먼저 전진하도록 확인
+  - 카메라 pitch가 `-16.17°`에서 `-9.49°`로 상승해 트레이를 향한 초기 시야에서 이탈
+  - `t=39.6초`에 interact가 1회 발화했지만 손은 빈 상태이고 `not_found`, 발화 시점 손님 거리 `13.63m`로 늦은 오발화였음
+  - 최종 판정: NavMesh 3m handoff와 초기 트레이 정렬은 정상이며, 직접 병목은 **픽업 시점의 pitch·이동 제어가 트레이 중심을 유지하지 못하고, interact가 늦게 발화하는 VLA 행동 출력 문제**임
+  - 계측용 action trace는 검증 후 제거했으며, 최종 런타임 동작에는 진단용 동작 변경을 남기지 않음
+
+### 🕒 [2026-08-14 14:29] - 픽업 단계 전진 통로 제약 적용 및 1회 스모크
+
+- **사용자 지시 프롬프트 원문**: 그래 일단 그럼 이 방식으로 해보자
+- **변경 목적**: 초기 NavMesh handoff 거리 3m는 유지하되, `PICKUP_SERVING_TRAY`에서 VLA가 트레이 중심을 잃지 않도록 2m 바깥에서는 전진만 허용하고 2m 안에서는 연속 이동·회전·pitch를 정지한다. `interact`와 FSM 전이는 VLA 및 실제 보유 상태에 맡긴다.
+- **수정/추가된 파일**:
+  - [VlaPickupMotionConstraint.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/VlaPickupMotionConstraint.cs) (신규)
+  - [VlaPickupMotionConstraint.cs.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/VlaPickupMotionConstraint.cs.meta) (신규)
+  - [PickupMotionConstraintTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/PickupMotionConstraintTests.cs) (신규)
+  - [PickupMotionConstraintTests.cs.meta](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/PickupMotionConstraintTests.cs.meta) (신규)
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (픽업 목표 위치 1회 조회 API)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (픽업 단계 진입 시 제약 활성화 및 런 초기화)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (FSM 단계 한정 action 후처리)
+  - [teleop_eval_1회_fsm_20260814_142609.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260814_142609.json) (신규 평가 리포트)
+- **세부 변경점**:
+  - 트레이 목표 위치는 `LOOK_AT_SERVING_TRAY` 초기 정렬 직후 1회 조회하고, `VlaInferenceClient`가 이후 매 프레임 수평 거리만 계산한다.
+  - 현재 FSM 단계가 `PICKUP_SERVING_TRAY`일 때만 `forward=max(0, forward)`를 적용하고 `strafe/yaw/pitch=0`으로 제한한다.
+  - `interact`는 원본 action 값을 유지하며, `holdingServingTray=true`가 되기 전에는 `SEARCH_CUSTOMER`로 전이하지 않는다.
+  - Unity 컴파일 오류 없음, EditMode 테스트 61/61 통과.
+  - 1회 스모크 결과: 홀 전용 NavMesh handoff 3.11m, 트레이까지 최소 거리 1.8458m, 그러나 `interactFires=0`·트레이 미보유·60.0109초 timeout.
+  - 따라서 전진 통로 제약은 의도대로 작동했으며, 다음 수정 대상은 2m 이내에서 VLA가 `interact`를 발화하지 않는 출력 문제다.
+
+### 🕒 [2026-08-14 14:39] - 픽업 raw action interact 채널 진단
+
+- **사용자 지시 프롬프트 원문**: 해보자
+- **변경 목적**: `interactFires=0`의 원인이 VLA 서버 출력인지 Unity 클라이언트 threshold·FSM 적용 단계인지 분리한다.
+- **수정/추가된 파일**:
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (최초 60틱 raw/applied action 임시 계측 후 제거)
+  - [teleop_eval_1회_fsm_20260814_143632.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260814_143632.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (진단 결과 기록)
+- **세부 변경점**:
+  - `PICKUP_SERVING_TRAY` 최초 60 action tick에서 raw `interact=0.000`이 전부였고, 적용 후 `interact`도 동일하게 0.000이었다.
+  - 2m 바깥에서는 raw forward 약 0.93~1.00이 출력됐고, 2m 진입 후 제약에 의해 연속 이동은 0으로 제한됐다.
+  - 따라서 interact가 클라이언트에서 threshold에 걸러진 것이 아니라, 모델 서버가 픽업 구간에서 interact를 출력하지 않는 것으로 확정했다.
+  - 스모크는 `minDistanceToMat=1.9950m`, `interactFires=0`, 트레이 미보유, 60.0010초 timeout이었다.
+  - 임시 raw action 계측 코드는 제거했으며, 정상 코드 재컴파일 오류 없음 및 EditMode 테스트 61/61 통과를 확인했다.
+
+### 🕒 [2026-08-14 16:55] - 최종 픽셀 서빙 계약과 레거시 수거 계약 분리
+
+- **사용자 지시 프롬프트 원문**: 그럼 제대로 분리해서 해봐
+- **변경 목적**: 최종 학습 모델 `TeamMechu/xvla-FSM-final-1110-30k`의 외부 주문번호 메모리 기반 서빙 계약과 기존 트레이 수거용 `VLM_RESULT` 계약을 런타임에서도 동일하게 분리한다.
+- **수정/추가된 파일**:
+  - [FirstPersonFSMTaskStateMachine.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/FirstPersonFSMTaskStateMachine.cs) (서빙 주문번호 메모리 및 픽셀 프롬프트 투영)
+  - [VlaInferenceFSMInstructionBridge.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceFSMInstructionBridge.cs) (서빙 기본 지시문 및 저장 번호 노출)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (최종 계약 테스트 추가)
+  - [FSM_task_contract.py](file:///C:/mainproject/vla_server/FSM_task_contract.py) (픽셀/결과 기반 계약과 파서 분리)
+  - [test_FSM_task_contract.py](file:///C:/mainproject/vla_server/test_FSM_task_contract.py) (Python 계약 회귀 테스트 추가)
+  - [serve_xvla_FSM.py](file:///C:/mainproject/vla_server/serve_xvla_FSM.py) (서버 계약 상태 표시 갱신)
+  - [teleop_eval_1회_fsm_20260814_165408.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260814_165408.json) (1회 런타임 검증 리포트)
+- **세부 변경점**:
+  - `LOOK_AT_ORDER_MONITOR`, `LOOK_AT_SERVING_TRAY`, `PICKUP_SERVING_TRAY`는 번호와 `VLM_RESULT` 없이 단계 토큰만 전송한다.
+  - 외부 VLM이 읽어 FSM 메모리에 저장한 1~15 번호를 트레이 획득 이후 `serve customer N TASK_STAGE=SEARCH_CUSTOMER`로 주입한다. 번호를 자동 보정하지 않는다.
+  - 내부 고객 확인 상태는 게임 FSM에만 남기고 모델 입력에서는 `SEARCH_CUSTOMER`로 투영한다.
+  - 트레이 수거 8단계는 기존 `TASK_STAGE + VLM_RESULT` 검증을 유지한다.
+  - Python 계약 테스트 10/10, Unity EditMode 테스트 63/63 통과.
+  - 실제 1회 실행에서 모니터 응시 입력이 `VLM_RESULT` 없이 서버에 전달되고, VLM이 주문번호 1을 저장했으며, 트레이 획득까지 성공했다. 서빙 결과는 기존 고객 접근/오배식 문제로 실패했으며 계약 분리 실패가 아니다.
+
+### 🕒 [2026-08-14 17:25] - FSM 서빙 스모크 10회 평가
+
+- **사용자 지시 프롬프트 원문**: 일단 스모크 10번돌려서 얼마나 잘하는지 확인해보자
+- **변경 목적**: 최종 모델 `TeamMechu/xvla-FSM-final-1110-30k`과 현재 분리된 FSM 계약의 트레이 픽업·고객 접근·서빙 성공률을 10회 반복 측정한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260814_170820.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260814_170820.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (평가 결과 기록)
+- **세부 변경점**:
+  - 단일 배치로 시드 `900000~900009`를 사용해 총 10회 실행했으며, 10회 총 벽시계 시간은 886.8초였다.
+  - 아이템 및 타깃 트레이 획득은 각각 7/10회(70%)였고, 성공한 픽업의 최초 보유 시점은 3.1~8.5초였다.
+  - 고객 도달은 2/10회(20%), 최종 서빙 성공은 1/10회(10%), 오배달은 2/10회(20%)였다.
+  - 종료 사유는 `success=1`, `timeout=7`, `wrong_serve=2`였으며 평균 고객 최소 거리는 5.13m였다.
+  - 평가 종료 후 Unity Play Mode는 정지했고, FSM VLA 서버 헬스체크는 `status=ok`, `device=cuda` 및 분리된 계약 상태를 유지했다.
+
+### 🕒 [2026-08-14 17:44] - 세션 종합 정리 및 현재 보류 지점
+
+- **사용자 지시 프롬프트 원문**: 여기까지하고 정리해서 내 프롬프트.MD에 저장해놔
+- **변경 목적**: 이번 세션에서 확정한 서빙 FSM 구조, 모델 계약, 검증 결과 및 현재 병목을 다음 작업에서 재현할 수 있도록 종합 기록한다.
+- **수정/추가된 파일**:
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (세션 종합 요약 append)
+- **세부 변경점**:
+  - **사용 모델**: `TeamMechu/xvla-FSM-final-1110-30k`를 `serve_xvla_FSM.py` 포트 `8766`에서 사용한다.
+  - **최종 서빙 흐름**: 테이블 홀 내비게이션으로 배선대 앞 약 3m 핸드오프 지점까지 이동 → `LOOK_AT_ORDER_MONITOR` → 외부 VLM이 모니터의 주문번호를 읽어 `ExternalOrderMemory`에 1~15로 저장 → `LOOK_AT_SERVING_TRAY` → `PICKUP_SERVING_TRAY`에서 실제 트레이를 획득할 때까지 유지 → 저장된 번호를 넣어 `serve customer N TASK_STAGE=SEARCH_CUSTOMER`로 고객을 탐색·서빙한다.
+  - **픽셀 입력 계약**: 모니터 보기, 트레이 보기, 트레이 픽업 단계는 `TASK_STAGE`만 모델에 전달하며 `VLM_RESULT`나 고객번호를 전달하지 않는다. 고객번호는 트레이 획득 이후에만 최종 지시문에 주입한다. VLM이 잘못 읽은 번호도 자동 보정하지 않고 그대로 사용한다.
+  - **레거시 수거 계약**: 트레이 수거 8단계(`SEARCH_EMPTY_TRAY`부터 `RECHECK_TRAY_STATION`까지)는 기존 `TASK_STAGE + VLM_RESULT` 계약을 유지한다.
+  - **검증 결과**: Python 계약 테스트 10/10, Unity EditMode 테스트 63/63 통과. 서버 헬스체크는 `status=ok`, `device=cuda`, `serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT`였다.
+  - **10회 스모크 결과**: 시드 `900000~900009`, 총 886.8초. 타깃 트레이 획득 7/10(70%), 고객 도달 2/10(20%), 최종 서빙 1/10(10%), 오배달 2/10(20%), 타임아웃 7/10, 평균 고객 최소거리 5.13m. 픽업 성공 시 최초 보유 시점은 3.1~8.5초였다.
+  - **진단 결론**: 현재 계약 분리와 트레이 픽업은 실제 런타임에서 동작한다. 전체 성공률의 주 병목은 트레이 획득 이후 고객 탐색·접근·오배식 방지이며, 트레이 획득 전 실패는 10회 중 3회였다.
+  - **현재 상태**: 이번 세션에서는 추가 소스 수정 없이 평가만 종료했다. Unity Play Mode는 정지했고, VLA 서버는 다음 실험을 위해 실행 상태로 유지했다.
+  - **평가 원본**: [teleop_eval_10회_fsm_20260814_170820.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260814_170820.json)

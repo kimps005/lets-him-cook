@@ -15,10 +15,13 @@ namespace AI.Voice
         [SerializeField] private AudioClip[] _fillerClips;
         [Tooltip("오류 안내 대사 — 비어 있으면 필러로 대체")]
         [SerializeField] private AudioClip[] _errorClips;
+        [Tooltip("즉답 맞장구 — 발화 직후 재생해 응답 대기를 체감 0초로 만든다")]
+        [SerializeField] private AudioClip[] _ackClips;
 
         private TtsAudioPlayer _player;
         private int _fillerCursor;
         private int _errorCursor;
+        private int _ackCursor;
 
         private void Awake()
         {
@@ -33,6 +36,12 @@ namespace AI.Voice
         public void PlayFiller()
         {
             PlayNext(_fillerClips, ref _fillerCursor);
+        }
+
+        /// <summary>발화 직후 즉답 맞장구 재생 — 진짜 응답은 큐 뒤에 이어 붙는다.</summary>
+        public void PlayAck()
+        {
+            PlayNext(_ackClips, ref _ackCursor);
         }
 
         /// <summary>오류 안내 대사 재생. 배정된 클립이 없으면 필러로 대체한다.</summary>

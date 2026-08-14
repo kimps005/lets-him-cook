@@ -872,6 +872,69 @@
   - Unity V키 마이크 왕복(3단계 후반부)은 사용자 확인 대기.
   - **[14:47 갱신] 3단계 사용자 실기동 통과**: V키 마이크 발화 "삼 번 손님한테 서빙해" → Console에 "3번 손님한테 서빙해" 정규화 출력 확인(14:44). 자유 발화("너 죽을래?")도 정확히 인식 — 마이크 캡처·업로드·인식·정규화·이벤트 중계 전 구간 정상. **1~3단계 검증 전체 완료.** 남은 것: 4단계(STT 텍스트→Qwen 연결, ServeMode 씬)와 §15 가드레일(발화 필터) 설계 — 자유 발화가 그대로 들어오므로 Qwen 연결 전에 가드레일 정책 필요.
 
+### 🕒 [2026-08-13 16:05] - 클라우드 실전 배포: Modal에 STT/TTS/Qwen 3종 기동 + 실측
+- **변경 목적**: "실제 적용 시 체감"을 보기 위한 클라우드 GPU 실측. RunPod 크레딧 부재로 Modal(크레딧 $30 보유, `modal_serve_smolvla.py`의 기존 wss 패턴 재사용)로 대체. VLM도 DashScope(외부 API) 대신 자가 호스팅으로 전환해 검증.
+- **수정/추가된 파일**:
+  - [modal_serve_voice.py](file:///C:/mainproject/vla_server/modal_serve_voice.py) (신규) — stt_service/tts_service의 create_app을 asgi_app으로 래핑. STT=L4 GPU int8_float16(§4.2 실전 정밀도), TTS=CPU 4코어, scaledown 10분(유휴 과금 차단)
+  - [modal_serve_qwen.py](file:///C:/mainproject/vla_server/modal_serve_qwen.py) (신규) — vLLM OpenAI 호환 서버, Qwen3-VL-8B BF16, L40S 48GB (Modal에 A40 부재 — §15-6 정식 동거 스모크는 추후 A40에서 별도)
+  - [pod_voice_setup.sh](file:///C:/mainproject/vla_server/pod_voice_setup.sh) (신규) — RunPod A40용 대안 스크립트 (이번엔 미사용, 정식 스모크용 보존)
+- **세부 변경점**:
+  - **배포 결함 2건 실측 수정**: ① debian_slim에 CUDA 사용자 라이브러리 부재 → CTranslate2 `libcublas.so.12` 로드 실패 → pip nvidia-cublas/cudnn-cu12 + LD_LIBRARY_PATH ② vLLM flashinfer가 nvcc 요구 → 베이스를 nvidia/cuda:12.8.1-devel로 교체
+  - **고정 URL**: STT `wss://dainyeyo--voice-serve-stt.modal.run/stt`, TTS `wss://dainyeyo--voice-serve-tts.modal.run/tts`, VLM `https://dainyeyo--qwen-vlm-serve-serve.modal.run/v1`
+  - **실측 결과**: STT 서버 내부 추론 **174~189ms**(L4, 로컬 CPU 대비 1/30) / 클라이언트 체감 2.2~4.7초 — 병목이 추론→네트워크(한국↔미국 RTT + 요청당 TLS/WS 핸드셰이크)로 이동. TTS 첫 문장 4.1초. Qwen 시각 판정 정상(게임 에셋 이미지 묘사, 1.4MB PNG 왕복 4.1초). Unity 실기동(T/V키, Modal 경유) 사용자 확인 완료
+  - **오탐 해프닝 기록**: 원격 숫자 폐루프가 횡설수설 → 4조합 교차 검증으로 서비스 무죄 입증. 원인은 PS5.1 `Get-Content`가 UTF-8 테스트 스크립트를 CP949로 읽어 한국어가 깨진 것 — 서비스 결함 0건
+  - **지연 개선 지렛대 식별(§14 후보)**: ① 요청당 연결→상시 연결 전환(핸드셰이크 왕복 제거) ② 출시 시 아시아 리전 GPU 선택
+  - **VLM 자가 호스팅 전환 준비 완료**: `QwenVlmFsmClient`는 코드 무수정, 환경변수 3종(QWEN_VLM_BASE_URL/QWEN_VLM_MODEL/DASHSCOPE_API_KEY=dummy)만으로 Modal 엔드포인트 접속 가능
+
+---
+
+## 📌 12단계: 음성 4단계 ① — Qwen 대화 축 (페르소나 응답 루프)
+
+### 지시 프롬프트 원문
+1. "커밋했어 4단계 시작하자"
+2. "페르소나 어케 해야 재밌을까" → (4안 제시 후) "응 그럼 a로 근데 너무 밉진 않으면 좋겠어"
+
+### 기술적 해결책 및 ADR 요약
+
+**목표**: 말 걸면(V키) → STT → Qwen 페르소나 판단 → TTS 발화로 대화 루프를 닫는다. VoiceSandbox에서 완결 (ServeMode 연동은 ② 별도).
+
+**ADR-1 — 페르소나 A(씩씩한 신입 알바) 채택, 톤은 "얄밉지 않게" 하향.** 근거: ① 모델 서빙 성공률 60%인 게임에서 "덜렁대는 의욕 신입"은 AI 실패를 버그가 아닌 캐릭터성으로 흡수 ② F2 보이스(밝은 젊은 여성 톤)와 궁합 ③ 어떤 도발에도 착하게 반응하는 캐릭터라 Steam Live-Generated 가드레일 소명에 유리.
+
+**ADR-2 — 대화 클라이언트는 프리팹 내 선택적 컴포넌트.** `QwenDialogueClient`를 AiVoiceRig 프리팹의 9번째 컴포넌트로 추가하되, AiVoiceRig는 GetComponent가 null이면 대화 기능만 끄고 동작한다 — 이식성·부분 배포 유지. HTTP는 프로세스 전역 HttpClient 1개 공유(.NET 소켓 고갈 방지 관행).
+
+**ADR-3 — 가드레일 v1은 3겹.** ① 시스템 프롬프트(역할·1~2문장·한글 숫자·복명복창·실메뉴 12종 주입·거친 말 대응 규칙·이모지 금지) ② 입력 200자/응답 120자 상한(문장 경계 절단) ③ 출력 이탈 검출 — URL·도메인 패턴이 섞이면 통째 기각 후 폴백 wav (실측 근거: 온도 0.7에서 "googleapis.com" 혼입 1회 관찰. 부분 삭제보다 전체 기각이 안전).
+
+**ADR-4 — 프롬프트 반복(iteration) 실측 기반 확정.** 1차: 복명복창 없음·메뉴 환각(갈비/불고기) → 2차: 복창 규칙 추가·실제 메뉴 목록(ScriptableObjects/Menu displayName 12종) 주입 → 최종 2라운드 연속 통과: "3번 손님한테 서빙해"→"네, 삼 번 손님께 바로 가져다드릴게요", 잡담 추천이 실메뉴로 접지, 도발("너 죽을래?")에 기죽지 않고 업무 복귀. v1 범위 제외: 대화 이력(단발 문답), 게임 상태 주입(②에서).
+
+### 🕒 [2026-08-13 17:15] - 4단계 ① 구현: QwenDialogueClient + 리그 배선 + 페르소나 검증
+- **변경 목적**: 음성 대화 루프 완성 — 12단계 ADR 참조.
+- **수정/추가된 파일**:
+  - [QwenDialogueClient.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenDialogueClient.cs) (신규) — OpenAI 호환 chat 클라이언트 + 페르소나 프롬프트 + 가드레일 v1
+  - [AiVoiceRig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/AiVoiceRig.cs) (수정) — STT 인식 → Ask → OnReply → Speak 배선 (대화 컴포넌트 선택적)
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — QwenDialogueClient 컴포넌트 추가
+- **세부 변경점**:
+  - 검증: 전 스크립트 Roslyn 컴파일 EXIT=0. 페르소나 4시나리오(정상 명령·도발·잡담·관계성) × 2라운드 실서버 통과, 웜 상태 응답 1.3~1.8초.
+  - 예상 전체 체감(발화 종료→첫 오디오): STT 2~3초 + Qwen ~1.5초 + TTS ~4초 ≈ 7~8초 — §14 p99 기준 수립 시 상시 연결·아시아 리전·문장 스트리밍 TTS 선행이 개선 지렛대.
+  - Qwen 콜드 스타트 실측 보완: /v1/models는 엔진 준비 전에 응답하므로 워밍업 판정은 chat 요청으로 할 것 (health 오탐 주의).
+  - Unity 실기동(V키 대화 루프) 사용자 확인 대기.
+  - **[동일 세션 후속] V키 대화 루프 사용자 실기동 통과 + 팀원 시연 완료.** 시연 중 간헐 실패 원인 2건 진단: ① 10분 유휴 종료 후 콜드 스타트가 클라이언트 타임아웃과 충돌 → 시연 동안 keep-warm 핑으로 대응 ② 응답 생성 중 V키 연타는 설계상 드롭(콘솔 경고로 식별 가능).
+
+### 🕒 [2026-08-13 19:35] - 핑퐁 지연 단축 A·B·C 적용 (7~8초 → 실제 ~4초·체감 즉답)
+- **변경 목적**: 발화→응답 7~8초의 분해 결과 추론(2초)이 아니라 연결(요청당 핸드셰이크 ~1.5초×2)·Modal CPU 합성(~2초)이 병목 — 세 지렛대를 적용.
+- **수정/추가된 파일**:
+  - [SttStreamClient.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/SttStreamClient.cs) (재작성) — **A: 상시 연결** (Start 선연결, 끊김 시 1회 재연결·재시도)
+  - [TtsStreamClient.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/TtsStreamClient.cs) (재작성) — A 동일 + 청크 전달 후에는 재시도 금지(같은 대사 앞부분 중복 재생 방지)
+  - [VoiceFallbackPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceFallbackPlayer.cs) (수정) — **B: 즉답 맞장구** `_ackClips`+`PlayAck()` 추가
+  - [AiVoiceRig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/AiVoiceRig.cs) (수정) — V키 뗀 직후 PlayAck → 진짜 응답은 같은 재생 큐 뒤에 자연 연결
+  - Assets/_Project/Audio/AiVoiceFallback/Ack{YesBoss,Checking,Moment}.wav (신규 3종) — 로컬 Supertonic F2로 합성한 맞장구 대사
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — _ackClips 3종 배선
+  - [modal_serve_voice.py](file:///C:/mainproject/vla_server/modal_serve_voice.py) (수정) — **C: TTS cpu 4→8, total_step 8→6** 재배포
+- **세부 변경점**:
+  - C 실측: 서버 문장 합성 ~2초 → **641~903ms** (재배포 후 로그 확인).
+  - A 효과 분리 실측: 웜 상태 클라이언트 총 3.5초 − 서버 0.9초 = 연결·왕복 ~2.6초/요청 — 상시 연결이 제거하는 몫과 일치. 예상 체인: STT ~1초 + Qwen ~1.5초 + TTS 첫 문장 ~1.2초 ≈ **3.5~4초**, 필러로 체감 즉답.
+  - 전 스크립트 Roslyn 컴파일 EXIT=0. Unity 실기동 검증은 사용자 확인 대기.
+  - 잔여 후속(미착수): Qwen 응답 스트리밍, STT 녹음 중 업로드, 출시 시 아시아 리전(§14), 중요 시연용 min_containers=1 옵션.
+
 ### 🕒 [2026-08-12 18:05] - 구간 ④ 탐색 검토 인수인계 문서 작성
 
 - **변경 목적**: 18단계 논의(민수 안 평가·하이브리드 권고·끝-끝 실측)를 팀원이 이어받을 수 있도록 단일 문서화.

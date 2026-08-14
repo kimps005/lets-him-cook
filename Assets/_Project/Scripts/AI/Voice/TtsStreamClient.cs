@@ -12,10 +12,11 @@ namespace AI.Voice
     /// <summary>
     /// TTS WebSocket 클라이언트 (prompts_dainyeyo.md 4단계 ADR-1).
     /// 대사 텍스트를 서버(vla_server/tts_service.py)로 보내면 서버가 문장 단위로
-    /// 나눠 합성하고, 클라이언트는 <b>첫 문장 오디오가 도착하는 즉시</b>
-    /// <see cref="OnAudioChunk"/>로 흘려보낸다 — STT→Qwen→TTS 직렬 지연(2~4초)을
-    /// 문장 스트리밍으로 은폐하는 4단계 검토의 필수 대응.
-    /// 요청이 겹치면 대기열에 쌓아 순서대로 처리한다 (대사 유실 방지).
+    /// 나눠 합성하고, 클라이언트는 첫 문장 오디오가 도착하는 즉시
+    /// <see cref="OnAudioChunk"/>로 흘려보낸다.
+    ///
+    /// 연결 수명: <b>상시 연결</b> — SttStreamClient와 동일한 이유(요청당 핸드셰이크
+    /// ~1.5초 제거). 요청이 겹치면 대기열에 쌓아 순서대로 처리한다 (대사 유실 방지).
     /// </summary>
     public class TtsStreamClient : MonoBehaviour
     {
@@ -34,6 +35,7 @@ namespace AI.Voice
 
         private readonly ConcurrentQueue<Action> _mainThreadQueue = new ConcurrentQueue<Action>();
         private readonly Queue<string> _pendingTexts = new Queue<string>(); // 메인 스레드 전용
+        private ClientWebSocket _socket;
         private bool _busy;
 
         [Serializable]
@@ -50,6 +52,17 @@ namespace AI.Voice
             public int sample_rate;
             public string pcm16_b64;
             public bool final;
+        }
+
+        private void Start()
+        {
+            // 워밍업 선연결 — 첫 발화가 핸드셰이크 비용을 내지 않게 한다
+            _ = WarmupAsync();
+        }
+
+        private void OnDestroy()
+        {
+            DisposeSocket();
         }
 
         /// <summary>대사 1건을 합성 대기열에 넣는다. 진행 중 요청이 있으면 끝난 뒤 이어서 처리된다.</summary>
@@ -79,24 +92,85 @@ namespace AI.Voice
             }
         }
 
+        private async Task WarmupAsync()
+        {
+            try
+            {
+                using (CancellationTokenSource cts =
+                    new CancellationTokenSource(TimeSpan.FromSeconds(_timeoutSeconds)))
+                {
+                    await EnsureConnectedAsync(cts.Token);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[TtsStreamClient] 선연결 실패(무해): {e.Message}");
+            }
+        }
+
+        /// <summary>연결이 없거나 닫혀 있으면 새로 연다. 요청 직렬화(_busy) 하에서만 호출된다.</summary>
+        private async Task EnsureConnectedAsync(CancellationToken token)
+        {
+            if (_socket != null && _socket.State == WebSocketState.Open)
+            {
+                return;
+            }
+            DisposeSocket();
+            _socket = new ClientWebSocket();
+            await _socket.ConnectAsync(new Uri(_serverUrl), token);
+        }
+
+        private void DisposeSocket()
+        {
+            if (_socket != null)
+            {
+                try { _socket.Dispose(); } catch { /* 이미 파손된 소켓 정리 중 예외는 무시 */ }
+                _socket = null;
+            }
+        }
+
         private async Task RequestAsync(string text)
         {
             try
             {
-                using (ClientWebSocket socket = new ClientWebSocket())
-                using (CancellationTokenSource cts =
-                    new CancellationTokenSource(TimeSpan.FromSeconds(_timeoutSeconds)))
+                await StreamSpeechAsync(text, retryOnce: true);
+                _mainThreadQueue.Enqueue(() => OnSpeechCompleted?.Invoke());
+            }
+            catch (Exception e)
+            {
+                string reason = e.Message;
+                _mainThreadQueue.Enqueue(() => OnError?.Invoke(reason));
+            }
+            finally
+            {
+                // _busy는 메인 스레드에서만 읽고 쓰므로 펌프를 통해 해제한다
+                _mainThreadQueue.Enqueue(() => _busy = false);
+            }
+        }
+
+        /// <summary>
+        /// 상시 소켓으로 요청을 보내고 문장 청크를 final까지 수신한다. 유휴 중 끊긴 소켓은
+        /// 버리고 딱 한 번 재연결·재시도한다. 단 <b>오디오를 하나라도 재생 큐에 넘긴 뒤에는
+        /// 재시도하지 않는다</b> — 같은 대사의 앞부분이 두 번 들리는 사고 방지.
+        /// </summary>
+        private async Task StreamSpeechAsync(string text, bool retryOnce)
+        {
+            bool anyChunkDelivered = false;
+            using (CancellationTokenSource cts =
+                new CancellationTokenSource(TimeSpan.FromSeconds(_timeoutSeconds)))
+            {
+                try
                 {
-                    await socket.ConnectAsync(new Uri(_serverUrl), cts.Token);
+                    await EnsureConnectedAsync(cts.Token);
                     string payload = JsonUtility.ToJson(new TtsRequest { type = "speak", text = text });
-                    await socket.SendAsync(
+                    await _socket.SendAsync(
                         new ArraySegment<byte>(Encoding.UTF8.GetBytes(payload)),
                         WebSocketMessageType.Text, true, cts.Token);
 
                     // 문장 단위 청크를 final까지 순차 수신 — 도착 즉시 재생 큐로 넘긴다
                     while (true)
                     {
-                        string message = await VoiceWsUtil.ReceiveTextAsync(socket, cts.Token);
+                        string message = await VoiceWsUtil.ReceiveTextAsync(_socket, cts.Token);
                         if (message == null)
                         {
                             throw new InvalidOperationException("서버가 완료 신호 없이 연결을 닫았습니다.");
@@ -113,6 +187,7 @@ namespace AI.Voice
                         int sampleRate = chunk.sample_rate;
                         if (samples.Length > 0 && sampleRate > 0)
                         {
+                            anyChunkDelivered = true;
                             _mainThreadQueue.Enqueue(() => OnAudioChunk?.Invoke(samples, sampleRate));
                         }
                         if (chunk.final)
@@ -120,21 +195,12 @@ namespace AI.Voice
                             break;
                         }
                     }
-
-                    _mainThreadQueue.Enqueue(() => OnSpeechCompleted?.Invoke());
-                    await socket.CloseAsync(
-                        WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
                 }
-            }
-            catch (Exception e)
-            {
-                string reason = e.Message;
-                _mainThreadQueue.Enqueue(() => OnError?.Invoke(reason));
-            }
-            finally
-            {
-                // _busy는 메인 스레드에서만 읽고 쓰므로 펌프를 통해 해제한다
-                _mainThreadQueue.Enqueue(() => _busy = false);
+                catch (Exception) when (retryOnce && !anyChunkDelivered)
+                {
+                    DisposeSocket();
+                    await StreamSpeechAsync(text, retryOnce: false);
+                }
             }
         }
     }

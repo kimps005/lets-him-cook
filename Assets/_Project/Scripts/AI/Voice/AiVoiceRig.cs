@@ -27,6 +27,7 @@ namespace AI.Voice
         private TtsStreamClient _tts;
         private TtsAudioPlayer _player;
         private VoiceFallbackPlayer _fallback;
+        private QwenDialogueClient _dialogue; // 선택적 — 없으면 STT는 이벤트 중계만 한다
 
         private void Awake()
         {
@@ -35,6 +36,7 @@ namespace AI.Voice
             _tts = GetComponent<TtsStreamClient>();
             _player = GetComponent<TtsAudioPlayer>();
             _fallback = GetComponent<VoiceFallbackPlayer>();
+            _dialogue = GetComponent<QwenDialogueClient>(); // 없어도 정상 (대화 기능만 비활성)
 
             // 방어: 프리팹 구성이 깨졌으면 어떤 컴포넌트가 빠졌는지 즉시 알린다
             if (_mic == null || _stt == null || _tts == null || _player == null || _fallback == null)
@@ -61,6 +63,11 @@ namespace AI.Voice
             _stt.OnError += HandleVoiceError;
             _tts.OnAudioChunk += _player.EnqueueSamples;
             _tts.OnError += HandleVoiceError;
+            if (_dialogue != null)
+            {
+                _dialogue.OnReply += Speak;
+                _dialogue.OnError += HandleVoiceError;
+            }
         }
 
         private void OnDisable()
@@ -74,6 +81,11 @@ namespace AI.Voice
             _stt.OnError -= HandleVoiceError;
             _tts.OnAudioChunk -= _player.EnqueueSamples;
             _tts.OnError -= HandleVoiceError;
+            if (_dialogue != null)
+            {
+                _dialogue.OnReply -= Speak;
+                _dialogue.OnError -= HandleVoiceError;
+            }
         }
 
         /// <summary>대사 1건을 TTS로 발화한다. 문장 단위로 스트리밍 재생된다.</summary>
@@ -101,6 +113,9 @@ namespace AI.Voice
 
         private void HandleMicCaptured(float[] samples, int sampleRate)
         {
+            // 즉답 맞장구 — 인식·응답이 도는 수 초를 체감 0초로 만든다.
+            // 진짜 응답 오디오는 같은 재생 큐의 뒤에 자연히 이어진다.
+            _fallback.PlayAck();
             _stt.SendAudio(samples, sampleRate);
         }
 
@@ -108,6 +123,11 @@ namespace AI.Voice
         {
             Debug.Log($"[AiVoiceRig] STT 인식: \"{text}\"");
             TranscriptReceived?.Invoke(text);
+            // 4단계 ① 대화 축: 인식 텍스트를 페르소나 응답으로 잇는다 (응답은 OnReply → Speak)
+            if (_dialogue != null)
+            {
+                _dialogue.Ask(text);
+            }
         }
 
         private void HandleVoiceError(string reason)

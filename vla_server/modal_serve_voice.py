@@ -78,7 +78,7 @@ def stt():
 
 @app.function(
     image=tts_image,
-    cpu=4,  # Supertonic은 CPU 합성 0.7~0.8초/문장 실측 — GPU 불요 (4단계 ADR-1)
+    cpu=8,  # 4코어 실배포에서 문장당 ~2초 실측(로컬 데스크톱의 3배) — 8코어로 증설
     memory=8 * 1024,
     scaledown_window=10 * 60,
     max_containers=1,
@@ -95,4 +95,6 @@ def tts():
 
     engine = load_text_to_speech("/opt/supertonic/assets/onnx", False)
     style = load_voice_style(["/opt/supertonic/assets/voice_styles/F2.json"], verbose=False)
-    return T.create_app(engine, style, total_step=8, speed=1.05)
+    # total_step 8→6: 확산 스텝은 품질↔속도 선형 트레이드오프 (4단계 검토).
+    # 짧은 대사 청감 차이가 미미한 구간이라 지연 단축 우선 — 품질 이슈 시 8로 복귀
+    return T.create_app(engine, style, total_step=6, speed=1.05)

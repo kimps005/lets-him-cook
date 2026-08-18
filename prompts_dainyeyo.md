@@ -805,3 +805,77 @@
   - `GetParameters().Length` 사전 검증 추가 — 다음에 시그니처가 또 바뀌면 조용한 런타임 파손 대신 원인이 적힌 콘솔 에러로 끊는다.
   - 부수 확인: 원격이 `SetField(policy, "_serverUrl", ...)`를 Assemble에 추가해, 종전에 코드 기본값으로만 결정되던 서버 주소에 주입 지점이 생겼다(팀 공유용 오버라이드 구현이 쉬워짐).
 - **병합 검증**: 파일 겹침 0건, `ServeMode.unity` 무변경(양쪽 모두), 데모 리플렉션 대상 4종·팀원 수정 파일의 공개 API 4종 전부 생존 확인, 변경 2파일 Roslyn 단독 컴파일 에러 0.
+
+## 📌 8단계: 최종 서빙 FSM(4단계 픽셀 계약) 리허설 파이프라인 구축
+
+- **사용자 지시 프롬프트**: "서빙 fsm 새로 만들었는데 그거 리허설 돌려보고 싶어 허깅페이스에 teamechu에 올라와있어서 다운 받고 리허설 할 거 만들어줘" + 서빙 4단계(LOOK_AT_ORDER_MONITOR → LOOK_AT_SERVING_TRAY → PICKUP_SERVING_TRAY → SEARCH_CUSTOMER)·수거 8단계 유지·26개 태스크 문자열 구조 확인 (2026-08-14)
+- **기술적 해결책 및 ADR**:
+  - **검증 우선**: 체크포인트 `TeamMechu/xvla-FSM-final-1110-30k`의 `train_meta.json`(샘플링 그룹 12종 = 서빙 4 + 수거 8)과 데이터셋 `TeamMechu/final-fsm-dataset`의 `meta/tasks.parquet`(정확히 26개)로 사용자 서술을 교차 검증. 서빙 태스크는 `TASK_STAGE=`만 붙는 픽셀 계약(VLM_RESULT 없음), 수거 8종은 구계약 유지임을 실측.
+  - **ADR-1 (서버 계약 반입)**: main의 `parse_fsm_task`는 VLM_RESULT 필수라 새 서빙 지시문을 전부 반려한다. 최민수 브랜치(`origin/codex/260813-choiminsu-data-collection`)의 `FSM_task_contract.py`(+`serve_xvla_FSM.py` 표기 4줄)를 `git restore --source`로 워킹트리에만 반입(커밋 없음, 8/5 데모 반입과 동일 관례). 반입본 파서에 데이터셋 26개 문자열 전수 투입 → 전부 통과, `compose_final_serve_task` 4종 출력이 데이터셋 문자열과 문자 단위 일치 확인.
+  - **ADR-2 (지시문 소유권 역전)**: 러너 `_fsmDriver` 필드는 sealed `TeleopEvalVlmFsmDriver` 구체 타입이라 새 계약 드라이버를 대입할 수 없다. 러너 무수정 확장으로, `_fsmDriver=null`·oracle 힌트 off 경로에서 지시문이 롤아웃 시작 시 1회만 설정된다는 성질을 이용 — 실행 순서 -100의 신규 컴포넌트가 `VlaInferenceClient.TrySetInstruction`(동일 문자열 조기 반환)으로 매 프레임 지시문을 덮어써 소유권을 가져온다.
+  - **ADR-3 (전이 oracle)**: 단계 전이는 수집기 `CoreStageAutoCollector`(최민수 브랜치)의 판정을 초 단위로 이식 — 화면 중앙 박스(±0.07/±0.09) 0.3초 연속 + 단계 최소 0.4초(10Hz 틱 3/4개 환산). 주문 번호는 외부 VLM/OCR 대행으로 `ServingCounterManager.TryGetCurrentTrayOrderNumber`에서 읽어 메모리에만 저장, SEARCH_CUSTOMER 지시문에서만 주입(픽업 전 노출 금지 계약 준수). 실제 픽업 성공(ServingTray 보유)은 단계 무관 SEARCH 직행.
+  - **ADR-4 (시작 자세)**: 러너의 시드 자세(오프셋 (1.1,-1.1)·무작위 yaw)를 롤아웃 시작 에지에서 수집 분포 자세(배선대 앞 (0,-1.1)·정면·pitch 0)로 덮어쓴다 — 모니터/트레이 단계 학습 프레임 전부가 이 고정 자세 출발이기 때문. AICameraRig `_pitch`는 리플렉션 초기화(프로젝트 관례).
+  - **ADR-5 (조립 재사용)**: 런처는 `TeleopEvalLauncher.Assemble(fsm=false)`을 리플렉션 재사용(서버 8765·V2 드라이버 미배선) 후 화면 중앙 픽업만 재활성화 — PICKUP 데이터가 화면 중앙 광선 규약으로 수집됐기 때문.
+
+### 🕒 [2026-08-14 13:00] - 최종 FSM 리허설 파이프라인 구현 (서버 계약 반입 + Unity 신규 2파일)
+- **변경 목적**: 새 체크포인트 `TeamMechu/xvla-FSM-final-1110-30k`를 로컬에서 리허설(평가 배치)할 수 있는 전체 배관 구축.
+- **수정/추가된 파일**:
+  - [FSM_task_contract.py](file:///C:/mainproject/vla_server/FSM_task_contract.py) (수정 — 최민수 브랜치 반입, 미커밋)
+  - [serve_xvla_FSM.py](file:///C:/mainproject/vla_server/serve_xvla_FSM.py) (수정 — 동일 반입, health 표기 4줄)
+  - [run_serve_FSM_final.bat](file:///C:/mainproject/vla_server/run_serve_FSM_final.bat) (신규 — conda vla로 새 체크포인트 8765 기동 런처)
+  - [FinalFsmRehearsalDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/FinalFsmRehearsalDriver.cs) (신규 — 4단계 픽셀 계약 지시문 공급기)
+  - [FinalFsmRehearsalLauncher.cs](file:///C:/mainproject/Assets/Editor/FinalFsmRehearsalLauncher.cs) (신규 — Tools > VLA 평가 > 최종 FSM 리허설 스모크 10회 / 50회 메뉴)
+- **세부 변경점**:
+  - 체크포인트(약 3.4GB)를 HF 캐시로 다운로드, `from_pretrained` 자동 로드 경로 확립.
+  - 데이터셋 26개 태스크 문자열이 반입 파서를 전수 통과함을 스크립트로 검증.
+  - 신규 Unity 2파일은 기존 코드 무수정(리플렉션·덮어쓰기 확장), Unity Roslyn 단독 컴파일 에러 0.
+
+### 🕒 [2026-08-14 13:20] - 액션 스페이스 이름 불일치 해소 + 서버 추론 스모크 통과
+- **변경 목적**: 새 체크포인트 config의 `action_mode="unity_serve5_final"`이 로컬 미등록이라 로드가 KeyError로 실패 — 학습(Modal) 쪽에서만 등록된 이름으로 확인(전 브랜치 grep 0건).
+- **수정/추가된 파일**:
+  - [run_serve_FSM_final.py](file:///C:/mainproject/vla_server/run_serve_FSM_final.py) (신규 — 별칭 등록 후 serve_xvla_FSM.main 위임 진입점)
+  - [run_serve_FSM_final.bat](file:///C:/mainproject/vla_server/run_serve_FSM_final.bat) (수정 — 진입점 교체)
+- **세부 변경점**:
+  - config 실측 대조: 행동 계약(실행 5채널·패딩 20·interact 시그모이드)이 `unity_serve5`와 동일. 이름 차이는 학습 손실 설정 구분용이라 추론 무영향 → `ACTION_REGISTRY`에 기존 클래스를 새 이름의 별칭으로 등록(기존 파일 무수정).
+  - **서버 스모크 통과**: 새 체크포인트 로드 후 8765에서 픽셀 계약 서빙 4단계 지시문 전부 chunk_len=30·action_dim=5 정상 응답(0.6~1.7초/회), 구계약 수거 지시문 정상, V2 문자열(`VISUAL_HINT=`)은 계약 오류로 정상 반려.
+
+### 🕒 [2026-08-14 14:35] - 리허설 환경에 홀 한정 NavMesh 베이크 추가 (사용자 지시)
+- **변경 목적**: 씬 뷰에 NavMesh가 없다는 사용자 관찰 → 8/5 데모 리허설과 동일하게 홀 한정 NavMesh를 넣으라는 지시. (기술 사실: 이 리허설의 이동은 모델 직접 제어라 NavMesh 소비자는 없음 — 환경 동일화 목적임을 고지 후 반영.)
+- **수정/추가된 파일**: [FinalFsmRehearsalLauncher.cs](file:///C:/mainproject/Assets/Editor/FinalFsmRehearsalLauncher.cs) (수정)
+- **세부 변경점**:
+  - 런처가 조립 직후 `DemoServeDirector`를 하네스에 부착, `_movement`만 배선한 뒤 검증된 `EnsureNavMeshBaked`(좌석 유도 볼륨 + 주방·출입문 절단)를 리플렉션 호출 — 베이크 로직 중복 구현 회피.
+  - 베이크 직후 디렉터 컴포넌트 비활성화 — Update의 데모 토글 키(F9)가 리허설과 겹쳐 데모 루프를 켜는 사고 차단.
+  - Roslyn 단독 컴파일 에러 0.
+
+### 🕒 [2026-08-14 15:30] - 스모크 0/10 원인 규명(시작 pitch 분포 밖) + VLM 번호 판독 통합
+- **변경 목적**: 1차 스모크 0/10(전판 타임아웃, FSM 전이 0건) 원인 격리 및 실전 구성(VLM 번호 판독) 전환 지시 반영.
+- **원인 규명 과정** (모델·서버 결백 입증):
+  - 학습 모니터 프레임을 서버에 재생 → 정상 pitch-up(+0.2~0.8)·이동 0. 상태 벡터 변형(제로/부호 반전)에도 행동 불변 — 모델은 이미지 지배적.
+  - 드라이버에 관측 덤프(클라이언트 캡처 경로 리플렉션 재사용) 추가, 1회 진단 실측: 모델이 배회가 아니라 **pitch를 80° 클램프까지 폭주** + yaw가 홀로 이탈. 시작 pitch 0(수평)은 학습 모니터 단계(시작 +11.8~+14.8°, 평균 +13.6°)에 존재하지 않는 화면.
+  - 부수 발견: 텔레포트 당일 프레임의 첫 관측이 이전 카메라 자세로 캡처되는 타이밍 결함(AICameraRig가 LateUpdate에서 앵커 추종).
+- **수정/추가된 파일**:
+  - [FinalFsmRehearsalDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/FinalFsmRehearsalDriver.cs) (수정 — 시작 pitch +13.6°, 텔레포트 직후 카메라 즉시 동기화, 관측 덤프 진단, VLM 번호 판독 모드)
+  - [FinalFsmRehearsalLauncher.cs](file:///C:/mainproject/Assets/Editor/FinalFsmRehearsalLauncher.cs) (수정 — 1회 진단 메뉴, VLM/oracle 번호 모드 분리 메뉴, QwenVlmFsmClient 배선)
+- **세부 변경점**:
+  - 모니터→트레이 전이가 VLM 모드에서 "Qwen이 모니터 번호 판독 성공(1~15 범위 검증)"으로 변경 — 기존 `TryRequestTrayNumberDecision`(데모 트랙 산출물) 재사용, 세대 가드로 지연 응답 폐기.
+  - 트레이 중앙·픽업·서빙 판정은 기존 유지(픽셀 계약상 경계는 기하/이벤트).
+  - 메뉴 기본은 VLM, `(oracle 번호)` 변형은 VLM 요인 제거 A/B용.
+
+### 🕒 [2026-08-14 16:10] - pitch 대역 클램프 + 단계 성공 로그
+- **변경 목적**: VLM 1회 진단에서 시작 pitch 교정 후에도 카메라가 학습 정지점(~37°)을 지나쳐 80°에 고착(추론 왕복 0.7초 지연 과회전 + 학습에 복귀 데이터 부재). 그 상태에서 VLM이 타깃 #1을 #7로 오독. + 사용자 요청: 단계 성공을 로그로 명시.
+- **수정/추가된 파일**: [FinalFsmRehearsalDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/FinalFsmRehearsalDriver.cs) (수정)
+- **세부 변경점**:
+  - 단계별 pitch 대역 클램프(8/5 클램프 실험과 동일 원리): 모니터 [0°, +40°], 트레이/픽업 [−40°, +25°], 탐색은 무클램프. 경계 도달 시 카메라를 세워 관측을 분포 안으로 유지.
+  - 성공 로그: ✅ 모니터 확인(VLM 판독) / ✅ 트레이 조준 / ✅ 픽업 성공 / 🎉 서빙 성공(주문 상태 추적) / 롤아웃 종료 요약(✅·❌, 최종 단계, 경과). 판독 번호와 일치하는 활성 주문이 없으면 오독 경고.
+
+### 🕒 [2026-08-14 17:00] - 상태 pitch 부호 반전 + 첫 스모크 10회(0/10) 깔때기 분석 + 판정 주체 교정
+- **변경 목적**: 트레이 하강 불능의 진범 규명(상태 pitch 부호 역전) 및 사용자 지시 2건 반영 — ① 실전 구성은 VLM 번호 판독, ② 트레이 조준 완료 판정을 oracle(게임 좌표)이 아닌 VLA 행동으로.
+- **핵심 규명**: 데이터셋 상태 pitch는 양수=위, 클라이언트 전송은 구 규약 양수=아래 — 부호 역전으로 모델이 시선 스윙 방향을 오판. 서버 진입점(run_serve_FSM_final.py)에서 build_observation 몽키패치로 반전(클라이언트 무수정). 반전 후 1회 진단: 모니터→VLM 정독→트레이 하강 스윙→실제 픽업 성공(26.2s)→탐색 진입(사상 첫 3단계 완주). 탐색 5초 만에 조기 a4가 수집용 강제 전달 핸들러에 의해 오배달 확정.
+- **스모크 10회 (VLM, 60초 타임아웃)**: 서빙 0/10. 깔때기 — 모니터 고착 4(VLM 미판독), 픽업 고착 4(a4 2~8회 전부 빗나감), 탐색 진입 2(픽업 성공, 이후 배회로 접근 실패). VLM 판독: 정독 2/오독 4(#1→#2, conf 0.95)/실패 4.
+- **수정/추가된 파일**:
+  - [run_serve_FSM_final.py](file:///C:/mainproject/vla_server/run_serve_FSM_final.py) (수정 — 상태 pitch 부호 패치)
+  - [FinalFsmRehearsalDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/FinalFsmRehearsalDriver.cs) (수정)
+- **세부 변경점**:
+  - 트레이 조준 완료 판정을 화면 중앙 oracle → **시선 안정(settle) 감지**로 교체: 창 0.5초 동안 pitch/yaw 이탈 1.5° 미만이면 전이. 게임 좌표 무참조 — 판정 주체가 VLA 행동뿐.
+  - VLM 판독 신뢰화: 시선 안정 시에만 요청(스윙 중 캡처가 오독 원인), **2회 연속 동일 번호 합의제**, 모니터 pitch 상한 45→40°(숫자 잘림 방지, 40 정독 실측).
+  - 클램프 대역 학습 실측 반영: 트레이 단계 [−34, +45]. yaw 대역 ±12°(시작 정면 기준).

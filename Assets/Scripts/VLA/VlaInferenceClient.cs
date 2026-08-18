@@ -158,6 +158,28 @@ namespace Scripts.VLA
         public string Instruction => _instruction;
 
         /// <summary>
+        /// 서빙 트레이 픽업 단계에서 사용할 전진 통로의 목표 위치와 정지 거리를 설정한다.
+        /// </summary>
+        /// <param name="targetPosition">초기 트레이 정렬 시 조회한 트레이 목표 위치.</param>
+        /// <param name="stopDistanceMeters">이 거리 안에서 연속 이동을 정지할 기준 거리.</param>
+        public void ConfigurePickupMotionConstraint(
+            Vector3 targetPosition,
+            float stopDistanceMeters)
+        {
+            _pickupMotionTargetPosition = targetPosition;
+            _pickupMotionStopDistanceMeters = Mathf.Max(0f, stopDistanceMeters);
+            _pickupMotionConstraintEnabled = true;
+        }
+
+        /// <summary>새 평가 런을 시작할 때 픽업 단계 전용 이동 제약을 초기화한다.</summary>
+        public void ClearPickupMotionConstraint()
+        {
+            _pickupMotionConstraintEnabled = false;
+            _pickupMotionTargetPosition = Vector3.zero;
+            _pickupMotionStopDistanceMeters = 0f;
+        }
+
+        /// <summary>
         /// 지시문을 런타임에 교체한다. 평가 러너가 시드마다 타깃 번호를 바꿔야 하므로 필요하다(§5.4.2).
         /// 인스펙터 고정값만으로는 롤아웃마다 다른 타깃을 지정할 수 없다.
         /// </summary>
@@ -181,6 +203,8 @@ namespace Scripts.VLA
             }
 
             _instruction = normalized;
+            _orderMonitorPitchDiagnosticCount = 0;
+            _pickupActionDiagnosticCount = 0;
             if (IsRunning)
             {
                 // FSM 단계가 바뀌었는데 이전 단계에서 받은 행동을 계속 실행하면 VLM의 결정이
@@ -220,6 +244,9 @@ namespace Scripts.VLA
         private AICameraRig _cameraRig;
         private CharacterController _characterController;
         private VlaInferenceFSMInstructionBridge _fsmBridge;
+        private bool _pickupMotionConstraintEnabled;
+        private Vector3 _pickupMotionTargetPosition;
+        private float _pickupMotionStopDistanceMeters;
 
         /// <summary>in-flight 요청을 방치로 판정하는 시간(초). 로컬 실측 RTT 0.7~1.0초의 3배 여유값이다.</summary>
         private const float REQUEST_TIMEOUT_SECONDS = 3f;
@@ -235,6 +262,8 @@ namespace Scripts.VLA
         private bool _stalledLogEmitted;
 
         private ObservationFrameCapture _frameCapture;
+        private int _orderMonitorPitchDiagnosticCount;
+        private int _pickupActionDiagnosticCount;
 
         // ─────────────────────── 메시지 규약 (서버와 합의) ───────────────────────
 
@@ -371,6 +400,7 @@ namespace Scripts.VLA
             // 직전 롤아웃의 잔여 카운트를 읽어 "t=0.0 유령 발화"로 오인하고, 그만큼 기준선이
             // 부풀어 이후 실제 발화 스냅샷을 놓친다 (2026-07-30 스모크에서 롤아웃 2~10 전부 관측).
             InteractFireCount = 0;
+            _pickupActionDiagnosticCount = 0;
 
             _socket = new ClientWebSocket();
             _cancellation = new CancellationTokenSource();
@@ -571,9 +601,51 @@ namespace Scripts.VLA
         private void ApplyAction(TeleopAction action)
         {
             // TeleopAction 생성자가 연속 4채널을 [-1,1]로 클램프하고 interact를 0.5 기준 이진화해 둔 상태다
+            bool isPickupStage =
+                _fsmBridge != null &&
+                _fsmBridge.CurrentStage ==
+                FirstPersonFSMTaskStateMachine.SERVE_PICKUP_SERVING_TRAY;
+            TeleopAction rawAction = action;
+            float horizontalDistance = -1f;
+            if (_pickupMotionConstraintEnabled && isPickupStage)
+            {
+                horizontalDistance = HorizontalDistance(
+                    _movement.transform.position,
+                    _pickupMotionTargetPosition);
+                action = VlaPickupMotionConstraint.Apply(
+                    action,
+                    horizontalDistance,
+                    _pickupMotionStopDistanceMeters);
+            }
+
+            // 픽업 실패 원인 분리를 위한 진단 로그다. raw/applied interact와
+            // 상승 에지·차단 상태를 함께 기록하지만, 실제 제어값은 변경하지 않는다.
+            if (isPickupStage && _pickupActionDiagnosticCount < 64)
+            {
+                Debug.Log(
+                    $"[VlaInferenceClient][PickupAction] sample={_pickupActionDiagnosticCount}, " +
+                    $"rawInteract={rawAction.interact:F3}, appliedInteract={action.interact:F3}, " +
+                    $"rawFiring={rawAction.interact >= 0.5f}, " +
+                    $"prevFiring={_prevInteractFiring}, suspended={InteractionsSuspended}, " +
+                    $"constraint={_pickupMotionConstraintEnabled}, " +
+                    $"horizontalDistance={horizontalDistance:F3}, " +
+                    $"stopDistance={_pickupMotionStopDistanceMeters:F3}", this);
+                _pickupActionDiagnosticCount++;
+            }
+
             _movement.SetMoveInput(new Vector2(action.strafe, action.forward));
             _movement.RotateBy(action.yaw * _maxYawSpeedDegPerSec / _tickHz);
+            float pitchBefore = _cameraRig != null ? _cameraRig.PitchDegrees : 0f;
             _cameraRig.ApplyPitchDelta(action.pitch * _maxPitchDeltaPerTick);
+            if (_instruction.IndexOf("look at order monitor", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                _orderMonitorPitchDiagnosticCount < 12)
+            {
+                Debug.Log(
+                    $"[VlaInferenceClient][OrderMonitorPitch] tick={_orderMonitorPitchDiagnosticCount}, " +
+                    $"actionPitch={action.pitch:F3}, delta={action.pitch * _maxPitchDeltaPerTick:F2}deg, " +
+                    $"before={pitchBefore:F2}deg, after={_cameraRig.PitchDegrees:F2}deg (양수=위)", this);
+                _orderMonitorPitchDiagnosticCount++;
+            }
 
             // interact(a4)는 상승 에지에서만 1회 발화 — 쿨다운은 통합 진입점(TryInteract)이 담당
             bool firing = action.interact >= 0.5f;
@@ -895,6 +967,12 @@ namespace Scripts.VLA
             Debug.Log($"[VlaInferenceClient] RTT {_lastRoundTripMs:F0}ms | 버퍼 잔여 {remaining}틱 | " +
                       $"언더플로 누적 {_underflowTicks}틱 | staleness 스킵 누적 {_stalenessSkippedTicks}틱 | " +
                       $"요청 타임아웃 {_timedOutRequests}회");
+        }
+        private static float HorizontalDistance(Vector3 a, Vector3 b)
+        {
+            a.y = 0f;
+            b.y = 0f;
+            return Vector3.Distance(a, b);
         }
     }
 }

@@ -168,6 +168,7 @@ namespace Scripts.ServeMode
         [Header("X-VLA-FSM 평가")]
         [Tooltip("지정하면 실제 VLM 화면 판정으로 TASK_STAGE/VLM_RESULT 지시문을 공급한다 (FSM 모델 전용).")]
         [SerializeField] private TeleopEvalVlmFsmDriver _fsmDriver;
+        [SerializeField] private TeleopEvalHallNavMeshAssist _navMeshAssist;
 
         private bool _wrongServeObserved;
         private string _wrongServeDetail;
@@ -232,6 +233,22 @@ namespace Scripts.ServeMode
 
             result.targetOrderNumber = target.Number;
             result.targetSeatId = ResolveSeatName(target);
+
+            // 전역 이동은 테이블 홀 전용 NavMesh로 수행하고, 배식대 3m 지점부터 VLM/VLA에 넘긴다.
+            if (_navMeshAssist != null)
+            {
+                bool navMeshArrived = false;
+                yield return _navMeshAssist.NavigateToServingMatApproach(
+                    3f,
+                    arrived => navMeshArrived = arrived);
+                if (!navMeshArrived)
+                {
+                    result.terminationReason = "setup_failed";
+                    result.detail = "테이블 홀 전용 NavMesh로 배식대 3m 접근에 실패했습니다.";
+                    onDone?.Invoke(result);
+                    yield break;
+                }
+            }
 
             // ── 조리 완료 대기 ──────────────────────────────────────────
             // 서빙은 "음식이 배선대에 올라온 뒤"에 시작하는 태스크다. 주문 접수 직후에는 가져갈

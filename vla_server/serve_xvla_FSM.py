@@ -47,7 +47,7 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
             "model_family": MODEL_FAMILY_NAME,
             # 픽셀 계약(서빙 A안, 2026-08-12)은 VLM_RESULT 없이 TASK_STAGE만 온다 —
             # parse_fsm_task가 두 형식을 모두 검증한다.
-            "instruction_contract": "TASK_STAGE (+ VLM_RESULT | pixel: 없음)",
+            "instruction_contract": "serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT",
         }
 
     @app.websocket("/infer")

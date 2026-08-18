@@ -48,7 +48,7 @@ namespace Scripts.VLA
     }
 
     /// <summary>화면의 주문 번호 판독 결과.</summary>
-    public sealed class VlmTrayNumberResult
+    public sealed class VlmOrderNumberResult
     {
         public bool Success;
         public int Number;
@@ -306,7 +306,7 @@ namespace Scripts.VLA
         }
 
         /// <summary>현재 관측 프레임에 보이는 주문 번호를 VLM에 판독시킨다.</summary>
-        public bool TryRequestTrayNumberDecision(Action<VlmTrayNumberResult> completed)
+        public bool TryRequestOrderNumberByVlm(Action<VlmOrderNumberResult> completed)
         {
             if (!TryAcquireRequestSlot())
             {
@@ -315,8 +315,8 @@ namespace Scripts.VLA
 
             int generation = _sessionGeneration;
             IsRequestInFlight = true;
-            StartCoroutine(RequestTrayNumber(
-                BuildTrayNumberPrompt(),
+            StartCoroutine(RequestOrderNumberByVlm(
+                BuildOrderNumberPrompt(),
                 generation,
                 completed));
             return true;
@@ -628,16 +628,16 @@ namespace Scripts.VLA
             }
         }
 
-        private IEnumerator RequestTrayNumber(
+        private IEnumerator RequestOrderNumberByVlm(
             string prompt,
             int generation,
-            Action<VlmTrayNumberResult> completed)
+            Action<VlmOrderNumberResult> completed)
         {
             yield return null;
 
-            var result = new VlmTrayNumberResult();
+            var result = new VlmOrderNumberResult();
             var exchange = new VlmExchange();
-            yield return ExecuteVisionExchange(prompt, "TrayNumber", exchange);
+            yield return ExecuteVisionExchange(prompt, "OrderNumberVLM", exchange);
             result.LatencyMs = exchange.LatencyMs;
 
             if (!exchange.Succeeded)
@@ -660,10 +660,10 @@ namespace Scripts.VLA
             }
             RegisterUsage(usage);
 
-            VlmTrayNumberPayload payload;
+            VlmOrderNumberPayload payload;
             try
             {
-                payload = JsonUtility.FromJson<VlmTrayNumberPayload>(content);
+                payload = JsonUtility.FromJson<VlmOrderNumberPayload>(content);
             }
             catch (Exception exception)
             {
@@ -676,7 +676,12 @@ namespace Scripts.VLA
 
             float confidence = Mathf.Clamp01(payload != null ? payload.confidence : 0f);
             int number = payload != null ? payload.number : 0;
-            if (number <= 0 || confidence < _minimumConfidence)
+            Debug.Log(
+                $"[QwenVlm][OrderNumberRaw] content={content}, parsedNumber={number}, " +
+                $"confidence={confidence:F2}, latency={result.LatencyMs:F0}ms", this);
+            // 번호를 잘못 읽었더라도 1~15 범위의 판독값은 그대로 외부 메모리에 기록한다.
+            // 신뢰도 임계값으로 다른 번호로 교정하거나 추정하지 않는다.
+            if (number <= 0)
             {
                 number = 0;
             }
@@ -941,7 +946,7 @@ namespace Scripts.VLA
                 "\"confidence\":0.0,\"reason\":\"short visual evidence\"}.";
         }
 
-        private static string BuildTrayNumberPrompt()
+        private static string BuildOrderNumberPrompt()
         {
             return
                 "You are the vision module of a restaurant serving robot. Inspect the unmodified " +
@@ -1155,7 +1160,7 @@ namespace Scripts.VLA
         }
 
         [Serializable]
-        private sealed class VlmTrayNumberPayload
+        private sealed class VlmOrderNumberPayload
         {
             public int number;
             public float confidence;

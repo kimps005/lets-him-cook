@@ -40,17 +40,36 @@ namespace Editor
         [MenuItem(MENU_ROOT + "FSM 스모크 10회 시작", priority = 10)]
         private static void RunFsmSmoke() => Launch(10, oracleHint: false, fsm: true);
 
+        [MenuItem(MENU_ROOT + "FSM 스모크 10회 (VLM 프레임 저장) 시작", priority = 13)]
+        private static void RunFsmSmokeWithVlmFrames() =>
+            Launch(10, oracleHint: false, fsm: true, diagnostic: true);
+
+        [MenuItem(MENU_ROOT + "FSM 스모크 5회 (VLM 프레임 저장) 시작", priority = 14)]
+        private static void RunFsmSmokeFiveWithVlmFrames() =>
+            Launch(5, oracleHint: false, fsm: true, diagnostic: true);
+
+        [MenuItem(MENU_ROOT + "FSM 주문번호 판독 진단 1회", priority = 12)]
+        private static void RunFsmOrderNumberDiagnostic() =>
+            Launch(1, oracleHint: false, fsm: true, diagnostic: true);
+
         [MenuItem(MENU_ROOT + "FSM 게이트 100회 시작", priority = 11)]
         private static void RunFsmGate() => Launch(100, oracleHint: false, fsm: true);
 
         [MenuItem(MENU_ROOT + "배관만 조립 (수동 확인용)", priority = 20)]
         private static void AssembleOnly() => Assemble(false, out _, out _);
 
-        private static void Launch(int rollouts, bool oracleHint, bool fsm = false)
+        private static void Launch(int rollouts, bool oracleHint, bool fsm = false, bool diagnostic = false)
         {
-            if (!Assemble(fsm, out TeleopEvalRunner runner, out TeleopEvalBatch batch))
+            if (!Assemble(fsm, out TeleopEvalRunner runner, out TeleopEvalBatch batch, diagnostic))
             {
                 return;
+            }
+
+            if (diagnostic && fsm)
+            {
+                var diagnosticVlm = runner.GetComponent<QwenVlmFsmClient>();
+                SetField(diagnosticVlm, "_debugDumpFrames", true);
+                SetField(diagnosticVlm, "_debugDumpFrameLimit", Mathf.Max(1, rollouts));
             }
 
             // 하네스 오브젝트가 플레이 세션 동안 살아남으므로, oracle 플래그는 **매번 명시 설정**한다.
@@ -68,7 +87,11 @@ namespace Editor
         }
 
         /// <summary>필요한 컴포넌트를 찾아 붙이고 참조를 연결한다.</summary>
-        private static bool Assemble(bool fsm, out TeleopEvalRunner runner, out TeleopEvalBatch batch)
+        private static bool Assemble(
+            bool fsm,
+            out TeleopEvalRunner runner,
+            out TeleopEvalBatch batch,
+            bool diagnostic = false)
         {
             runner = null;
             batch = null;
@@ -132,6 +155,8 @@ namespace Editor
             var policy = harness.GetComponent<VlaInferenceClient>() ?? harness.AddComponent<VlaInferenceClient>();
             runner = harness.GetComponent<TeleopEvalRunner>() ?? harness.AddComponent<TeleopEvalRunner>();
             batch = harness.GetComponent<TeleopEvalBatch>() ?? harness.AddComponent<TeleopEvalBatch>();
+            var navMeshAssist = harness.GetComponent<TeleopEvalHallNavMeshAssist>()
+                ?? harness.AddComponent<TeleopEvalHallNavMeshAssist>();
 
             // private [SerializeField]는 인스펙터 전용이라 코드에서 직접 못 넣는다. 리플렉션으로 채운다 —
             // 평가 전용 조립이므로 필드를 public으로 여는 것보다 이쪽이 침습이 적다.
@@ -141,6 +166,8 @@ namespace Editor
             SetField(runner, "_policy", policy);
             SetField(runner, "_policyRig", rig.transform);
             SetField(runner, "_wrongServeHandler", wrongServe);
+            navMeshAssist.Configure(movement, rig.transform, observation.GetComponent<Scripts.Camera.AICameraRig>());
+            SetField(runner, "_navMeshAssist", navMeshAssist);
             // oracle 힌트의 가시성 판정 카메라 = 관측 카메라. 다른 카메라를 쓰면 판정 기하가
             // 모델이 보는 프레임과 어긋나 힌트 의미가 학습 때와 달라진다.
             SetField(runner, "_hintCamera", observation);
@@ -159,7 +186,13 @@ namespace Editor
                     ?? harness.AddComponent<TeleopEvalVlmFsmDriver>();
 
                 vlm.Configure(observation);
-                driver.Configure(bridge, policy, vlm, observation);
+                if (diagnostic)
+                {
+                    // 1회 진단에서만 관측 프레임을 저장해 모니터가 실제로 보이는지 검증한다.
+                    SetField(vlm, "_debugDumpFrames", true);
+                    SetField(vlm, "_debugDumpFrameLimit", 3);
+                }
+                driver.Configure(bridge, policy, vlm, observation, navMeshAssist);
                 SetField(runner, "_fsmDriver", driver);
                 // VLM은 관측 화면 중앙의 목표를 확인한다. 상호작용도 같은 광선 규약을 써야
                 // 확인한 빈 트레이가 아닌 단순 최근접 물체를 집는 판정 불일치가 생기지 않는다.

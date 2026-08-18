@@ -1,43 +1,20 @@
-"""1인칭 VLM+FSM+VLA 작업 문자열과 레거시 녹화 재라벨링 계약.
-
-기존 녹화 파일은 수정하지 않는다. ``convert_to_lerobot_FSM.py``가 스텝을
-메모리에서 복제한 뒤 이 모듈로 재라벨링한다. 학습과 추론은 반드시 같은
-``TASK_STAGE``/``VLM_RESULT`` 문자열을 사용해야 한다.
-
-레거시 트레이 수거분은 실제로 저장된 근거만 사용한다.
-
-* 빈 트레이: ``candidateOracle``의 visible/center/isEmpty/canCollect
-* 반납 장소: ``targetVisible``과 ``hint=center``
-* 상호작용: 스텝의 성공한 pickup/return_tray 결과
-
-근거가 없는 부정 판정은 만들지 않는다. 즉 기존 데이터에서는 확정할 수 없는
-화면을 ``TARGET_UNCLEAR``로 두며, ``TARGET_NOT_CONFIRMED``는 향후 실제 VLM 또는
-Unity 녹화용 oracle이 기록한 경우에만 사용한다.
-"""
-
-from __future__ import annotations
-
 import copy
 import re
-from collections.abc import Iterable
+from typing import Iterable
 
-
+# FSM 상태/결과 문자열 상수
 RESULT_CONFIRMED = "TARGET_CONFIRMED"
-RESULT_NOT_CONFIRMED = "TARGET_NOT_CONFIRMED"
 RESULT_UNCLEAR = "TARGET_UNCLEAR"
-VLM_RESULTS = frozenset(
-    {RESULT_CONFIRMED, RESULT_NOT_CONFIRMED, RESULT_UNCLEAR}
-)
 
+VLM_RESULTS = frozenset({RESULT_CONFIRMED, RESULT_UNCLEAR, ""})
+
+# 기존 서빙 계약의 FSM 단계 어휘
 SERVE_STAGES = frozenset(
     {
-        "ACQUIRE_SERVING_TRAY",
         "LOOK_AT_ORDER_MONITOR",
         "LOOK_AT_SERVING_TRAY",
         "PICKUP_SERVING_TRAY",
         "SEARCH_CUSTOMER",
-        "CHECK_NUMBER",
-        "TARGET_CONFIRMED",
         "APPROACH_CUSTOMER",
         "SERVE",
         "RECHECK_TARGET",
@@ -45,6 +22,17 @@ SERVE_STAGES = frozenset(
     }
 )
 
+# 기존 서빙 계약에서 단계별 기대되는 고정 지시문
+SERVE_INSTRUCTION_BY_STAGE = {
+    "LOOK_AT_ORDER_MONITOR": "look at order monitor",
+    "LOOK_AT_SERVING_TRAY": "acquire serving tray",
+    "PICKUP_SERVING_TRAY": "acquire serving tray",
+    "APPROACH_CUSTOMER": "serve customer",
+    "SERVE": "serve customer",
+    "RECHECK_TARGET": "serve customer",
+}
+
+# 기존 수거 계약의 FSM 단계 어휘
 COLLECT_STAGES = frozenset(
     {
         "SEARCH_EMPTY_TRAY",
@@ -120,6 +108,14 @@ def compose_fsm_task(instruction: str, stage: str, vlm_result: str) -> str:
         raise ValueError(
             f"지원하지 않는 VLM 결과입니다: {normalized_result or vlm_result!r}"
         )
+    if normalized_stage in SERVE_INSTRUCTION_BY_STAGE:
+        if base.lower() != SERVE_INSTRUCTION_BY_STAGE[normalized_stage]:
+            raise ValueError("서빙 초기 단계의 지시문이 올바르지 않습니다.")
+    elif normalized_stage == "SEARCH_CUSTOMER":
+        if SERVE_CUSTOMER_PATTERN.fullmatch(base.lower()) is None:
+            raise ValueError(
+                "SEARCH_CUSTOMER 단계에서만 'serve customer N'(N=1~15)을 허용합니다."
+            )
     return (
         f"{base} TASK_STAGE={normalized_stage} "
         f"VLM_RESULT={normalized_result}"
@@ -127,7 +123,7 @@ def compose_fsm_task(instruction: str, stage: str, vlm_result: str) -> str:
 
 
 def compose_pixel_task(instruction: str, stage: str) -> str:
-    """픽셀 계약(서빙, 판정 축 없음)의 X-VLA 입력 문자열을 만든다."""
+    """판정 토큰이 없는 최종 서빙 픽셀 계약(판정 축 없음)의 X-VLA 입력 문자열을 만든다."""
     base = strip_fsm_suffix(instruction)
     normalized_stage = normalize_token(stage)
     if not base:
@@ -136,6 +132,22 @@ def compose_pixel_task(instruction: str, stage: str) -> str:
         raise ValueError(
             f"픽셀 계약이 지원하지 않는 단계입니다: {normalized_stage or stage!r}"
         )
+
+    if normalized_stage == "LOOK_AT_ORDER_MONITOR":
+        if base.lower() != FINAL_MONITOR_INSTRUCTION:
+            raise ValueError("모니터 단계의 픽셀 지시문이 올바르지 않습니다.")
+    elif normalized_stage in {"LOOK_AT_SERVING_TRAY", "PICKUP_SERVING_TRAY"}:
+        if base.lower() != FINAL_TRAY_INSTRUCTION:
+            raise ValueError("트레이 단계의 픽셀 지시문이 올바르지 않습니다.")
+    elif normalized_stage == "SEARCH_CUSTOMER":
+        if SERVE_CUSTOMER_PATTERN.fullmatch(base.lower()) is None:
+            raise ValueError(
+                "SEARCH_CUSTOMER 단계에서는 'serve customer N'(N=1~15)만 허용합니다."
+            )
+    elif normalized_stage == "ACQUIRE_SERVING_TRAY":
+        if base.lower() != FINAL_TRAY_INSTRUCTION:
+            raise ValueError("호환 픽업 단계의 픽셀 지시문이 올바르지 않습니다.")
+
     return f"{base} TASK_STAGE={normalized_stage}"
 
 
@@ -151,15 +163,20 @@ def compose_final_serve_task(stage: str, order_number: int | None = None) -> str
 
     if normalized_stage == "LOOK_AT_ORDER_MONITOR":
         if order_number is not None:
-            raise ValueError("모니터 보기 단계에는 주문 번호를 전달할 수 없습니다.")
+            raise ValueError("모니터 단계에는 주문 번호를 전달할 수 없습니다.")
         instruction = FINAL_MONITOR_INSTRUCTION
     elif normalized_stage in {"LOOK_AT_SERVING_TRAY", "PICKUP_SERVING_TRAY"}:
         if order_number is not None:
-            raise ValueError("트레이 조준/픽업 단계에는 주문 번호를 전달할 수 없습니다.")
+            raise ValueError("트레이 단계에는 주문 번호를 전달할 수 없습니다.")
         instruction = FINAL_TRAY_INSTRUCTION
     else:
-        if isinstance(order_number, bool) or not isinstance(order_number, int) or order_number <= 0:
-            raise ValueError("손님 탐색 단계에는 외부 FSM이 읽은 양수 주문 번호가 필요합니다.")
+        if (
+            isinstance(order_number, bool)
+            or not isinstance(order_number, int)
+            or order_number < 1
+            or order_number > 15
+        ):
+            raise ValueError("고객 탐색 단계에는 외부 FSM의 1~15 주문 번호가 필요합니다.")
         instruction = f"serve customer {order_number}"
 
     return compose_pixel_task(instruction, normalized_stage)
@@ -180,7 +197,7 @@ def parse_final_serve_task(instruction: str) -> tuple[str, int | None]:
         expected = compose_final_serve_task(stage)
         order_number = None
     else:
-        match = SERVE_CUSTOMER_PATTERN.fullmatch(base)
+        match = SERVE_CUSTOMER_PATTERN.fullmatch(base.lower())
         if match is None:
             raise ValueError("SEARCH_CUSTOMER에는 'serve customer N' 지시문이 필요합니다.")
         order_number = int(match.group(1))
@@ -192,11 +209,11 @@ def parse_final_serve_task(instruction: str) -> tuple[str, int | None]:
 
 
 def parse_fsm_task(instruction: str) -> tuple[str, str, str]:
-    """추론 요청의 FSM 계약을 검증하고 (기본 명령, 단계, 결과)를 반환한다.
+    """두 FSM 계약을 검증하고 (기본 명령, 단계, 결과)를 반환한다.
 
     두 계약을 모두 받는다: ① 기존 `TASK_STAGE + VLM_RESULT` ② 픽셀 계약
-    `TASK_STAGE`만 (서빙 재라벨링 A안 — 결과는 빈 문자열로 반환). 기존 클라이언트는
-    항상 VLM_RESULT를 보내므로 ①의 동작은 변하지 않는다.
+    기존 수거/서빙 계약은 TASK_STAGE와 VLM_RESULT를 모두 사용하며, 최종 서빙
+    픽셀 계약은 TASK_STAGE만 사용한다. 이 경우 결과 문자열은 빈 값이다.
     """
     stage_match = re.search(r"(?:^|\s)TASK_STAGE=(\S+)", instruction)
     result_match = re.search(r"(?:^|\s)VLM_RESULT=(\S+)", instruction)
@@ -205,11 +222,12 @@ def parse_fsm_task(instruction: str) -> tuple[str, str, str]:
     stage = normalize_token(stage_match.group(1))
     base = strip_fsm_suffix(instruction)
     if result_match is None:
-        # 픽셀 계약 — compose_pixel_task의 검증을 단일 출처로 사용한다.
+        # 최종 서빙 픽셀 계약은 VLM_RESULT가 없는 별도 언어다.
         compose_pixel_task(base, stage)
         return base, stage, ""
+
     result = normalize_token(result_match.group(1))
-    # compose_fsm_task의 검증을 단일 출처로 사용한다.
+    # 기존 결과 기반 계약은 기존 검증 경로를 그대로 사용한다.
     compose_fsm_task(base, stage, result)
     return base, stage, result
 
@@ -254,9 +272,9 @@ def _relabel_serve(steps: list[dict], events: list[dict], success: bool) -> None
         events, "interaction_serve"
     )
     legacy_stage_map = {
-        "ACQUIRE_SERVING_TRAY": "ACQUIRE_SERVING_TRAY",
-        "APPROACH_TARGET_CUSTOMER": "APPROACH_CUSTOMER",
-        "AWAIT_GAMEPLAY_CONFIRMATION": "SERVE",
+        "ACQUIRE_SERVING_TRAY": "LOOK_AT_SERVING_TRAY",
+        "APPROACH_TARGET_CUSTOMER": "SEARCH_CUSTOMER",
+        "AWAIT_GAMEPLAY_CONFIRMATION": "SEARCH_CUSTOMER",
         "TERMINAL": "DONE",
     }
 
@@ -269,7 +287,7 @@ def _relabel_serve(steps: list[dict], events: list[dict], success: bool) -> None
         if frame_index in successful_serve_frames:
             # 레코더는 행동 적용 직전 단계를 저장한다. 실제 성공 serve 이벤트가
             # 같은 프레임에 있으므로 이 프레임의 행동 조건은 SERVE가 맞다.
-            stage = "SERVE"
+            stage = "SEARCH_CUSTOMER"
             result = RESULT_CONFIRMED
         elif step.get("isTerminalObservation") and success:
             stage = "DONE"
@@ -289,8 +307,10 @@ def _relabel_serve(steps: list[dict], events: list[dict], success: bool) -> None
         step["vlmResult"] = result
 
 
-def _relabel_serve_pixel(steps: list[dict], events: list[dict], success: bool) -> None:
-    """서빙 픽셀 재라벨(A안) — 판정 축을 지우고 단계를 객관적 이벤트로만 가른다.
+def _relabel_serve_pixel(
+    steps: list[dict], events: list[dict], success: bool
+) -> None:
+    """서빙 픽셀 재라벨링: 판정 토큰을 제거하고 객관적 이벤트만 사용한다.
 
     라벨러가 게임 정답으로 채운 판정 토큰(CONFIRMED/NOT_CONFIRMED)은 정답 누수라
     모델이 배지 픽셀 대신 토큰에 복종하게 만든다. 여기서는 그 축을 통째로 제거해,
@@ -306,6 +326,8 @@ def _relabel_serve_pixel(steps: list[dict], events: list[dict], success: bool) -
         elif acquired:
             stage = "SEARCH_CUSTOMER"
         else:
+            # 레거시 픽셀 녹화에는 모니터 응시/트레이 응시가 합쳐진
+            # ACQUIRE_SERVING_TRAY 단계로 남아 있을 수 있다.
             stage = "ACQUIRE_SERVING_TRAY"
 
         # 픽업 성공 프레임 자체는 ACQUIRE로 남긴다 — 레코더가 행동 적용 직전 단계를
@@ -323,7 +345,7 @@ def _relabel_serve_pixel(steps: list[dict], events: list[dict], success: bool) -
                 f"서빙 픽셀 frame={frame_index}의 단계가 계약 밖입니다: {stage!r}"
             )
         step["taskStage"] = stage
-        step["vlmResult"] = ""   # 판정 축 없음 — compose_step_task가 픽셀 계약으로 분기한다
+        step["vlmResult"] = ""
 
 
 def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> None:
@@ -394,7 +416,10 @@ def _relabel_collect(steps: list[dict], events: list[dict], success: bool) -> No
 
 
 def relabel_fsm_steps(
-    manifest: dict, steps: list[dict], events: list[dict], serve_pixel: bool = False
+    manifest: dict,
+    steps: list[dict],
+    events: list[dict],
+    serve_pixel: bool = False,
 ) -> list[dict]:
     """원본을 건드리지 않고 FSM 학습용 스텝 복사본을 반환한다.
 

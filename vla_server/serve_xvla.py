@@ -177,6 +177,7 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
     # 무응답으로 굳는다 (2026-08-03 데모 PC 실측: 느린 GPU에서 요청이 걸린 채 끊는 재접속이
     # 반복되면 재현 — 접속 로그만 쌓이고 응답 0, 재시작 전까지 회복 불가).
     infer_lock = asyncio.Lock()
+    pickup_log_count = 0
 
     @app.get("/health")
     async def health():
@@ -184,6 +185,7 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
 
     @app.websocket("/infer")
     async def infer_socket(ws: WebSocket):
+        nonlocal pickup_log_count
         await ws.accept()
         print("[serve_xvla] 클라이언트 접속")
         loop = asyncio.get_running_loop()
@@ -217,6 +219,30 @@ def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
                         "reason": str(contract_error),
                     }))
                     continue
+                # 픽업 단계에서 후처리 직후의 a4(interact)를 기록해 원인 범위를 분리한다.
+                # 이 로그는 행동을 수정하지 않고, 서버가 Unity로 보내기 직전의 값만 관찰한다.
+                instruction = message.get("instruction", "")
+                if "TASK_STAGE=PICKUP_SERVING_TRAY" in instruction and pickup_log_count < 128:
+                    interact_values = [
+                        float(row[4]) for row in actions if len(row) > 4
+                    ]
+                    if interact_values:
+                        preview = ",".join(f"{value:.4f}" for value in interact_values[:8])
+                        print(
+                            "[serve_xvla][PickupAction] "
+                            f"obs_id={message.get('obs_id')}, chunk_len={len(actions)}, "
+                            f"postprocessed_a4_min={min(interact_values):.4f}, "
+                            f"postprocessed_a4_max={max(interact_values):.4f}, "
+                            f"first8=[{preview}]"
+                        )
+                    else:
+                        print(
+                            "[serve_xvla][PickupAction] "
+                            f"obs_id={message.get('obs_id')}, chunk_len={len(actions)}, "
+                            "postprocessed_a4=UNAVAILABLE"
+                        )
+                    pickup_log_count += 1
+
                 infer_done_time = time.monotonic()
 
                 await ws.send_text(json.dumps({

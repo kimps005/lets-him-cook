@@ -14,7 +14,9 @@ namespace AI.Teleop.Core
         public const string RESULT_NOT_CONFIRMED = "TARGET_NOT_CONFIRMED";
         public const string RESULT_UNCLEAR = "TARGET_UNCLEAR";
 
-        public const string SERVE_ACQUIRE_TRAY = "ACQUIRE_SERVING_TRAY";
+        public const string SERVE_LOOK_AT_ORDER_MONITOR = "LOOK_AT_ORDER_MONITOR";
+        public const string SERVE_LOOK_AT_SERVING_TRAY = "LOOK_AT_SERVING_TRAY";
+        public const string SERVE_PICKUP_SERVING_TRAY = "PICKUP_SERVING_TRAY";
         public const string SERVE_SEARCH_CUSTOMER = "SEARCH_CUSTOMER";
         public const string SERVE_CHECK_NUMBER = "CHECK_NUMBER";
         public const string SERVE_TARGET_CONFIRMED = "TARGET_CONFIRMED";
@@ -49,16 +51,40 @@ namespace AI.Teleop.Core
         }
 
         private CheckKind _checkKind;
+        private int _serveOrderNumber = -1;
 
         public TaskKind CurrentTask { get; private set; } = TaskKind.None;
         public string CurrentStage { get; private set; } = string.Empty;
         public string VlmResult { get; private set; } = RESULT_UNCLEAR;
+        public int ServeOrderNumber => _serveOrderNumber;
 
         public void BeginServe()
         {
             CurrentTask = TaskKind.Serve;
             _checkKind = CheckKind.None;
-            Set(SERVE_ACQUIRE_TRAY, RESULT_UNCLEAR);
+            _serveOrderNumber = -1;
+            Set(SERVE_LOOK_AT_ORDER_MONITOR, RESULT_UNCLEAR);
+        }
+
+        public void NotifyOrderNumberRead(int orderNumber)
+        {
+            RequireTask(TaskKind.Serve);
+            if (orderNumber < 1 || orderNumber > 15)
+            {
+                throw new ArgumentOutOfRangeException(nameof(orderNumber),
+                    "주문 번호는 1부터 15까지만 저장할 수 있습니다.");
+            }
+            _serveOrderNumber = orderNumber;
+            _checkKind = CheckKind.None;
+            Set(SERVE_LOOK_AT_SERVING_TRAY, RESULT_CONFIRMED);
+        }
+
+        public void NotifyServingTrayViewReady()
+        {
+            RequireTask(TaskKind.Serve);
+            RequireConfirmed();
+            _checkKind = CheckKind.None;
+            Set(SERVE_PICKUP_SERVING_TRAY, RESULT_CONFIRMED);
         }
 
         public void NotifyServingTrayAcquired()
@@ -173,6 +199,15 @@ namespace AI.Teleop.Core
 
         public string BuildModelInstruction(string normalizedInstruction)
         {
+            if (CurrentTask == TaskKind.Serve)
+            {
+                // 최종 서빙 모델은 판정 토큰을 입력으로 받지 않는다. 내부 FSM의
+                // 고객 확인 세부 상태는 유지하되 SEARCH_CUSTOMER 하나로 투영한다.
+                return FirstPersonFinalServeTaskPrompt.Compose(
+                    CurrentStage,
+                    _serveOrderNumber);
+            }
+
             return FirstPersonFSMTaskPrompt.Compose(
                 normalizedInstruction,
                 CurrentStage,
@@ -273,6 +308,62 @@ namespace AI.Teleop.Core
             ValidateResult(result);
             CurrentStage = stage;
             VlmResult = result;
+        }
+    }
+
+    /// <summary>
+    /// 외부 주문번호 메모리를 사용하는 최종 픽셀 서빙 입력 계약이다.
+    /// 모니터/트레이 단계에는 번호를 넣지 않고, 트레이 획득 이후에만 저장된 번호를 주입한다.
+    /// </summary>
+    public static class FirstPersonFinalServeTaskPrompt
+    {
+        private const string MONITOR_INSTRUCTION = "look at order monitor";
+        private const string TRAY_INSTRUCTION = "acquire serving tray";
+
+        public static string Compose(string stage, int orderNumber)
+        {
+            string normalizedStage = NormalizeToken(stage);
+            switch (normalizedStage)
+            {
+                case FirstPersonFSMTaskStateMachine.SERVE_LOOK_AT_ORDER_MONITOR:
+                    return $"{MONITOR_INSTRUCTION} TASK_STAGE={normalizedStage}";
+
+                case FirstPersonFSMTaskStateMachine.SERVE_LOOK_AT_SERVING_TRAY:
+                case FirstPersonFSMTaskStateMachine.SERVE_PICKUP_SERVING_TRAY:
+                    return $"{TRAY_INSTRUCTION} TASK_STAGE={normalizedStage}";
+
+                case FirstPersonFSMTaskStateMachine.SERVE_SEARCH_CUSTOMER:
+                case FirstPersonFSMTaskStateMachine.SERVE_CHECK_NUMBER:
+                case FirstPersonFSMTaskStateMachine.SERVE_TARGET_CONFIRMED:
+                case FirstPersonFSMTaskStateMachine.SERVE_APPROACH_CUSTOMER:
+                case FirstPersonFSMTaskStateMachine.SERVE_INTERACT:
+                case FirstPersonFSMTaskStateMachine.SERVE_RECHECK_TARGET:
+                case FirstPersonFSMTaskStateMachine.DONE:
+                    if (orderNumber < 1 || orderNumber > 15)
+                    {
+                        throw new InvalidOperationException(
+                            "고객 탐색 단계에는 외부 VLM이 저장한 1~15 주문 번호가 필요합니다.");
+                    }
+                    return $"serve customer {orderNumber} " +
+                        $"TASK_STAGE={FirstPersonFSMTaskStateMachine.SERVE_SEARCH_CUSTOMER}";
+
+                default:
+                    throw new InvalidOperationException(
+                        $"최종 서빙 픽셀 계약에 없는 FSM 단계입니다: {stage}");
+            }
+        }
+
+        private static string NormalizeToken(string value)
+        {
+            string token = Regex.Replace(
+                (value ?? string.Empty).Trim().ToUpperInvariant(),
+                @"[^A-Z0-9]+",
+                "_").Trim('_');
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                throw new ArgumentException("FSM 단계는 비어 있을 수 없습니다.");
+            }
+            return token;
         }
     }
 

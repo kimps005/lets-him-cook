@@ -114,3 +114,9 @@ InitTestScene*.unity*
 # VLA 파인튜닝 체크포인트 회수 경로 (Modal 볼륨에서 내려받는 산출물, 편당 약 3.5GB — 저장소 제외)
 # vla_server/README.md: modal volume get vla-serve-checkpoints /t1/step_030000 ./runs/
 /runs/
+
+# Python Cache Files (파이썬 컴파일 캐시 — 저장소 관리 제외)
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd

@@ -443,7 +443,7 @@ namespace Scripts.ServeMode
             }
 
             int generation = _rolloutGeneration;
-            if (_vlm.TryRequestTrayNumberDecision(
+            if (_vlm.TryRequestOrderNumberByVlm(
                     result => ApplyVlmNumberResult(generation, result)))
             {
                 _nextVlmRequestAt = Time.unscaledTime + _vlm.RequestIntervalSeconds;
@@ -451,7 +451,7 @@ namespace Scripts.ServeMode
         }
 
         /// <summary>VLM 번호 판독 응답 적용 — 지연 응답(다른 롤아웃/단계)은 폐기한다.</summary>
-        private void ApplyVlmNumberResult(int generation, VlmTrayNumberResult result)
+        private void ApplyVlmNumberResult(int generation, VlmOrderNumberResult result)
         {
             if (generation != _rolloutGeneration || _stage != Stage.LookAtOrderMonitor)
             {

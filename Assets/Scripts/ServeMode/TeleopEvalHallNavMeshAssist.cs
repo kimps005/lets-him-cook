@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using AI.Teleop.Core;
 using Gameplay;
 using Scripts.Camera;
@@ -10,18 +11,33 @@ using UnityEngine.AI;
 namespace Scripts.ServeMode
 {
     /// <summary>
-    /// 평가 러너의 배식대 접근 구간만 담당하는 홀 전용 NavMesh 보조기입니다.
+    /// 평가 러너의 배식대 접근과 고객 핸드오프 구간을 담당하는 홀 전용 NavMesh 보조기입니다.
     /// NavMeshAgent 대신 경로 계산 결과를 AI_Movement 공개 API로 전달합니다.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class TeleopEvalHallNavMeshAssist : MonoBehaviour
     {
         private const int HALL_AREA_MASK = 1 << 0;
-        private const float HALL_MARGIN_METERS = 3f;
+        // 현재 ServeMode 씬의 식당 홀만 포함하는 고정 직사각형이다.
+        // 배선대·주방·식당 외부 바닥은 이 범위 밖에 있으므로 NavMesh 입력에서 제외된다.
+        private const float HALL_MIN_X = 0.5f;
+        private const float HALL_MAX_X = 29.5f;
+        private const float HALL_MIN_Z = 0.5f;
+        private const float HALL_MAX_Z = 13.8f;
+        private const float CHAIR_FOOTPRINT_WIDTH_METERS = 1.1f;
+        private const float CHAIR_FOOTPRINT_DEPTH_METERS = 0.93f;
+        private const float TABLE_BLOCKER_MARGIN_METERS = 0.15f;
+        private const float TABLE_BLOCKER_HEIGHT_METERS = 2.1f;
         private const float REPATH_INTERVAL_SECONDS = 0.4f;
         private const float ARRIVE_RADIUS_METERS = 0.35f;
         private const float NAVIGATION_TIMEOUT_SECONDS = 25f;
         private const string SERVING_MAT_NAME = "ServingMat";
+        private const string HALL_FLOOR_PROXY_NAME = "TeleopEvalHallFloorProxy";
+        private const string TABLE_BLOCKER_PREFIX = "TeleopEvalRectangularTableBlocker_";
+        private static readonly string[] TABLE_NAMES =
+        {
+            "Table_01", "Table_02", "Table_03", "Table_04", "Table_05", "Table_06"
+        };
 
         private AI_Movement _movement;
         private Transform _rig;
@@ -85,6 +101,83 @@ namespace Scripts.ServeMode
             }
 
             Vector3 goal = goalHit.position;
+            yield return NavigateToGoal(
+                goal,
+                $"배식대 {approachDistanceMeters:F1}m 스테이징 지점",
+                onDone);
+        }
+
+        /// <summary>
+        /// 타깃 손님 좌석의 배선대 방향 4m 지점까지 홀 NavMesh로 이동합니다.
+        /// 도착 후에는 VLA가 화면에서 배지를 확인하고 최종 접근·서빙을 수행합니다.
+        /// </summary>
+        /// <param name="customer">내비게이션 핸드오프 대상 손님.</param>
+        /// <param name="handoffDistanceMeters">손님 기준 핸드오프 거리.</param>
+        /// <param name="onDone">경로 성공 여부 콜백.</param>
+        public IEnumerator NavigateToCustomerApproach(
+            Customer customer,
+            float handoffDistanceMeters,
+            Action<bool> onDone)
+        {
+            if (customer == null || _movement == null || _rig == null)
+            {
+                Debug.LogWarning("[EvalNavMesh] 고객 접근 준비 실패 — 고객/AI_Movement/리그를 확인하십시오.", this);
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            EnsureHallNavMeshBaked();
+            if (_surface == null || !TryResolveServingMat(out Vector3 servingMatPosition))
+            {
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            // 고객 루트는 애니메이션으로 미세하게 움직일 수 있으므로, 앉은 좌석을 우선 기준으로 삼는다.
+            // 좌석 정보가 없을 때만 현재 고객 위치를 사용해 비정상 스폰을 방어한다.
+            Seat seat = ServeModeReflection.GetField<Seat>(customer, "_seat");
+            Vector3 customerReference = seat != null
+                ? seat.transform.position
+                : customer.transform.position;
+
+            Vector3 towardServingMat = servingMatPosition - customerReference;
+            towardServingMat.y = 0f;
+            if (towardServingMat.sqrMagnitude < 0.001f)
+            {
+                towardServingMat = _rig.position - customerReference;
+                towardServingMat.y = 0f;
+            }
+
+            if (towardServingMat.sqrMagnitude < 0.001f)
+            {
+                Debug.LogWarning($"[EvalNavMesh] 고객 '{customer.name}'의 4m 핸드오프 방향을 계산하지 못했습니다.", this);
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            Vector3 candidate = customerReference +
+                                towardServingMat.normalized * Mathf.Max(0.1f, handoffDistanceMeters);
+            if (!NavMesh.SamplePosition(candidate, out NavMeshHit goalHit, 2f, HALL_AREA_MASK))
+            {
+                Debug.LogWarning(
+                    $"[EvalNavMesh] 고객 '{customer.name}'의 {handoffDistanceMeters:F1}m 핸드오프 지점을 홀 NavMesh에서 찾지 못했습니다 — candidate={candidate:F2}",
+                    this);
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            Debug.Log(
+                $"[EvalNavMesh] 고객 핸드오프 이동 시작 — target={customer.name}, " +
+                $"distance={handoffDistanceMeters:F1}m, goal={goalHit.position:F2}",
+                this);
+            yield return NavigateToGoal(
+                goalHit.position,
+                $"고객 {customer.name} 핸드오프 지점",
+                onDone);
+        }
+
+        private IEnumerator NavigateToGoal(Vector3 goal, string targetLabel, Action<bool> onDone)
+        {
             float started = Time.unscaledTime;
             float lastRepath = float.NegativeInfinity;
             int cornerIndex = 1;
@@ -94,7 +187,7 @@ namespace Scripts.ServeMode
                 if (Time.unscaledTime - started > NAVIGATION_TIMEOUT_SECONDS)
                 {
                     StopMovement();
-                    Debug.LogWarning($"[EvalNavMesh] 배식대 접근 타임아웃 — goal={goal:F2}", this);
+                    Debug.LogWarning($"[EvalNavMesh] {targetLabel} 접근 타임아웃 — goal={goal:F2}", this);
                     onDone?.Invoke(false);
                     yield break;
                 }
@@ -107,7 +200,10 @@ namespace Scripts.ServeMode
                         _path.status == NavMeshPathStatus.PathInvalid || _path.corners.Length < 2)
                     {
                         StopMovement();
-                        Debug.LogWarning($"[EvalNavMesh] 홀 NavMesh 경로 계산 실패 — from={_rig.position:F2}, goal={goal:F2}", this);
+                        Debug.LogWarning(
+                            $"[EvalNavMesh] 홀 NavMesh 경로 계산 실패 — target={targetLabel}, " +
+                            $"from={_rig.position:F2}, goal={goal:F2}",
+                            this);
                         onDone?.Invoke(false);
                         yield break;
                     }
@@ -132,7 +228,10 @@ namespace Scripts.ServeMode
             }
 
             StopMovement();
-            Debug.Log($"[EvalNavMesh] 홀 NavMesh 접근 완료 — 배식대까지 {HorizontalDistance(_rig.position, servingMatPosition):F2}m", this);
+            Debug.Log(
+                $"[EvalNavMesh] 홀 NavMesh 접근 완료 — target={targetLabel}, " +
+                $"distanceToGoal={HorizontalDistance(_rig.position, goal):F2}m",
+                this);
             onDone?.Invoke(true);
         }
 
@@ -162,8 +261,8 @@ namespace Scripts.ServeMode
         }
 
         /// <summary>
-        /// FSM이 트레이 픽업 단계에 진입할 때 현재 배식대 트레이를 한 번만 화면 중앙에 배치합니다.
-        /// 이후 트레이 접근과 interact는 VLA가 수행합니다.
+        /// FSM 트레이 픽업 단계에서 현재 배식대 트레이를 화면 중앙에 배치합니다.
+        /// 호출 시점마다 한 번만 정렬하고, 이후 트레이 접근과 interact는 VLA가 수행합니다.
         /// </summary>
         public bool AlignServingTrayForFsm()
         {
@@ -180,13 +279,49 @@ namespace Scripts.ServeMode
                 return false;
             }
 
-            Debug.Log("[EvalNavMesh] FSM 서빙 트레이 초기 중앙 정렬 1회 완료 — 이후 제어권은 VLA", this);
+            Debug.Log("[EvalNavMesh] FSM 서빙 트레이 중앙 정렬 1회 완료 — 이후 제어권은 VLA", this);
+            return true;
+        }
+
+        /// <summary>
+        /// FSM 고객 서빙 단계에서 고객의 실제 번호 배지를 화면 중앙에 배치합니다.
+        /// 호출 시점마다 한 번만 정렬하고, 배지 번호 판독과 최종 접근·서빙은 VLA가 수행합니다.
+        /// </summary>
+        public bool AlignCustomerBadgeForFsm(Customer customer)
+        {
+            if (customer == null)
+            {
+                Debug.LogWarning("[EvalNavMesh] 초기 고객 배지 정렬 실패 — 고객이 없습니다.", this);
+                return false;
+            }
+
+            CustomerStatusUI statusUi = customer.GetComponent<CustomerStatusUI>();
+            if (statusUi == null || !statusUi.TryGetVisibleBadgeWorldPosition(out Vector3 badgePosition))
+            {
+                Debug.LogWarning(
+                    $"[EvalNavMesh] 초기 고객 배지 정렬 실패 — '{customer.name}'의 배지가 보이지 않습니다.",
+                    this);
+                return false;
+            }
+
+            if (!AlignCameraToTarget(badgePosition, "고객 배지"))
+            {
+                return false;
+            }
+
+            Debug.Log("[EvalNavMesh] FSM 고객 배지 중앙 정렬 1회 완료 — 이후 제어권은 VLA", this);
             return true;
         }
 
         private bool AlignCameraToTarget(Vector3 targetPosition, string targetLabel)
         {
             Transform movementTransform = _movement != null ? _movement.transform : _rig;
+            if (movementTransform == null || _movement == null)
+            {
+                Debug.LogWarning($"[EvalNavMesh] {targetLabel} 정렬 실패 — 이동기 또는 리그가 없습니다.", this);
+                return false;
+            }
+
             Vector3 toTarget = targetPosition - movementTransform.position;
             toTarget.y = 0f;
             if (toTarget.sqrMagnitude < 0.001f)
@@ -224,30 +359,140 @@ namespace Scripts.ServeMode
                 return;
             }
 
-            Seat[] seats = FindObjectsByType<Seat>(FindObjectsSortMode.None);
-            if (seats.Length == 0)
-            {
-                Debug.LogWarning("[EvalNavMesh] 홀 테이블 좌석을 찾지 못해 NavMesh를 만들 수 없습니다.", this);
-                return;
-            }
-
-            Bounds hall = new Bounds(seats[0].transform.position, Vector3.zero);
-            for (int i = 1; i < seats.Length; i++)
-            {
-                hall.Encapsulate(seats[i].transform.position);
-            }
-
-            hall.Expand(new Vector3(HALL_MARGIN_METERS * 2f, 1f, HALL_MARGIN_METERS * 2f));
+            Bounds hall = new Bounds(
+                new Vector3(
+                    (HALL_MIN_X + HALL_MAX_X) * 0.5f,
+                    0f,
+                    (HALL_MIN_Z + HALL_MAX_Z) * 0.5f),
+                new Vector3(HALL_MAX_X - HALL_MIN_X, 0f, HALL_MAX_Z - HALL_MIN_Z));
+            float floorY = ResolveHallFloorY();
             GameObject surfaceObject = new GameObject("TeleopEvalHallNavMeshSurface");
-            surfaceObject.transform.position = new Vector3(hall.center.x, _rig.position.y, hall.center.z);
+            surfaceObject.transform.position = Vector3.zero;
             _surface = surfaceObject.AddComponent<NavMeshSurface>();
-            _surface.collectObjects = CollectObjects.Volume;
+            // 씬 전체의 Default 레이어 콜라이더를 모으지 않고, 아래에서 만든 바닥 프록시만 수집한다.
+            // 이 방식으로 식당 외부 바닥과 주방 콜라이더가 NavMesh에 섞이는 경로를 차단한다.
+            _surface.collectObjects = CollectObjects.Children;
             _surface.center = Vector3.zero;
             _surface.size = hall.size;
             _surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+            CreateHallFloorProxy(surfaceObject.transform, hall, floorY);
+            int tableBlockerCount = CreateRectangularTableBlockers(surfaceObject.transform, floorY);
             _surface.BuildNavMesh();
 
-            Debug.Log($"[EvalNavMesh] 테이블 홀 전용 NavMesh 베이크 완료 — x[{hall.min.x:F1}..{hall.max.x:F1}] z[{hall.min.z:F1}..{hall.max.z:F1}]", this);
+            Debug.Log(
+                $"[EvalNavMesh] 홀 직사각형 NavMesh 베이크 완료 — " +
+                $"x[{HALL_MIN_X:F1}..{HALL_MAX_X:F1}] z[{HALL_MIN_Z:F1}..{HALL_MAX_Z:F1}], " +
+                $"직사각형 테이블 차단 영역={tableBlockerCount}개",
+                this);
+        }
+
+        private static float ResolveHallFloorY()
+        {
+            GameObject floor = GameObject.Find("RestaurantFloor_White");
+            Collider collider = floor != null ? floor.GetComponent<Collider>() : null;
+            return collider != null ? collider.bounds.max.y : 0f;
+        }
+
+        private static void CreateHallFloorProxy(Transform surfaceRoot, Bounds hall, float floorY)
+        {
+            GameObject floorProxy = new GameObject(HALL_FLOOR_PROXY_NAME);
+            floorProxy.transform.SetParent(surfaceRoot, false);
+            floorProxy.transform.position = new Vector3(hall.center.x, floorY - 0.1f, hall.center.z);
+            BoxCollider collider = floorProxy.AddComponent<BoxCollider>();
+            collider.size = new Vector3(hall.size.x, 0.2f, hall.size.z);
+        }
+
+        private static int CreateRectangularTableBlockers(Transform surfaceRoot, float floorY)
+        {
+            int notWalkableArea = NavMesh.GetAreaFromName("Not Walkable");
+            if (notWalkableArea < 0)
+            {
+                Debug.LogWarning("[EvalNavMesh] 'Not Walkable' 영역을 찾지 못해 테이블 차단 영역을 만들지 못했습니다.");
+                return 0;
+            }
+
+            int created = 0;
+            Seat[] seats = FindObjectsByType<Seat>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            foreach (string tableName in TABLE_NAMES)
+            {
+                GameObject table = GameObject.Find(tableName);
+                Collider tableCollider = table != null ? table.GetComponentInChildren<Collider>(true) : null;
+                if (tableCollider == null)
+                {
+                    Debug.LogWarning($"[EvalNavMesh] '{tableName}' 테이블 콜라이더를 찾지 못했습니다.");
+                    continue;
+                }
+
+                var nearbySeatPositions = new List<Vector3>(2);
+                foreach (Seat seat in seats)
+                {
+                    Vector3 offset = seat.transform.position - table.transform.position;
+                    offset.y = 0f;
+                    if (offset.sqrMagnitude <= 2f * 2f)
+                    {
+                        nearbySeatPositions.Add(seat.transform.position);
+                    }
+                }
+
+                Bounds blockerBounds = CalculateRectangularTableBlockerBounds(
+                    tableCollider.bounds,
+                    nearbySeatPositions.ToArray());
+                GameObject blockerObject = new GameObject(TABLE_BLOCKER_PREFIX + tableName);
+                blockerObject.transform.SetParent(surfaceRoot, false);
+                blockerObject.transform.position = new Vector3(
+                    blockerBounds.center.x,
+                    floorY,
+                    blockerBounds.center.z);
+                NavMeshModifierVolume modifier = blockerObject.AddComponent<NavMeshModifierVolume>();
+                modifier.center = new Vector3(0f, TABLE_BLOCKER_HEIGHT_METERS * 0.5f, 0f);
+                modifier.size = new Vector3(
+                    blockerBounds.size.x,
+                    TABLE_BLOCKER_HEIGHT_METERS,
+                    blockerBounds.size.z);
+                modifier.area = notWalkableArea;
+                created++;
+            }
+
+            return created;
+        }
+
+        /// <summary>
+        /// 테이블과 양옆 좌석의 평면 footprint를 합친 뒤 작은 여유만 더한 직사각형을 계산합니다.
+        /// 좌석 오브젝트에는 물리 콜라이더가 없으므로 녹화된 좌석 footprint를 기하적으로 반영합니다.
+        /// </summary>
+        /// <param name="tableBounds">테이블 물리 콜라이더 bounds.</param>
+        /// <param name="seatPositions">해당 테이블에 가까운 좌석 중심 위치들.</param>
+        /// <returns>NavMesh 차단 볼륨에 사용할 직사각형 bounds.</returns>
+        public static Bounds CalculateRectangularTableBlockerBounds(
+            Bounds tableBounds,
+            Vector3[] seatPositions)
+        {
+            Bounds combined = tableBounds;
+            if (seatPositions != null)
+            {
+                Vector3 chairFootprint = new Vector3(
+                    CHAIR_FOOTPRINT_WIDTH_METERS,
+                    0f,
+                    CHAIR_FOOTPRINT_DEPTH_METERS);
+                foreach (Vector3 seatPosition in seatPositions)
+                {
+                    combined.Encapsulate(new Bounds(seatPosition, chairFootprint));
+                }
+            }
+
+            combined.Expand(new Vector3(
+                TABLE_BLOCKER_MARGIN_METERS * 2f,
+                0f,
+                TABLE_BLOCKER_MARGIN_METERS * 2f));
+            return new Bounds(
+                new Vector3(
+                    combined.center.x,
+                    TABLE_BLOCKER_HEIGHT_METERS * 0.5f,
+                    combined.center.z),
+                new Vector3(
+                    combined.size.x,
+                    TABLE_BLOCKER_HEIGHT_METERS,
+                    combined.size.z));
         }
 
         private static bool TryResolveServingMat(out Vector3 position)

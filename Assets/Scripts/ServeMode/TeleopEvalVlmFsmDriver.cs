@@ -5,8 +5,9 @@ using UnityEngine;
 namespace Scripts.ServeMode
 {
     /// <summary>
-    /// 실제 AICamera 화면을 Qwen VLM에 보내 서빙과 빈 트레이 수거 FSM을 전이한다.
-    /// 타깃 Transform·거리·가시성 같은 Unity 정답 정보는 사용하지 않는다.
+    /// 주문번호·트레이 수거 판정에 필요한 실제 AICamera 화면을 Qwen VLM에 보내고,
+    /// 고객 배지 인식·접근·서빙 행동은 VLA에 위임한다.
+    /// 타깃 Transform·거리·가시성 같은 Unity 정답 정보는 모델 입력에 사용하지 않는다.
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(VlaInferenceFSMInstructionBridge))]
@@ -302,6 +303,19 @@ namespace Scripts.ServeMode
                 _bridge.NotifyServingTrayAcquired();
                 _stage = RuntimeStage.SearchCustomer;
                 _nextVlmRequestAt = Time.unscaledTime;
+                Debug.Log(
+                    "[VlmFsm] 고객 서빙 단계 진입 — 배지 인식·접근·interact를 VLA에 위임합니다.",
+                    this);
+            }
+
+            // 최종 서빙 계약에서는 고객 배지 확인을 외부 VLM에 위임하지 않는다.
+            // VLA는 동일한 1인칭 프레임을 직접 보고 `serve customer N TASK_STAGE=SEARCH_CUSTOMER`
+            // 지시를 수행한다. 실제 성공·오배달은 TeleopEvalRunner가 게임 상호작용으로 판정한다.
+            if (_stage == RuntimeStage.SearchCustomer ||
+                _stage == RuntimeStage.ApproachCustomer ||
+                _stage == RuntimeStage.Serve)
+            {
+                return;
             }
 
             if (!CanRequestVlm())

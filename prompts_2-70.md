@@ -3529,3 +3529,216 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - **진단 결론**: 현재 계약 분리와 트레이 픽업은 실제 런타임에서 동작한다. 전체 성공률의 주 병목은 트레이 획득 이후 고객 탐색·접근·오배식 방지이며, 트레이 획득 전 실패는 10회 중 3회였다.
   - **현재 상태**: 이번 세션에서는 추가 소스 수정 없이 평가만 종료했다. Unity Play Mode는 정지했고, VLA 서버는 다음 실험을 위해 실행 상태로 유지했다.
   - **평가 원본**: [teleop_eval_10회_fsm_20260814_170820.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260814_170820.json)
+
+### 🕒 [2026-08-18 10:06] - FSM 트레이 픽업부터 서빙까지 스모크 10회 재평가
+
+- **사용자 지시 프롬프트 원문**: 지금 그럼 스모크 10번 돌려서 트레이 픽업부터 서빙까지 다 해보고 각각 실패 원인도 알려줘
+- **변경 목적**: 현재 모델 `TeamMechu/xvla-FSM-final-1110-30k`, 외부 VLM 주문번호 메모리, 홀 전용 NavMesh handoff, 분리된 FSM 계약을 적용한 상태에서 트레이 픽업부터 고객 서빙까지의 실제 성공률과 실행별 실패 원인을 재측정한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260818_094956.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_094956.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (평가 결과 기록)
+- **세부 변경점**:
+  - 시드 `900000~900009`를 사용해 10회를 실행했다. 총 벽시계 시간은 839.7초(약 14.0분)였다.
+  - 타깃 트레이 획득은 7/10회(70%), 최종 서빙 성공은 2/10회(20%), 오배달은 1/10회(10%), 타임아웃은 7/10회였다.
+  - `reached` 지표의 1.2m 게이트는 0/10으로 집계됐지만, 서빙 성공 2회는 각각 고객 최소거리 1.82m·2.27m에서 성공했다. 따라서 이 지표는 최종 서빙 성공과 동일하지 않다.
+  - 900000은 트레이 획득 후 VLM이 `TARGET_UNCLEAR`를 반복했고 `Seat_01_West` 대신 `Customer_SimplePeople_Doctor_Brown`에게 오배달했다.
+  - 900001·900002·900003은 배선대 근처 1.90~1.99m까지 접근했지만 상호작용을 17·52·17회 발화하는 동안 아이템을 한 번도 보유하지 못했다. 현재 계측만으로는 3m 픽업 범위 밖인지 중심 레이 조준 실패인지 세부 분리는 불가능하다.
+  - 900004·900006·900008·900009는 트레이 획득 후 고객 최소거리가 각각 6.26m·1.98m·2.74m·16.53m에 머물러 고객 탐색·접근·서빙 조건을 충족하지 못하고 타임아웃됐다.
+  - 평가 종료 후 Unity Play Mode는 정지했고, FSM 서버 헬스체크는 `status=ok`, `device=cuda`, `serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT` 상태였다. 이번 평가에서는 소스 코드를 수정하지 않았다.
+
+### 🕒 [2026-08-18 11:21] - 고객 배지 인식을 VLA 소유로 전환
+
+- **사용자 지시 프롬프트 원문**: vla가 고객 배지 번호를 인식하게 하고 싶은데 / 구현해
+- **변경 목적**: 고객 배지 번호 판독·고객 탐색·접근·interact를 외부 Qwen VLM의 판정 결과가 아니라 `TeamMechu/xvla-FSM-final-1110-30k`의 시각 입력과 행동 정책이 직접 수행하도록 런타임 계약을 수정한다. 외부 Qwen VLM은 주문 모니터 번호 판독과 기존 트레이 수거 FSM에만 남긴다.
+- **수정/추가된 파일**:
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (수정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (고객 내부 상태의 픽셀 지시 투영 회귀 테스트 추가)
+  - [vla-customer-badge-ownership-design.md](file:///C:/mainproject/Docs/superpowers/specs/2026-08-18-vla-customer-badge-ownership-design.md) (설계 명세 신규)
+  - [2026-08-18-vla-customer-badge-ownership.md](file:///C:/mainproject/Docs/superpowers/plans/2026-08-18-vla-customer-badge-ownership.md) (구현 계획 신규)
+  - [teleop_eval_10회_fsm_20260818_110618.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_110618.json) (VLA 전용 고객 단계 10회 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 실제 타깃 트레이를 획득하면 런타임을 `SearchCustomer`로 전환하고, 고객 배지 인식·접근·interact를 VLA에 위임한다.
+  - 고객 단계(`SearchCustomer`, `ApproachCustomer`, `Serve`)에서는 `TryRequestServeDecision`을 호출하지 않도록 조기 반환한다. 주문 모니터 번호 판독과 트레이 수거 8단계의 외부 VLM 계약은 유지한다.
+  - FSM 내부 고객 확인 상태는 호환성을 위해 유지하되, 모델 입력은 모든 내부 고객 상태에서 `serve customer N TASK_STAGE=SEARCH_CUSTOMER`로 투영하며 `VLM_RESULT`를 붙이지 않는다. 잘못 읽은 주문번호를 자동 보정하지 않는다.
+  - Unity 로그에서 외부 VLM 호출은 주문번호 판독으로만 나타났고, 트레이 획득 이후에는 고객 단계 위임 로그만 나타났다. 고객 단계의 Qwen 판정 로그는 발생하지 않았다.
+  - 검증: Unity EditMode 69/69 통과, Python FSM 계약 unittest 9/9 통과. `pytest`는 환경에 설치되어 있지 않아 unittest 직접 실행으로 대체했다.
+  - VLA 전용 고객 단계 10회 평가(시드 `900000~900009`, 812.9초): 트레이 획득 9/10, 고객 도달 게이트(1.2m) 1/10, 서빙 성공 2/10, 오배달 4/10, 타임아웃 4/10. 종료사유는 `success=2`, `wrong_serve=4`, `timeout=4`였다. 트레이 획득 이후 고객 탐색·접근 정책의 성능은 낮게 관측되었으며, 이는 외부 VLM 제거 계약이 적용된 상태의 기준선 평가 결과다.
+  - 평가 후 Unity Play Mode는 정지했고, FSM 서버 헬스체크는 `status=ok`, `device=cuda`, `serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT`였다.
+
+### 🕒 [2026-08-18 11:48] - 고객 4m NavMesh 핸드오프 추가
+
+- **사용자 지시 프롬프트 원문**: 그럼 내비메쉬로 고객 근처 4m까지 가게 해주고 그 뒤에는 vla가 직접하게 해보자
+- **변경 목적**: 트레이 픽업 이후 VLA가 홀 전체를 탐색하는 부담을 줄이고, 홀 전용 NavMesh가 타깃 고객 좌석의 배선대 방향 4m 핸드오프 지점까지 이동한 뒤 VLA가 고객 배지 확인·최종 접근·interact를 직접 수행하게 한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (고객 핸드오프 경로 추가)
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (트레이 획득 시 NavMesh 전환 및 VLA 행동 잠금/해제)
+  - [teleop_eval_1회_fsm_20260818_114735.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260818_114735.json) (신규 런타임 검증 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 고객 좌석과 배식대 방향으로 계산한 4m 후보 지점을 홀 NavMesh에 스냅하고, 기존 경로 추종 로직을 공통화해 고객 핸드오프에도 재사용한다.
+  - 타깃 트레이를 실제로 든 프레임에서만 `VlaInferenceClient.ActionsSuspended`를 켜고 고객 핸드오프 NavMesh를 실행한다. 도착 후 잠금을 해제해 VLA가 같은 `serve customer N TASK_STAGE=SEARCH_CUSTOMER` 지시로 배지 인식·최종 서빙을 이어간다.
+  - FSM 평가에서 고객 NavMesh 보조기가 연결되지 않으면 조용히 VLA 전체 이동으로 폴백하지 않고 명시적으로 설정 실패 처리한다.
+  - Unity EditMode 전체 테스트 69/69 통과.
+  - 1회 런타임 검증: 고객 핸드오프 로그에서 `distance=4.0m`, NavMesh 도착 오차 `0.29m` 확인. 이후 VLA가 최종 interact를 수행해 `success`로 종료했고, 타깃 트레이 보유 발화 1회·최소 고객 거리 1.25m였다.
+  - 검증 후 Unity Play Mode는 정지했고, FSM 서버 헬스체크는 `status=ok`, `device=cuda`였다.
+
+### 🕒 [2026-08-18 12:08] - 고객 4m NavMesh 핸드오프 FSM 스모크 10회
+
+- **사용자 지시 프롬프트 원문**: 10번 돌려보자
+- **변경 목적**: 고객 4m NavMesh 핸드오프를 적용한 `TeamMechu/xvla-FSM-final-1110-30k` FSM 평가에서 트레이 픽업·고객 핸드오프·VLA 직접 서빙의 반복 성능을 확인한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260818_115216.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_115216.json) (신규 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000~900009`, 총 벽시계 시간 912.6초(약 15.2분)로 10회를 실행했다.
+  - 성공 1/10, 타임아웃 9/10, 오배달 0회였다. 아이템 및 타깃 트레이 획득은 1/10이었다.
+  - 유일한 픽업 성공 회차에서 고객 NavMesh 핸드오프 시작 거리 `4.0m`와 도착 오차 `0.32m`를 확인했고, 이후 VLA가 직접 서빙해 성공했다.
+  - 나머지 9회는 배선대 최근접 2.66~3.17m까지 접근했지만 트레이 획득 전 상호작용 0회로 타임아웃됐다. 따라서 이번 배치는 고객 NavMesh 핸드오프 성능보다 트레이 픽업 분산을 측정한 결과이며, 고객 단계 표본은 1회뿐이다.
+  - 평가 종료 후 Unity Play Mode는 정지했고, FSM 서버 헬스체크는 `status=ok`, `device=cuda`, `serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT`였다.
+
+### 🕒 [2026-08-18 15:06] - 고객 배지 초기 중앙 정렬 계약 보정 및 FSM 스모크 10회
+
+- **사용자의 지시 프롬프트 원문**: 수정해서 스모크 10번 돌려보자
+- **변경 목적**: 고객 4m NavMesh 핸드오프 직후 VLA가 고객 배지를 읽기 전에 화면을 한 번 중앙 정렬하고, 정렬이 끝난 뒤에만 VLA의 이동·시선·interact 제어를 재개하는 최종 계약을 검증한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (고객 배지 1회 중앙 정렬 API 및 방어적 실패 처리)
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (4m 핸드오프 후 정렬 완료까지 `ActionsSuspended` 유지)
+  - [FinalFsmRehearsalDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/FinalFsmRehearsalDriver.cs) (현재 VLM 주문번호 응답 타입 API 호환성 수정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (고객 배지 VLA 소유권 및 초기 정렬 실패 안전성 계약 테스트)
+  - [teleop_eval_10회_fsm_20260818_145034.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_145034.json) (최종 코드 기준 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 고객 핸드오프 NavMesh 거리 4.0m는 유지하고, 타깃 트레이를 실제로 든 순간 `ActionsSuspended=true`로 전환한다.
+  - 4m 도착 후 고객의 실제 배지 월드 좌표를 이용해 카메라 yaw/pitch를 한 번 중앙 정렬하고, 이 정렬이 끝난 뒤에만 `ActionsSuspended=false`로 전환한다. 번호 판독과 최종 접근·서빙은 계속 VLA가 담당하며 번호를 VLA 입력에 주입하지 않는다.
+  - Unity 컴파일은 오류 없이 완료됐다. 재컴파일 직후 한 차례 `OrderManager.Instance`가 null인 무효 배치가 발생해 Play Mode를 완전히 재시작한 뒤 최종 배치를 실행했다.
+  - 최종 시드 `900000~900009` 10회, 벽시계 859.4초(약 14.3분): 성공 2/10, 도달 4/10, 서빙 성공 2/10, 오배달 1/10, 타임아웃 7/10, 타깃 트레이 획득 8/10.
+  - 고객 4m 핸드오프 로그 8회와 `FSM 고객 배지 초기 중앙 정렬 1회 완료 — 이후 제어권은 VLA` 로그 8회를 확인해, 고객 단계에 진입한 모든 회차에서 초기 정렬이 정확히 1회 실행된 것을 검증했다.
+  - 실패 원인은 트레이 미획득 2회, 트레이 획득 후 고객 미도달/타임아웃 3회, 고객 도달 후 서빙 타임아웃 1회, 오배달 1회였다. 평가 후 Unity Play Mode는 정지했고, FSM 서버 헬스체크는 `status=ok`, `device=cuda`였다.
+
+### 🕒 [2026-08-18 15:34] - 고객 인터랙션 거리 게이트 및 홀 직사각형 NavMesh 적용
+
+- **사용자의 지시 프롬프트 원문**: 고객과 1.2m보다 멀면이 아니라 2~3m 정도로 하자 / 그리고 지금 내비메쉬 경로가 식당 밖에도 되어 있는데 이거 홀만 구역으로 지정해주고 자꾸 뭔가 테이블에 끼는거 같은데 테이블쪽 구역을 지금처럼 살짝 십자가? 같은 모양이 아니라 그냥 직사각형으로 해줘 / 구현해
+- **변경 목적**: 고객 앞 최종 접근 중 1.2m에 묶인 기존 인터랙션 조건을 2.5m로 완화하되, 그보다 먼 거리의 오발화는 차단한다. 동시에 씬의 전체 물리 콜라이더를 수집하던 런타임 NavMesh를 홀 직사각형과 테이블별 직사각형 차단 영역으로 제한해 식당 외부 이탈과 테이블 끼임을 줄인다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (고객 interact 2.5m 게이트 및 종료 시 잠금 해제 추가)
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (홀 바닥 프록시·6개 직사각형 테이블 차단 영역으로 NavMesh 수집 방식 변경)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (2.5m 경계값 회귀 테스트 추가)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 고객 핸드오프 NavMesh 도착 이후 수평 거리가 2.5m보다 크면 `VlaInferenceClient.InteractionsSuspended`만 켜고, VLA의 이동·회전·pitch는 계속 적용한다. 2.5m 경계값은 허용하고 2.5001m는 차단하는 정적 메서드와 회귀 테스트를 추가했다.
+  - `NavMeshSurface`의 수집 대상을 `Children`으로 바꾸고, x=2.5~27.5·z=2.0~13.0의 홀 바닥 프록시만 입력으로 사용한다. 주방·식당 외부의 기존 Default 레이어 바닥 콜라이더는 베이크 입력에서 제외된다.
+  - `Table_01`~`Table_06`에 `Not Walkable` 직사각형 `NavMeshModifierVolume`을 각각 생성하고, 테이블 콜라이더 기준 1.1m 여유를 둬 의자까지 포함하는 차단 영역으로 만들었다.
+  - 검증: Unity 컴파일 오류·경고 0건, FSM EditMode 테스트 16/16 통과. 임시 런타임 베이크에서 바닥 프록시 1개·차단 영역 6개, 테이블 중앙 샘플 차단, 테이블 사이 통로 통과, 홀 외부 샘플 차단을 확인했다. 검증용 오브젝트와 NavMesh 데이터는 확인 후 제거했으며 씬은 저장하지 않았다.
+
+### 🕒 [2026-08-18 15:52] - VLA 고객 단계 1.2m 인터랙션 게이트 및 관측 안정화
+
+- **사용자의 지시 프롬프트 원문**: 재학습 없이 VLA 주도권을 유지하려면 ... 고객과 1.2m보다 멀면 interact 무시 ... 배지 정렬 직후 0.5~1초 정도만 이동·interact를 막고 ... 우선 4m는 유지 ... 이것도 하자
+- **변경 목적**: 고객 선택·번호 판독·이동 방향은 VLA에 계속 맡기고, 고객 단계의 원거리 interact만 1.2m 기준으로 제한한다. 배지 초기 정렬 직후에는 짧은 관측 안정화 구간을 둬 정렬 순간의 불안정한 행동 청크가 실행되지 않게 한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (1.2m interact 게이트 및 0.75초 안정화 구간 추가)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (1.2m 경계값·안정화 시간 계약 테스트 갱신/추가)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 4m NavMesh 핸드오프와 고객 배지 1회 중앙 정렬은 유지한다. 고객 단계에서 1.2m보다 멀면 `InteractionsSuspended`만 켜며, VLA의 이동·회전·pitch 액션은 계속 전달한다.
+  - 배지 정렬 직후 `ActionsSuspended=true`와 `InteractionsSuspended=true`를 0.75초 유지한다. 안정화가 끝나면 카메라를 다시 조정하지 않고 VLA 제어를 재개한다.
+  - 1.2m 경계 및 1.2001m 차단, 안정화 시간 0.5~1초 계약을 테스트했다. FSM EditMode 테스트 17/17 통과, 컴파일 직후 Unity 콘솔 오류 0건을 확인했다.
+
+### 🕒 [2026-08-18 16:14] - 홀 전체 NavMesh 및 소형 직사각형 테이블 차단영역 보정
+
+- **사용자 지시 프롬프트 원문**: 지금 내비메쉬 구역이 이상하게 잘렸네 홀 전체가 다 되게 해주고 직사각형 크기도 좀 줄여봐 지금 너무 커서 어색하네 테이블이랑 의자를 포함한 크기보다 약간 더 크게해서 수정해
+- **변경 목적**: 시각적으로 잘려 보이던 홀 NavMesh 범위를 식당 홀 전체로 확장하고, 테이블 주변의 과도하게 큰 차단영역을 테이블과 의자를 포함하는 최소 직사각형으로 줄여 경로 끼임과 불필요한 통로 차단을 완화한다. 첨부 이미지는 씬 상태를 확인하기 위한 시각적 참고로만 사용했다.
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (홀 범위 및 테이블 차단영역 수정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (테이블·의자 포함 차단영역 회귀 테스트 추가)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - NavMesh 바닥 프록시 범위를 홀 전체에 해당하는 `x=0.5~29.5, z=0.5~13.8`로 조정해 외부와 주방 영역을 계속 제외한다.
+  - 기존 고정 1.1m 확장 대신 각 테이블에 인접한 좌석 위치와 테이블 콜라이더를 합집합한 뒤 0.15m 여유만 추가한다. 좌석 footprint는 `1.10m × 0.93m`로 반영하고 차단 높이는 `2.1m`로 유지한다.
+  - 6개 테이블 모두 `4.20m × 2.13m` 직사각형 차단영역으로 생성되는 것을 확인했다.
+  - 검증: Unity 컴파일 오류·경고 0건, 신규 차단영역 단위 테스트 1/1 통과, FSM EditMode 테스트 18/18 통과. 임시 런타임 베이크에서 홀 내부·홀 가장자리·테이블 사이 통로는 NavMesh로 판정되고, 주방 방향 외부·테이블 중앙은 차단되는 것을 확인했다. 검증용 오브젝트와 NavMesh 데이터는 제거했으며 씬은 저장하지 않았다.
+
+### 🕒 [2026-08-18 16:21] - 홀 전체 NavMesh 수정본 FSM 1회 평가
+
+- **사용자 지시 프롬프트 원문**: 이걸로 일단 테스트 1회만 돌려봐
+- **변경 목적**: 홀 전체 NavMesh와 테이블·의자 기준 소형 직사각형 차단영역을 적용한 상태에서 `TeamMechu/xvla-FSM-final-1110-30k` FSM 평가를 1회 실행해 트레이 픽업부터 서빙까지의 실제 동작을 확인한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_1회_fsm_20260818_161854.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260818_161854.json) (1회 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000`, `serve_xvla_FSM.py` 8766 포트, 새 홀 NavMesh 범위 `x[0.5..29.5] z[0.5..13.8]`, 테이블 차단영역 6개 조건으로 실행했다.
+  - 주문 모니터 초기 정렬과 VLM 번호 판독은 성공했다. VLM은 주문번호 `1`을 confidence `0.95`로 읽어 외부 메모리에 저장했다.
+  - NavMesh는 배식대 3m 스테이징 지점까지 오차 `0.35m`로 접근했다. 그러나 트레이 픽업 지점에서 최종 거리 `1.79m`까지 접근한 뒤 17회 interact가 모두 `reason=not_found`로 실패해 트레이를 보유하지 못했다.
+  - 결과: 도달 `0/1`, 서빙 `0/1`, 오배달 `0/1`, 아이템 획득 `0/1`, 타깃 트레이 획득 `0/1`, 종료사유 `timeout 1회`, 총 평가시간 `94.7초`(롤아웃 제한 60초). Play Mode는 정지했고 씬은 저장하지 않았다.
+
+### 🕒 [2026-08-18 16:51] - 홀 전체 NavMesh 수정본 FSM 10회 평가
+
+- **사용자 지시 프롬프트 원문**: 10번 돌려보자
+- **변경 목적**: 홀 전체 NavMesh와 테이블·의자 기준 소형 직사각형 차단영역을 적용한 상태에서 `TeamMechu/xvla-FSM-final-1110-30k` FSM 평가를 10회 실행해 트레이 픽업·고객 접근·서빙 성공률을 정량 확인한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260818_163324.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_163324.json) (10회 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000~900009`, VLA FSM 서버 `8766` 포트, 홀 NavMesh 범위 `x[0.5..29.5] z[0.5..13.8]`, 테이블 차단영역 6개 조건으로 10회 실행했다. 총 벽시계 시간은 `15.6분`이다.
+  - 트레이 획득은 `8/10(80%)`, 고객 1.2m 도달은 `5/10(50%)`, 최종 서빙 성공은 `1/10(10%)`, 오배달은 `0/10`이었다. 종료사유는 `timeout 9회`, `success 1회`였다.
+  - 배식대 최근접 거리는 전체 회차에서 `1.12~2.86m` 범위였다. NavMesh가 홀 외부로 이탈하거나 테이블 차단영역 때문에 평가 전체가 중단된 양상은 없었다.
+  - 트레이 미획득 2회와 트레이 획득 후 고객 최종 접근·배지 확인·interact 단계의 타임아웃 7회가 관찰됐다. 현재 실패의 중심은 홀 경로보다 VLA의 트레이 타깃 미세 접근 및 고객 최종 서빙 동작이다.
+  - Unity Play Mode는 평가 후 정지했고 씬은 저장하지 않았다. 콘솔에는 치명적 오류는 없었으며, 트레이 미보유 상태 전이와 슬롯 부족 관련 경고만 확인됐다.
+
+### 🕒 [2026-08-18 16:58] - FSM 픽업·서빙 단계별 타임아웃 및 10초 청크 계측
+
+- **사용자 지시 프롬프트 원문**: 일단 그렇게 해보고 안되면 각 10초마다 목표를 화면 중앙에 1회만 고정 후 vla가 진행 이걸로 해보자
+- **변경 목적**: 기존 픽업부터 서빙까지 단일 60초 타임아웃을 픽업 30초와 서빙 30초로 분리하고, 각 단계를 10초 청크 3개로 관찰한다. 1차에서는 청크 경계마다 VLA를 재시작하거나 목표를 코드로 재정렬하지 않고 연속 제어를 유지한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (단계별 타이머·청크 계측 추가, 기존 단일 타임아웃 제거)
+  - [TeleopEvalBatch.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalBatch.cs) (롤아웃 벽시계 상한 Tooltip 갱신)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (30/30초 및 10초 청크 계약 테스트 추가)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 픽업 타이머는 추론 시작 시점부터 시작하고, 타깃 `ServingTray`를 실제로 든 순간 서빙 타이머를 0초로 재시작한다. 픽업 30초 초과 시 서빙 단계로 전이하지 않는다.
+  - 각 단계에 `10초 × 3청크` 계약을 추가하고 `1/3`, `2/3`, `3/3` 진행·종료 로그와 단계별 타임아웃 상세를 남긴다. 기존 리포트 호환을 위해 `terminationReason=timeout`은 유지한다.
+  - 청크 경계에서는 VLA 추론 세션, FSM 단계, 현재 위치·카메라를 초기화하지 않는다. 즉 1차 실험은 VLA의 연속 제어 성능을 측정하며, 성능이 부족할 때 후속으로 청크 시작 시 목표 1회 중앙 정렬을 추가한다.
+  - 검증: Unity 컴파일 완료, `FirstPersonFSMTaskStateMachineTests` EditMode 테스트 `24/24` 통과, 테스트 후 Play Mode가 아닌 편집 모드 상태를 확인했다. 이번 변경 후 스모크 평가는 아직 실행하지 않았다.
+
+### 🕒 [2026-08-18 17:13] - 단계별 타임아웃 적용 FSM 스모크 10회
+
+- **사용자 지시 프롬프트 원문**: 스모크 10번 돌려봐
+- **변경 목적**: 픽업 30초·서빙 30초 및 각 단계 10초 청크 3회 계측을 적용한 상태에서 `TeamMechu/xvla-FSM-final-1110-30k` FSM 스모크 10회를 실행해 단계별 타임아웃 분포와 최종 서빙 성능을 확인한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260818_170042.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_170042.json) (10회 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000~900009`, FSM 서버 `8766` 포트로 총 `703.3초(11.7분)` 실행했다. 홀 NavMesh의 배식대 최근접 거리는 `1.12~2.93m` 범위였다.
+  - 타깃 트레이 획득은 `9/10(90%)`, 고객 1.2m 도달은 `2/10(20%)`, 최종 서빙 성공은 `0/10`, 오배달은 `0/10`이었다. 종료사유는 전체 `timeout 10회`이며, 픽업 단계 타임아웃 `1회`, 서빙 단계 타임아웃 `9회`로 분리됐다.
+  - 9회는 픽업 후 서빙 단계에 진입했고 모두 `서빙 단계 타임아웃 — 30초/3청크, 마지막 청크 3/3`으로 종료됐다. 1회는 타깃 트레이를 들지 못해 `픽업 단계 타임아웃 — 30초/3청크, 마지막 청크 3/3`으로 종료됐다.
+  - 1차 방식은 VLA 세션·FSM·카메라를 청크마다 리셋하지 않고 연속 제어를 유지했다. 결과상 픽업 분리는 정상적으로 작동했지만 고객 최종 접근·interact·서빙 성공은 발생하지 않아, 다음 실험에서는 사용자 승인대로 각 10초 청크 시작 시 목표 1회 중앙 정렬을 검토할 근거가 확보됐다.
+  - 평가 후 Unity Play Mode는 정지했고 씬은 저장하지 않았다. 치명적 컴파일·런타임 오류는 없었고, 단계 타임아웃·트레이 미보유·배식 슬롯 부족 관련 경고만 확인됐다.
+
+### 🕒 [2026-08-18 17:35] - 10초 청크별 목표 중앙 정렬 적용 FSM 스모크 10회
+
+- **사용자의 지시 프롬프트 원문**: 그렇게 해서 한번 다시 10번만 돌려보자
+- **변경 목적**: 픽업·서빙 각 30초 단계를 10초 청크 3개로 유지하면서, 첫 청크는 기존 FSM 초기 정렬을 사용하고 청크 2·3 시작 시 목표를 한 번 중앙 정렬한 뒤 VLA가 연속 제어하도록 수정한 상태의 실제 성능을 측정한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (청크 2·3 시작 시 트레이·배지 1회 정렬 및 0.75초 안정화)
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (반복 호출 가능한 중앙 정렬 로그 의미 보정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (청크별 정렬 계약 테스트 추가)
+  - [teleop_eval_10회_fsm_20260818_172251.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260818_172251.json) (10회 평가 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 픽업·서빙 청크 1은 기존 FSM 초기 정렬을 사용하고, 청크 2·3 시작 시에만 각각 서빙 트레이 또는 고객 배지를 화면 중앙에 1회 정렬한다. 정렬 중에는 이동·interact를 0.75초 차단한 뒤 VLA 제어를 재개한다.
+  - Unity EditMode 계약 테스트는 `29/29` 통과했다. 10회 평가는 시드 `900000~900009`, FSM 서버 `8766` 포트로 `713.2초(11.9분)` 실행했다.
+  - 트레이 획득 `10/10(100%)`, 고객 1.2m 도달 `4/10(40%)`, 최종 서빙 `0/10(0%)`, 오배달 `0/10`이었다. 종료사유는 `timeout 10회`이며 전부 서빙 단계 `30초/3청크` 타임아웃이었다.
+  - 평균 고객 최소거리는 `1.36m`였다. 최소거리 `0.73~0.90m`까지 접근한 회차도 서빙 완료로 이어지지 않았고, 원거리 interact는 1.2m 인터록으로 차단됐다. 즉 중앙 정렬은 정상 적용됐지만 고객 최종 이동·interact·서빙 성능은 개선되지 않았다.
+  - 콘솔 치명적 오류는 없었고, 서빙 타임아웃·초기 트레이 미보유·배식 슬롯 부족·트레이 아이템 겹침 경고가 확인됐다. 평가 후 Play Mode는 정지했고 씬은 저장하지 않았다.
+
+### 🕒 [2026-08-18 17:42] - ServeMode VLA-FSM 전체 파이프라인 발표 문서 작성
+
+- **사용자의 지시 프롬프트 원문**: 일단 지금까지 한 서빙부터 픽업까지의 전체 구조 파이프라인을 설명하는 md 파일 작성해줘 이 작업에 대해 발표하는 팀원이 이해할 수 있어야 하니까 가독성 좋고 이해하기 쉽게 작성해줘
+- **변경 목적**: 현재 구현된 주문 번호 판독, 외부 메모리 저장, 트레이 픽업, 고객 핸드오프, VLA 최종 서빙, 평가 판정의 전체 흐름을 발표자가 이해하기 쉬운 하나의 문서로 정리한다.
+- **수정/추가된 파일**:
+  - [ServeModeVlaFsmPipeline.md](file:///C:/mainproject/Docs/ServeModeVlaFsmPipeline.md) (신규 발표용 파이프라인 문서)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - Mermaid 전체 흐름도와 제어권 분배 표를 추가해 NavMesh·외부 VLM·VLA·Unity 게임 판정의 책임 경계를 시각화했다.
+  - FSM 4단계별 실제 지시문, `ExternalOrderMemory` 저장 시점, 트레이 획득 조건, 고객 4m 핸드오프, 1.2m interact 인터록, 30초/10초×3 청크 타임아웃을 설명했다.
+  - 컴포넌트 역할, 성공·오배달·도달 판정 기준, 최근 10회 스모크 결과, 발표용 1분 설명과 관련 소스 링크를 포함했다.

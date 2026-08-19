@@ -100,6 +100,7 @@ namespace Scripts.ServeMode
     /// 본편 코드는 수정하지 않는다 — 리셋·스폰은 <see cref="ServeModeReflection"/>/
     /// <see cref="ManualCustomerSpawner"/>를 경유하는 기존 ServeMode 규약을 따른다.
     /// </summary>
+    [DefaultExecutionOrder(-100)]
     [DisallowMultipleComponent]
     public class TeleopEvalRunner : MonoBehaviour
     {
@@ -113,10 +114,10 @@ namespace Scripts.ServeMode
         private static readonly Vector2 START_OFFSET_FROM_MAT = new Vector2(1.1f, -1.1f);
 
         /// <summary>트레이 획득 후 NavMesh가 VLA에 넘길 고객 핸드오프 거리.</summary>
-        public const float CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS = 4f;
+        public const float CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS = 2f;
 
-        /// <summary>고객 단계에서 VLA interact를 허용하는 최대 수평 거리.</summary>
-        public const float CUSTOMER_INTERACT_UNLOCK_DISTANCE_METERS = 1.2f;
+        /// <summary>트레이를 든 상태에서 실제 서빙 interact를 허용하는 최대 고객 거리.</summary>
+        public const float CUSTOMER_SERVE_INTERACT_MAX_DISTANCE_METERS = 2.5f;
 
         /// <summary>고객 배지 초기 중앙 정렬 직후 VLA에 넘기기 전의 관측 안정화 시간.</summary>
         public const float CUSTOMER_BADGE_STABILIZATION_SECONDS = 0.75f;
@@ -127,27 +128,61 @@ namespace Scripts.ServeMode
         /// <summary>타깃 트레이를 든 뒤 서빙을 완료하기까지 허용하는 서빙 단계의 총 시간.</summary>
         public const float SERVE_PHASE_TIMEOUT_SECONDS = 30f;
 
-        /// <summary>픽업·서빙 각 단계의 진행을 나눠 기록하는 청크 길이.</summary>
-        public const float PHASE_CHUNK_SECONDS = 10f;
+        /// <summary>픽업 단계의 첫 번째 청크 길이.</summary>
+        public const float PICKUP_PHASE_INITIAL_CHUNK_SECONDS = 10f;
 
-        /// <summary>각 단계의 청크 개수. 10초 × 3청크 = 30초다.</summary>
-        public const int PHASE_CHUNK_COUNT = 3;
+        /// <summary>픽업 단계의 첫 번째 청크 이후 반복되는 청크 길이.</summary>
+        public const float PICKUP_PHASE_REPEATING_CHUNK_SECONDS = 10f;
+
+        /// <summary>픽업 단계의 청크 개수. 10초 청크 3회로 총 30초다.</summary>
+        public const int PICKUP_PHASE_CHUNK_COUNT = 3;
+
+        /// <summary>서빙 단계의 첫 번째 청크 길이.</summary>
+        public const float SERVE_PHASE_INITIAL_CHUNK_SECONDS = 10f;
+
+        /// <summary>서빙 단계의 첫 번째 청크 이후 반복되는 청크 길이.</summary>
+        public const float SERVE_PHASE_REPEATING_CHUNK_SECONDS = 5f;
+
+        /// <summary>서빙 단계의 청크 개수. 첫 10초 후 5초 청크 4회로 총 30초다.</summary>
+        public const int SERVE_PHASE_CHUNK_COUNT = 5;
 
         /// <summary>
-        /// 단계 경과 시간을 1부터 시작하는 청크 번호로 변환한다.
+        /// 픽업·서빙 단계와 경과 시간을 1부터 시작하는 청크 번호로 변환한다.
         /// 청크 경계에서는 VLA 세션이나 현재 자세를 리셋하지 않고 계측 구간만 바꾼다.
         /// </summary>
-        public static int GetPhaseChunkIndex(float elapsedSeconds)
+        public static int GetPhaseChunkIndex(float elapsedSeconds, bool servingPhaseStarted)
         {
             if (float.IsNaN(elapsedSeconds) || elapsedSeconds <= 0f)
             {
                 return 1;
             }
 
+            float initialChunkSeconds = servingPhaseStarted
+                ? SERVE_PHASE_INITIAL_CHUNK_SECONDS
+                : PICKUP_PHASE_INITIAL_CHUNK_SECONDS;
+            float repeatingChunkSeconds = servingPhaseStarted
+                ? SERVE_PHASE_REPEATING_CHUNK_SECONDS
+                : PICKUP_PHASE_REPEATING_CHUNK_SECONDS;
+            int chunkCount = servingPhaseStarted
+                ? SERVE_PHASE_CHUNK_COUNT
+                : PICKUP_PHASE_CHUNK_COUNT;
+
+            if (elapsedSeconds < initialChunkSeconds)
+            {
+                return 1;
+            }
+
+            float repeatedElapsedSeconds = elapsedSeconds - initialChunkSeconds;
             return Mathf.Clamp(
-                Mathf.FloorToInt(elapsedSeconds / PHASE_CHUNK_SECONDS) + 1,
+                Mathf.FloorToInt(repeatedElapsedSeconds / repeatingChunkSeconds) + 2,
                 1,
-                PHASE_CHUNK_COUNT);
+                chunkCount);
+        }
+
+        /// <summary>현재 단계에 적용할 청크 개수를 반환한다.</summary>
+        public static int GetPhaseChunkCount(bool servingPhaseStarted)
+        {
+            return servingPhaseStarted ? SERVE_PHASE_CHUNK_COUNT : PICKUP_PHASE_CHUNK_COUNT;
         }
 
         /// <summary>
@@ -157,18 +192,45 @@ namespace Scripts.ServeMode
         public static bool ShouldAlignPhaseTarget(int phaseChunk, int lastAlignedChunk)
         {
             return phaseChunk > 1 &&
-                   phaseChunk <= PHASE_CHUNK_COUNT &&
                    phaseChunk > lastAlignedChunk;
         }
 
         /// <summary>
-        /// 고객 인터랙션이 허용되는 거리 경계값을 판정한다.
-        /// 이동·회전·시선은 계속 VLA가 담당하고, 이 판정은 interact 발화만 보호한다.
+        /// 서빙 단계의 5초 청크 경계에서 고객 재접근을 수행할지 판정한다.
+        /// 첫 청크의 초기 핸드오프는 별도 경로가 담당하고, 2~5청크에서 재접근한다.
+        /// </summary>
+        public static bool ShouldReapproachCustomerAtPhaseStart(
+            bool servingPhaseStarted,
+            int phaseChunk,
+            int lastAlignedChunk)
+        {
+            return servingPhaseStarted &&
+                   ShouldAlignPhaseTarget(phaseChunk, lastAlignedChunk);
+        }
+
+        /// <summary>
+        /// 고객 인터랙션 거리 값이 유효한지 판정한다.
+        /// 실제 ServingTray 서빙 반경 밖의 발화는 실패하므로, 이동은 허용하고 interact만 거리로 차단한다.
         /// </summary>
         public static bool IsCustomerInteractAllowed(float horizontalDistanceMeters)
         {
             return horizontalDistanceMeters >= 0f &&
-                   horizontalDistanceMeters <= CUSTOMER_INTERACT_UNLOCK_DISTANCE_METERS;
+                   horizontalDistanceMeters <= CUSTOMER_SERVE_INTERACT_MAX_DISTANCE_METERS;
+        }
+
+        /// <summary>
+        /// 고객 서빙 반경에 재진입했을 때 중앙 정렬을 새로 요청할지 판정한다.
+        /// 같은 반경 체류 중에는 반복 정렬하지 않고, 반경 밖으로 나갔다가 다시 들어온 경우에만
+        /// 카메라 정렬·관측 안정화 파이프라인을 한 번 실행한다.
+        /// </summary>
+        public static bool ShouldAlignCustomerOnServeGateOpen(
+            bool customerNavMeshArrived,
+            bool interactAllowed,
+            bool customerAimAligned)
+        {
+            return customerNavMeshArrived &&
+                   interactAllowed &&
+                   !customerAimAligned;
         }
 
         /// <summary>발화 로그의 문자 수 상한 — 발화가 수십 회라 전부 적으면 리포트 한 줄이 못 읽게 길어진다.</summary>
@@ -228,6 +290,24 @@ namespace Scripts.ServeMode
 
         private bool _wrongServeObserved;
         private string _wrongServeDetail;
+        private Customer _customerInteractionTarget;
+        private bool _customerInteractionGateActive;
+        private bool _customerServingAimAligned;
+        private bool _customerServingAlignmentSuspended;
+        private float _customerServingAlignmentReleaseTime;
+
+        /// <summary>
+        /// VLA 클라이언트가 10Hz 행동을 소비하기 전에 고객 서빙 interact 게이트를 갱신한다.
+        /// 코루틴 본문은 Update 이후에 재개될 수 있으므로, 코루틴에서만 갱신하면 한 틱 늦게
+        /// 거리 밖 발화가 실행될 수 있다.
+        /// </summary>
+        private void Update()
+        {
+            if (_customerInteractionGateActive && _policy != null)
+            {
+                UpdateCustomerInteractionGate(_customerInteractionTarget);
+            }
+        }
 
         /// <summary>롤아웃 1회를 수행한다. 코루틴이므로 <c>StartCoroutine</c>으로 호출한다.</summary>
         public IEnumerator RunRollout(int seed, Action<TeleopEvalResult> onDone)
@@ -244,6 +324,12 @@ namespace Scripts.ServeMode
                 fireLog = string.Empty,
                 hintStats = string.Empty
             };
+
+            _customerInteractionTarget = null;
+            _customerInteractionGateActive = false;
+            _customerServingAimAligned = false;
+            _customerServingAlignmentSuspended = false;
+            _customerServingAlignmentReleaseTime = 0f;
 
             if (!TryValidateSetup(out string setupError))
             {
@@ -530,13 +616,15 @@ namespace Scripts.ServeMode
                         lastLoggedPhaseChunk = 0;
                         lastAlignedPhaseChunk = 1;         // 고객 배지는 핸드오프 직후 기존 정렬로 처리한다
                         Debug.Log(
-                            "[EvalRunner] 픽업 완료 — 서빙 단계 타이머 시작(30초, 10초 청크 3회)",
+                            "[EvalRunner] 픽업 완료 — 서빙 단계 타이머 시작(30초, 첫 10초 후 5초 청크 4회)",
                             this);
                     }
 
                     float phaseElapsed = Time.time - phaseStarted;
-                    int phaseChunk = GetPhaseChunkIndex(phaseElapsed);
-                    bool shouldAlignPhaseTarget = ShouldAlignPhaseTarget(
+                    int phaseChunk = GetPhaseChunkIndex(phaseElapsed, servingPhaseStarted);
+                    int phaseChunkCount = GetPhaseChunkCount(servingPhaseStarted);
+                    bool shouldReapproachCustomer = ShouldReapproachCustomerAtPhaseStart(
+                        servingPhaseStarted,
                         phaseChunk,
                         lastAlignedPhaseChunk);
                     if (phaseChunk > lastLoggedPhaseChunk)
@@ -545,14 +633,14 @@ namespace Scripts.ServeMode
                         {
                             Debug.Log(
                                 $"[EvalRunner] {(servingPhaseStarted ? "서빙" : "픽업")} " +
-                                $"청크 {lastLoggedPhaseChunk}/{PHASE_CHUNK_COUNT} 종료 — " +
-                                $"다음 10초 청크 시작",
+                                $"청크 {lastLoggedPhaseChunk}/{phaseChunkCount} 종료 — " +
+                                $"다음 청크 시작",
                                 this);
                         }
 
                         Debug.Log(
                             $"[EvalRunner] {(servingPhaseStarted ? "서빙" : "픽업")} " +
-                            $"청크 {phaseChunk}/{PHASE_CHUNK_COUNT} 진행",
+                            $"청크 {phaseChunk}/{phaseChunkCount} 진행",
                             this);
                         lastLoggedPhaseChunk = phaseChunk;
                     }
@@ -609,7 +697,7 @@ namespace Scripts.ServeMode
                             movement.HeldItem.GetComponent<ServingTray>() != null);
 
                         // 트레이를 실제로 든 순간에만 행동 적용을 잠시 멈춘다.
-                        // NavMesh는 고객 좌석 4m 지점까지만 이동하고, 그 이후의 배지 확인·미세 접근·interact는
+                        // NavMesh는 고객 좌석 2m 지점까지만 이동하고, 그 이후의 배지 확인·미세 접근·interact는
                         // 동일한 `serve customer N TASK_STAGE=SEARCH_CUSTOMER` 지시를 받은 VLA가 수행한다.
                         if (!customerNavMeshStarted && holdingTargetTray && _navMeshAssist != null)
                         {
@@ -624,7 +712,9 @@ namespace Scripts.ServeMode
                             {
                                 _policy.ActionsSuspended = false;
                                 result.terminationReason = "setup_failed";
-                                result.detail = "홀 전용 NavMesh로 고객 4m 핸드오프 지점까지 접근하지 못했습니다.";
+                                result.detail =
+                                    $"홀 전용 NavMesh로 고객 {CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS:F0}m " +
+                                    "핸드오프 지점까지 접근하지 못했습니다.";
                                 break;
                             }
 
@@ -656,21 +746,39 @@ namespace Scripts.ServeMode
                         }
                     }
 
-                    // 1차 실험에서 확인한 VLA의 장시간 목표 이탈을 완화하기 위한 2차 보조다.
-                    // 첫 청크는 기존 FSM 초기 정렬이 담당하고, 10초·20초 경계에서만 목표를
-                    // 한 번 중앙에 맞춘다. 정렬 중에는 액션과 interact를 잠시 막고, 안정된
-                    // 프레임을 확보한 뒤 다시 VLA에 제어권을 돌려준다.
-                    if (shouldAlignPhaseTarget && _fsmDriver != null && _navMeshAssist != null)
+                    // 100% 픽업 기준과 동일하게, 픽업·서빙 모두 청크 경계에서 기존 보조 정렬을
+                    // 한 번 실행한다. 주문번호 재인식으로 픽업 정렬을 보류하지 않는다.
+                    if ((ShouldAlignPhaseTarget(phaseChunk, lastAlignedPhaseChunk) ||
+                         shouldReapproachCustomer) &&
+                             _fsmDriver != null && _navMeshAssist != null)
                     {
                         lastAlignedPhaseChunk = phaseChunk;
                         _policy.ActionsSuspended = true;
                         _policy.InteractionsSuspended = true;
+
+                        if (shouldReapproachCustomer)
+                        {
+                            bool reapproached = false;
+                            yield return _navMeshAssist.NavigateToCustomerApproach(
+                                target.Customer,
+                                CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS,
+                                arrived => reapproached = arrived);
+                            if (!reapproached)
+                            {
+                                Debug.LogWarning(
+                                    $"[EvalRunner] 서빙 청크 {phaseChunk}/{phaseChunkCount} 고객 " +
+                                    $"{CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS:F0}m 재접근 실패 — " +
+                                    "현재 위치에서 배지 정렬을 계속합니다.",
+                                    this);
+                            }
+                        }
+
                         bool aligned = servingPhaseStarted
                             ? _navMeshAssist.AlignCustomerBadgeForFsm(target.Customer)
                             : _navMeshAssist.AlignServingTrayForFsm();
                         Debug.Log(
                             $"[EvalRunner] {(servingPhaseStarted ? "서빙" : "픽업")} " +
-                            $"청크 {phaseChunk}/{PHASE_CHUNK_COUNT} 시작 — " +
+                            $"청크 {phaseChunk}/{phaseChunkCount} 시작 — " +
                             $"{(servingPhaseStarted ? "고객 배지" : "서빙 트레이")} 중앙 정렬 " +
                             $"1회 {(aligned ? "완료" : "실패")}, VLA 안정화 대기",
                             this);
@@ -680,14 +788,20 @@ namespace Scripts.ServeMode
                         _policy.InteractionsSuspended = false;
                     }
 
-                    // 고객 핸드오프 이후에도 2.5m 밖에서는 interact만 잠근다.
-                    // 이동·회전·pitch는 그대로 적용하므로 최종 접근은 VLA가 계속 학습 분포대로 수행한다.
+                    // NavMesh 이동·카메라 정렬·안정화가 끝난 뒤에도 이동은 VLA에 맡긴다.
+                    // 거리 게이트는 VLA 클라이언트보다 먼저 실행되는 Update에서 처리한다.
                     if (_fsmDriver != null && customerNavMeshStarted && customerNavMeshArrived)
                     {
-                        UpdateCustomerInteractionGate(target.Customer);
+                        _customerInteractionTarget = target.Customer;
+                        _customerInteractionGateActive = true;
                     }
                     else
                     {
+                        _customerInteractionTarget = null;
+                        _customerInteractionGateActive = false;
+                        _customerServingAimAligned = false;
+                        _customerServingAlignmentSuspended = false;
+                        _customerServingAlignmentReleaseTime = 0f;
                         _policy.InteractionsSuspended = false;
                     }
 
@@ -722,8 +836,8 @@ namespace Scripts.ServeMode
                         result.terminationReason = "timeout";
                         result.detail =
                             $"{(servingPhaseStarted ? "서빙" : "픽업")} 단계 타임아웃 — " +
-                            $"{phaseTimeout:F0}초/{PHASE_CHUNK_COUNT}청크, " +
-                            $"마지막 청크 {phaseChunk}/{PHASE_CHUNK_COUNT}";
+                            $"{phaseTimeout:F0}초/{phaseChunkCount}청크, " +
+                            $"마지막 청크 {phaseChunk}/{phaseChunkCount}";
                         Debug.LogWarning($"[EvalRunner] {result.detail}", this);
                         break;
                     }
@@ -733,6 +847,11 @@ namespace Scripts.ServeMode
             }
             finally
             {
+                _customerInteractionGateActive = false;
+                _customerInteractionTarget = null;
+                _customerServingAimAligned = false;
+                _customerServingAlignmentSuspended = false;
+                _customerServingAlignmentReleaseTime = 0f;
                 _policy.ActionsSuspended = false;
                 _policy.InteractionsSuspended = false;
                 _fsmDriver?.EndRollout();
@@ -765,6 +884,11 @@ namespace Scripts.ServeMode
         /// </summary>
         public void AbortRollout()
         {
+            _customerInteractionGateActive = false;
+            _customerInteractionTarget = null;
+            _customerServingAimAligned = false;
+            _customerServingAlignmentSuspended = false;
+            _customerServingAlignmentReleaseTime = 0f;
             _fsmDriver?.EndRollout();
             if (_wrongServeHandler != null)
             {
@@ -781,25 +905,77 @@ namespace Scripts.ServeMode
 
         private void UpdateCustomerInteractionGate(Customer customer)
         {
-            bool suspendInteraction = false;
             float distance = -1f;
             if (customer != null)
             {
                 distance = HorizontalDistance(_policyRig.position, customer.transform.position);
-                suspendInteraction = !IsCustomerInteractAllowed(distance);
             }
 
-            if (_policy.InteractionsSuspended != suspendInteraction)
+            bool interactAllowed = IsCustomerInteractAllowed(distance);
+            bool wasSuspended = _policy.InteractionsSuspended;
+            if (!interactAllowed)
+            {
+                // 반경 밖으로 나가면 다음 재진입에서 다시 고객 중앙 정렬을 수행한다.
+                _customerServingAimAligned = false;
+            }
+
+            if (ShouldAlignCustomerOnServeGateOpen(
+                    _customerInteractionGateActive,
+                    interactAllowed,
+                    _customerServingAimAligned))
+            {
+                _customerServingAimAligned = true;
+                _customerServingAlignmentSuspended = true;
+                _customerServingAlignmentReleaseTime =
+                    Time.unscaledTime + CUSTOMER_BADGE_STABILIZATION_SECONDS;
+                _policy.ActionsSuspended = true;
+
+                bool aligned = _navMeshAssist != null &&
+                               _navMeshAssist.AlignCustomerBadgeForFsm(customer);
+                if (!aligned)
+                {
+                    Debug.LogWarning(
+                        "[EvalRunner] 고객 서빙 반경 재진입 중앙 정렬 실패 — " +
+                        "현재 시선에서 interact 재시도를 계속합니다.",
+                        this);
+                }
+                else
+                {
+                    Debug.Log(
+                        "[EvalRunner] 고객 서빙 반경 재진입 중앙 정렬 완료 — " +
+                        $"{CUSTOMER_BADGE_STABILIZATION_SECONDS:F2}s 안정화 후 interact 재개",
+                        this);
+                }
+            }
+
+            if (_customerServingAlignmentSuspended &&
+                Time.unscaledTime >= _customerServingAlignmentReleaseTime)
+            {
+                _customerServingAlignmentSuspended = false;
+                _policy.ActionsSuspended = false;
+            }
+
+            bool shouldSuspendInteraction =
+                !interactAllowed || _customerServingAlignmentSuspended;
+            _policy.InteractionsSuspended = shouldSuspendInteraction;
+
+            if (!shouldSuspendInteraction && wasSuspended)
             {
                 Debug.Log(
-                    $"[EvalRunner] 고객 interact 인터록 " +
-                    $"{(suspendInteraction ? "잠금" : "해제")} — " +
-                    $"거리={(distance < 0f ? "미확인" : $"{distance:F2}m")}, " +
-                    $"허용거리={CUSTOMER_INTERACT_UNLOCK_DISTANCE_METERS:F1}m",
+                    "[EvalRunner] 고객 서빙 interact 인터록 해제 — " +
+                    $"거리={distance:F2}m, 실제 서빙 반경={CUSTOMER_SERVE_INTERACT_MAX_DISTANCE_METERS:F1}m",
                     this);
             }
-
-            _policy.InteractionsSuspended = suspendInteraction;
+            else if (shouldSuspendInteraction && !wasSuspended)
+            {
+                Debug.Log(
+                    "[EvalRunner] 고객 서빙 interact 대기 — " +
+                    $"거리={(distance < 0f ? "미확인" : $"{distance:F2}m")}, " +
+                    (_customerServingAlignmentSuspended
+                        ? "고객 중앙 정렬 안정화 중"
+                        : $"허용 반경={CUSTOMER_SERVE_INTERACT_MAX_DISTANCE_METERS:F1}m"),
+                    this);
+            }
         }
 
         private bool TryValidateSetup(out string error)

@@ -219,7 +219,7 @@ namespace AI.Teleop.Tests
         }
 
         [Test]
-        public void 고객_인터랙션은_1점2미터_이내에서만_허용한다()
+        public void 고객_인터랙션은_실제_서빙_반경_안에서만_허용한다()
         {
             Type runnerType = Type.GetType(
                 "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
@@ -231,11 +231,156 @@ namespace AI.Teleop.Tests
             Assert.That(gateMethod, Is.Not.Null);
 
             Assert.That(
-                gateMethod.Invoke(null, new object[] { 1.2f }),
+                gateMethod.Invoke(null, new object[] { 2f }),
                 Is.True);
             Assert.That(
-                gateMethod.Invoke(null, new object[] { 1.2001f }),
+                gateMethod.Invoke(null, new object[] { 2.5f }),
+                Is.True);
+            Assert.That(
+                gateMethod.Invoke(null, new object[] { 2.5001f }),
                 Is.False);
+            Assert.That(
+                gateMethod.Invoke(null, new object[] { 10f }),
+                Is.False);
+            Assert.That(
+                gateMethod.Invoke(null, new object[] { -1f }),
+                Is.False);
+        }
+
+        [TestCase(false, true, false, false)]
+        [TestCase(true, false, false, false)]
+        [TestCase(true, true, false, true)]
+        [TestCase(true, true, true, false)]
+        public void 고객_서빙_반경_진입은_중앙정렬을_한번만_요청한다(
+            bool customerNavMeshArrived,
+            bool interactAllowed,
+            bool customerAimAligned,
+            bool expected)
+        {
+            Type runnerType = Type.GetType(
+                "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
+            Assert.That(runnerType, Is.Not.Null);
+
+            MethodInfo method = runnerType.GetMethod(
+                "ShouldAlignCustomerOnServeGateOpen",
+                BindingFlags.Static | BindingFlags.Public);
+            Assert.That(method, Is.Not.Null);
+
+            bool actual = (bool)method.Invoke(
+                null,
+                new object[]
+                {
+                    customerNavMeshArrived,
+                    interactAllowed,
+                    customerAimAligned
+                });
+            Assert.That(actual, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void 고객_서빙_인터랙션_게이트는_VLA_정책보다_먼저_갱신된다()
+        {
+            Type runnerType = Type.GetType(
+                "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
+            Assert.That(runnerType, Is.Not.Null);
+
+            MethodInfo updateMethod = runnerType.GetMethod(
+                "Update",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+            Assert.That(updateMethod, Is.Not.Null);
+
+            var executionOrder = runnerType.GetCustomAttribute<DefaultExecutionOrder>();
+            Assert.That(executionOrder, Is.Not.Null);
+            Assert.That(executionOrder.order, Is.LessThan(0));
+        }
+
+        [TestCase(true, true, false)]
+        [TestCase(true, false, false)]
+        [TestCase(false, false, false)]
+        [TestCase(false, true, true)]
+        public void interact_차단_중에는_상승에지를_기억하지_않아_허용시_재발화한다(
+            bool interactionsSuspended,
+            bool firing,
+            bool expected)
+        {
+            Type clientType = Type.GetType(
+                "Scripts.VLA.VlaInferenceClient, Assembly-CSharp");
+            Assert.That(clientType, Is.Not.Null);
+
+            MethodInfo method = clientType.GetMethod(
+                "ShouldLatchInteractFiring",
+                BindingFlags.Static | BindingFlags.Public);
+            Assert.That(method, Is.Not.Null);
+
+            bool actual = (bool)method.Invoke(
+                null,
+                new object[] { interactionsSuspended, firing });
+            Assert.That(actual, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void 고객_NavMesh_핸드오프는_실제_서빙_반경_안쪽인_2m이다()
+        {
+            Type runnerType = Type.GetType(
+                "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
+            Assert.That(runnerType, Is.Not.Null);
+
+            FieldInfo handoffField = runnerType.GetField(
+                "CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS",
+                BindingFlags.Static | BindingFlags.Public);
+            Assert.That(handoffField, Is.Not.Null);
+
+            float handoffDistance = (float)handoffField.GetRawConstantValue();
+            Assert.That(handoffDistance, Is.EqualTo(2f));
+        }
+
+        [Test]
+        public void 고객_접근_후보의_첫_위치는_직원_현재_위치_방향이다()
+        {
+            Type assistType = Type.GetType(
+                "Scripts.ServeMode.TeleopEvalHallNavMeshAssist, Assembly-CSharp");
+            Assert.That(assistType, Is.Not.Null);
+
+            MethodInfo method = assistType.GetMethod(
+                "BuildCustomerApproachCandidates",
+                BindingFlags.Static | BindingFlags.Public);
+            Assert.That(method, Is.Not.Null);
+
+            Vector3[] candidates = (Vector3[])method.Invoke(
+                null,
+                new object[]
+                {
+                    Vector3.zero,
+                    new Vector3(0f, 0f, -4f),
+                    new Vector3(4f, 0f, 0f),
+                    2f
+                });
+
+            Assert.That(candidates, Is.Not.Null.And.Not.Empty);
+            Assert.That(Vector3.Distance(candidates[0], new Vector3(0f, 0f, -2f)), Is.LessThan(0.001f));
+        }
+
+        [Test]
+        public void 고객_접근_후보는_직원에서_가장_짧은_유효_경로를_선택한다()
+        {
+            Type assistType = Type.GetType(
+                "Scripts.ServeMode.TeleopEvalHallNavMeshAssist, Assembly-CSharp");
+            Assert.That(assistType, Is.Not.Null);
+
+            MethodInfo method = assistType.GetMethod(
+                "SelectShortestCustomerApproachCandidate",
+                BindingFlags.Static | BindingFlags.Public);
+            Assert.That(method, Is.Not.Null);
+
+            int selected = (int)method.Invoke(
+                null,
+                new object[] { new[] { 4f, 2f, 3f, float.PositiveInfinity } });
+            int noCandidate = (int)method.Invoke(
+                null,
+                new object[] { new[] { float.PositiveInfinity, float.PositiveInfinity } });
+
+            Assert.That(selected, Is.EqualTo(1));
+            Assert.That(noCandidate, Is.EqualTo(-1));
         }
 
         [Test]
@@ -255,7 +400,7 @@ namespace AI.Teleop.Tests
         }
 
         [Test]
-        public void 평가_서빙은_픽업과_서빙을_각각_30초_세_청크로_분리한다()
+        public void 평가_픽업과_서빙은_서로_다른_청크_스케줄을_사용한다()
         {
             Type runnerType = Type.GetType(
                 "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
@@ -267,29 +412,66 @@ namespace AI.Teleop.Tests
             FieldInfo serveTimeoutField = runnerType.GetField(
                 "SERVE_PHASE_TIMEOUT_SECONDS",
                 BindingFlags.Static | BindingFlags.Public);
-            FieldInfo chunkDurationField = runnerType.GetField(
-                "PHASE_CHUNK_SECONDS",
+            FieldInfo pickupInitialChunkDurationField = runnerType.GetField(
+                "PICKUP_PHASE_INITIAL_CHUNK_SECONDS",
                 BindingFlags.Static | BindingFlags.Public);
-            FieldInfo chunkCountField = runnerType.GetField(
-                "PHASE_CHUNK_COUNT",
+            FieldInfo pickupRepeatedChunkDurationField = runnerType.GetField(
+                "PICKUP_PHASE_REPEATING_CHUNK_SECONDS",
+                BindingFlags.Static | BindingFlags.Public);
+            FieldInfo pickupChunkCountField = runnerType.GetField(
+                "PICKUP_PHASE_CHUNK_COUNT",
+                BindingFlags.Static | BindingFlags.Public);
+            FieldInfo serveInitialChunkDurationField = runnerType.GetField(
+                "SERVE_PHASE_INITIAL_CHUNK_SECONDS",
+                BindingFlags.Static | BindingFlags.Public);
+            FieldInfo serveRepeatedChunkDurationField = runnerType.GetField(
+                "SERVE_PHASE_REPEATING_CHUNK_SECONDS",
+                BindingFlags.Static | BindingFlags.Public);
+            FieldInfo serveChunkCountField = runnerType.GetField(
+                "SERVE_PHASE_CHUNK_COUNT",
                 BindingFlags.Static | BindingFlags.Public);
 
             Assert.That(pickupTimeoutField, Is.Not.Null);
             Assert.That(serveTimeoutField, Is.Not.Null);
-            Assert.That(chunkDurationField, Is.Not.Null);
-            Assert.That(chunkCountField, Is.Not.Null);
+            Assert.That(pickupInitialChunkDurationField, Is.Not.Null);
+            Assert.That(pickupRepeatedChunkDurationField, Is.Not.Null);
+            Assert.That(pickupChunkCountField, Is.Not.Null);
+            Assert.That(serveInitialChunkDurationField, Is.Not.Null);
+            Assert.That(serveRepeatedChunkDurationField, Is.Not.Null);
+            Assert.That(serveChunkCountField, Is.Not.Null);
             Assert.That((float)pickupTimeoutField.GetRawConstantValue(), Is.EqualTo(30f));
             Assert.That((float)serveTimeoutField.GetRawConstantValue(), Is.EqualTo(30f));
-            Assert.That((float)chunkDurationField.GetRawConstantValue(), Is.EqualTo(10f));
-            Assert.That((int)chunkCountField.GetRawConstantValue(), Is.EqualTo(3));
+            Assert.That((float)pickupInitialChunkDurationField.GetRawConstantValue(), Is.EqualTo(10f));
+            Assert.That((float)pickupRepeatedChunkDurationField.GetRawConstantValue(), Is.EqualTo(10f));
+            Assert.That((int)pickupChunkCountField.GetRawConstantValue(), Is.EqualTo(3));
+            Assert.That((float)serveInitialChunkDurationField.GetRawConstantValue(), Is.EqualTo(10f));
+            Assert.That((float)serveRepeatedChunkDurationField.GetRawConstantValue(), Is.EqualTo(5f));
+            Assert.That((int)serveChunkCountField.GetRawConstantValue(), Is.EqualTo(5));
         }
 
-        [TestCase(0f, 1)]
-        [TestCase(9.99f, 1)]
-        [TestCase(10f, 2)]
-        [TestCase(20f, 3)]
-        [TestCase(29.99f, 3)]
-        public void 단계_경과시간을_10초_청크_번호로_계산한다(float elapsedSeconds, int expectedChunk)
+        [TestCase(false, 0f, 1)]
+        [TestCase(false, 9.99f, 1)]
+        [TestCase(false, 10f, 2)]
+        [TestCase(false, 19.99f, 2)]
+        [TestCase(false, 20f, 3)]
+        [TestCase(false, 29.99f, 3)]
+        [TestCase(false, 30f, 3)]
+        [TestCase(true, 0f, 1)]
+        [TestCase(true, 9.99f, 1)]
+        [TestCase(true, 10f, 2)]
+        [TestCase(true, 14.99f, 2)]
+        [TestCase(true, 15f, 3)]
+        [TestCase(true, 19.99f, 3)]
+        [TestCase(true, 20f, 4)]
+        [TestCase(true, 24.99f, 4)]
+        [TestCase(true, 25f, 5)]
+        [TestCase(true, 29.99f, 5)]
+        [TestCase(true, 30f, 5)]
+        [TestCase(true, 45f, 5)]
+        public void 단계_종류와_경과시간에_따라_청크_번호를_계산한다(
+            bool servingPhaseStarted,
+            float elapsedSeconds,
+            int expectedChunk)
         {
             Type runnerType = Type.GetType(
                 "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
@@ -300,7 +482,9 @@ namespace AI.Teleop.Tests
                 BindingFlags.Static | BindingFlags.Public);
             Assert.That(method, Is.Not.Null);
 
-            int actualChunk = (int)method.Invoke(null, new object[] { elapsedSeconds });
+            int actualChunk = (int)method.Invoke(
+                null,
+                new object[] { elapsedSeconds, servingPhaseStarted });
             Assert.That(actualChunk, Is.EqualTo(expectedChunk));
         }
 
@@ -309,6 +493,9 @@ namespace AI.Teleop.Tests
         [TestCase(2, 2, false)]
         [TestCase(3, 2, true)]
         [TestCase(3, 3, false)]
+        [TestCase(4, 3, true)]
+        [TestCase(5, 4, true)]
+        [TestCase(5, 5, false)]
         public void 청크_시작_중앙정렬은_첫_청크를_제외하고_각_청크당_한번만_수행한다(
             int phaseChunk,
             int lastAlignedChunk,
@@ -326,6 +513,33 @@ namespace AI.Teleop.Tests
             bool actual = (bool)method.Invoke(
                 null,
                 new object[] { phaseChunk, lastAlignedChunk });
+            Assert.That(actual, Is.EqualTo(expected));
+        }
+
+        [TestCase(false, 2, 1, false)]
+        [TestCase(true, 1, 1, false)]
+        [TestCase(true, 2, 1, true)]
+        [TestCase(true, 2, 2, false)]
+        [TestCase(true, 3, 2, true)]
+        [TestCase(true, 5, 4, true)]
+        public void 서빙_청크_시작은_2청크부터_고객_핸드오프_재접근을_수행한다(
+            bool servingPhaseStarted,
+            int phaseChunk,
+            int lastAlignedPhaseChunk,
+            bool expected)
+        {
+            Type runnerType = Type.GetType(
+                "Scripts.ServeMode.TeleopEvalRunner, Assembly-CSharp");
+            Assert.That(runnerType, Is.Not.Null);
+
+            MethodInfo method = runnerType.GetMethod(
+                "ShouldReapproachCustomerAtPhaseStart",
+                BindingFlags.Static | BindingFlags.Public);
+            Assert.That(method, Is.Not.Null);
+
+            bool actual = (bool)method.Invoke(
+                null,
+                new object[] { servingPhaseStarted, phaseChunk, lastAlignedPhaseChunk });
             Assert.That(actual, Is.EqualTo(expected));
         }
 

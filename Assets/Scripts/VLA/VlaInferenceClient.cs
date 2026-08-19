@@ -154,6 +154,21 @@ namespace Scripts.VLA
         /// </summary>
         public bool InteractionsSuspended { get; set; }
 
+        /// <summary>
+        /// interact 상승 에지 기억값을 다음 틱에 저장할지 판정한다.
+        /// 상호작용이 차단된 동안에는 입력이 계속 1이어도 에지를 기억하지 않아,
+        /// 차단 해제 시 같은 입력을 새 발화로 재생성할 수 있게 한다.
+        /// </summary>
+        /// <param name="interactionsSuspended">현재 interact 실행이 차단됐는지 여부.</param>
+        /// <param name="firing">현재 정책의 interact 입력이 상승 상태인지 여부.</param>
+        /// <returns>다음 틱에 기억할 interact 상태.</returns>
+        public static bool ShouldLatchInteractFiring(
+            bool interactionsSuspended,
+            bool firing)
+        {
+            return !interactionsSuspended && firing;
+        }
+
         /// <summary>정책에 전달되는 서브태스크 지시문 (vla_spec §3 화이트리스트 문형).</summary>
         public string Instruction => _instruction;
 
@@ -677,7 +692,11 @@ namespace Scripts.VLA
                     $"distance={auditEvent.TargetDistanceMeters:F2}m");
                 InteractionAudited?.Invoke(auditEvent);
             }
-            _prevInteractFiring = firing;
+            // 픽업 기준 실행에서는 기존처럼 픽업 단계의 상승 에지를 그대로 기억한다.
+            // 서빙 단계는 고객 반경 재진입 후 재발화를 위해 현재의 차단 해제 에지 정책을 유지한다.
+            _prevInteractFiring = isPickupStage
+                ? firing
+                : ShouldLatchInteractFiring(InteractionsSuspended, firing);
         }
 
         /// <summary>

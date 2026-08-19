@@ -31,9 +31,14 @@ namespace Scripts.ServeMode
         private const float REPATH_INTERVAL_SECONDS = 0.4f;
         private const float ARRIVE_RADIUS_METERS = 0.35f;
         private const float NAVIGATION_TIMEOUT_SECONDS = 25f;
+        private const float CUSTOMER_APPROACH_SAMPLE_RADIUS_METERS = 2f;
         private const string SERVING_MAT_NAME = "ServingMat";
         private const string HALL_FLOOR_PROXY_NAME = "TeleopEvalHallFloorProxy";
         private const string TABLE_BLOCKER_PREFIX = "TeleopEvalRectangularTableBlocker_";
+        private static readonly float[] CUSTOMER_APPROACH_CANDIDATE_ANGLES =
+        {
+            45f, -45f, 90f, -90f, 135f, -135f, 180f
+        };
         private static readonly string[] TABLE_NAMES =
         {
             "Table_01", "Table_02", "Table_03", "Table_04", "Table_05", "Table_06"
@@ -108,7 +113,7 @@ namespace Scripts.ServeMode
         }
 
         /// <summary>
-        /// 타깃 손님 좌석의 배선대 방향 4m 지점까지 홀 NavMesh로 이동합니다.
+        /// 타깃 손님 좌석의 배선대 방향 핸드오프 지점까지 홀 NavMesh로 이동합니다.
         /// 도착 후에는 VLA가 화면에서 배지를 확인하고 최종 접근·서빙을 수행합니다.
         /// </summary>
         /// <param name="customer">내비게이션 핸드오프 대상 손님.</param>
@@ -142,38 +147,206 @@ namespace Scripts.ServeMode
 
             Vector3 towardServingMat = servingMatPosition - customerReference;
             towardServingMat.y = 0f;
-            if (towardServingMat.sqrMagnitude < 0.001f)
-            {
-                towardServingMat = _rig.position - customerReference;
-                towardServingMat.y = 0f;
-            }
-
-            if (towardServingMat.sqrMagnitude < 0.001f)
-            {
-                Debug.LogWarning($"[EvalNavMesh] 고객 '{customer.name}'의 4m 핸드오프 방향을 계산하지 못했습니다.", this);
-                onDone?.Invoke(false);
-                yield break;
-            }
-
-            Vector3 candidate = customerReference +
-                                towardServingMat.normalized * Mathf.Max(0.1f, handoffDistanceMeters);
-            if (!NavMesh.SamplePosition(candidate, out NavMeshHit goalHit, 2f, HALL_AREA_MASK))
+            Vector3[] candidates = BuildCustomerApproachCandidates(
+                customerReference,
+                _rig.position,
+                servingMatPosition,
+                handoffDistanceMeters);
+            if (candidates.Length == 0)
             {
                 Debug.LogWarning(
-                    $"[EvalNavMesh] 고객 '{customer.name}'의 {handoffDistanceMeters:F1}m 핸드오프 지점을 홀 NavMesh에서 찾지 못했습니다 — candidate={candidate:F2}",
+                    $"[EvalNavMesh] 고객 '{customer.name}'의 {handoffDistanceMeters:F1}m 핸드오프 방향을 계산하지 못했습니다.",
                     this);
                 onDone?.Invoke(false);
                 yield break;
             }
 
+            if (!NavMesh.SamplePosition(
+                    _rig.position,
+                    out NavMeshHit fromHit,
+                    CUSTOMER_APPROACH_SAMPLE_RADIUS_METERS,
+                    HALL_AREA_MASK))
+            {
+                Debug.LogWarning(
+                    $"[EvalNavMesh] 고객 '{customer.name}' 접근 시작점을 홀 NavMesh에서 찾지 못했습니다 — from={_rig.position:F2}",
+                    this);
+                onDone?.Invoke(false);
+                yield break;
+            }
+
+            float[] pathLengths = new float[candidates.Length];
+            for (int i = 0; i < pathLengths.Length; i++)
+            {
+                pathLengths[i] = float.PositiveInfinity;
+                if (!NavMesh.SamplePosition(
+                        candidates[i],
+                        out NavMeshHit candidateHit,
+                        CUSTOMER_APPROACH_SAMPLE_RADIUS_METERS,
+                        HALL_AREA_MASK) ||
+                    !NavMesh.CalculatePath(fromHit.position, candidateHit.position, HALL_AREA_MASK, _path) ||
+                    _path.status != NavMeshPathStatus.PathComplete ||
+                    _path.corners.Length < 2)
+                {
+                    continue;
+                }
+
+                pathLengths[i] = CalculatePathLength(_path.corners);
+            }
+
+            int selectedCandidateIndex = SelectShortestCustomerApproachCandidate(pathLengths);
+            Vector3 goal;
+            string selectionLabel;
+            if (selectedCandidateIndex >= 0 &&
+                NavMesh.SamplePosition(
+                    candidates[selectedCandidateIndex],
+                    out NavMeshHit selectedHit,
+                    CUSTOMER_APPROACH_SAMPLE_RADIUS_METERS,
+                    HALL_AREA_MASK))
+            {
+                goal = selectedHit.position;
+                selectionLabel = $"직원 기준 최단 후보 {selectedCandidateIndex + 1}/{candidates.Length}, " +
+                                 $"경로={pathLengths[selectedCandidateIndex]:F2}m";
+            }
+            else
+            {
+                // 후보 경로가 모두 막힌 경우에도 기존 배식대 방향 접근을 유지해 평가 흐름을 보존한다.
+                Vector3 fallbackDirection = towardServingMat.sqrMagnitude >= 0.001f
+                    ? towardServingMat.normalized
+                    : (_rig.position - customerReference).normalized;
+                Vector3 fallbackCandidate = customerReference +
+                                            fallbackDirection * Mathf.Max(0.1f, handoffDistanceMeters);
+                if (!NavMesh.SamplePosition(
+                        fallbackCandidate,
+                        out NavMeshHit fallbackHit,
+                        CUSTOMER_APPROACH_SAMPLE_RADIUS_METERS,
+                        HALL_AREA_MASK))
+                {
+                    Debug.LogWarning(
+                        $"[EvalNavMesh] 고객 '{customer.name}'의 {handoffDistanceMeters:F1}m 핸드오프 지점을 홀 NavMesh에서 찾지 못했습니다 — candidate={fallbackCandidate:F2}",
+                        this);
+                    onDone?.Invoke(false);
+                    yield break;
+                }
+
+                goal = fallbackHit.position;
+                selectionLabel = "기존 배식대 방향 폴백";
+            }
+
             Debug.Log(
                 $"[EvalNavMesh] 고객 핸드오프 이동 시작 — target={customer.name}, " +
-                $"distance={handoffDistanceMeters:F1}m, goal={goalHit.position:F2}",
+                $"distance={handoffDistanceMeters:F1}m, selection={selectionLabel}, goal={goal:F2}",
                 this);
             yield return NavigateToGoal(
-                goalHit.position,
+                goal,
                 $"고객 {customer.name} 핸드오프 지점",
                 onDone);
+        }
+
+        /// <summary>
+        /// 고객 주변 핸드오프 후보를 직원 방향 우선으로 생성합니다.
+        /// 첫 후보는 현재 직원 위치를 향하고, 두 번째 후보는 기존 배식대 방향을 보존합니다.
+        /// </summary>
+        /// <param name="customerReference">좌석 또는 고객 루트 기준 위치.</param>
+        /// <param name="employeePosition">현재 직원 리그 위치.</param>
+        /// <param name="servingMatPosition">기존 배식대 기준 위치.</param>
+        /// <param name="handoffDistanceMeters">고객으로부터 떨어질 명목 거리.</param>
+        /// <returns>중복을 제거한 고객 주변 접근 후보 위치 배열.</returns>
+        public static Vector3[] BuildCustomerApproachCandidates(
+            Vector3 customerReference,
+            Vector3 employeePosition,
+            Vector3 servingMatPosition,
+            float handoffDistanceMeters)
+        {
+            var candidates = new List<Vector3>(CUSTOMER_APPROACH_CANDIDATE_ANGLES.Length + 2);
+            Vector3 towardEmployee = employeePosition - customerReference;
+            towardEmployee.y = 0f;
+            Vector3 towardServingMat = servingMatPosition - customerReference;
+            towardServingMat.y = 0f;
+            Vector3 primaryDirection = towardEmployee.sqrMagnitude >= 0.001f
+                ? towardEmployee.normalized
+                : towardServingMat.normalized;
+            float distance = Mathf.Max(0.1f, handoffDistanceMeters);
+
+            AddCustomerApproachCandidate(candidates, customerReference, primaryDirection, distance);
+            AddCustomerApproachCandidate(
+                candidates,
+                customerReference,
+                towardServingMat.normalized,
+                distance);
+
+            if (primaryDirection.sqrMagnitude >= 0.001f)
+            {
+                foreach (float angle in CUSTOMER_APPROACH_CANDIDATE_ANGLES)
+                {
+                    Vector3 direction = Quaternion.Euler(0f, angle, 0f) * primaryDirection;
+                    AddCustomerApproachCandidate(candidates, customerReference, direction, distance);
+                }
+            }
+
+            return candidates.ToArray();
+        }
+
+        /// <summary>
+        /// 후보별 NavMesh 경로 길이 중 유한하고 음수가 아닌 최단 후보의 인덱스를 반환합니다.
+        /// </summary>
+        /// <param name="pathLengths">직원 위치에서 각 후보까지 계산한 경로 길이.</param>
+        /// <returns>선택된 후보 인덱스 또는 유효 후보가 없으면 -1.</returns>
+        public static int SelectShortestCustomerApproachCandidate(float[] pathLengths)
+        {
+            if (pathLengths == null)
+            {
+                return -1;
+            }
+
+            int selectedIndex = -1;
+            float shortestPath = float.PositiveInfinity;
+            for (int i = 0; i < pathLengths.Length; i++)
+            {
+                float pathLength = pathLengths[i];
+                if (float.IsNaN(pathLength) || pathLength < 0f || pathLength >= shortestPath)
+                {
+                    continue;
+                }
+
+                selectedIndex = i;
+                shortestPath = pathLength;
+            }
+
+            return selectedIndex;
+        }
+
+        private static void AddCustomerApproachCandidate(
+            List<Vector3> candidates,
+            Vector3 customerReference,
+            Vector3 direction,
+            float distance)
+        {
+            if (direction.sqrMagnitude < 0.001f)
+            {
+                return;
+            }
+
+            Vector3 candidate = customerReference + direction.normalized * distance;
+            foreach (Vector3 existing in candidates)
+            {
+                if (HorizontalDistance(existing, candidate) < 0.01f)
+                {
+                    return;
+                }
+            }
+
+            candidates.Add(candidate);
+        }
+
+        private static float CalculatePathLength(Vector3[] corners)
+        {
+            float length = 0f;
+            for (int i = 1; i < corners.Length; i++)
+            {
+                length += HorizontalDistance(corners[i - 1], corners[i]);
+            }
+
+            return length;
         }
 
         private IEnumerator NavigateToGoal(Vector3 goal, string targetLabel, Action<bool> onDone)

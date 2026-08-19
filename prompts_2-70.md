@@ -3754,3 +3754,247 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 오늘 완료한 구현을 고객 VLA 소유권, NavMesh 핸드오프, 관측 안정화, 단계별 판정으로 나눠 기록했다.
   - 최종 스모크 결과 `픽업 10/10`, `고객 1.2m 도달 4/10`, `서빙 0/10`, `오배달 0/10`, `서빙 타임아웃 10회`를 요약했다.
   - 현재 고객 최종 접근·interact 병목과 다음 비교 실험·데이터 분포 점검 항목을 명시했다.
+
+### 🕒 [2026-08-19 09:23] - 새 채팅 작업 재개용 인수인계 프롬프트 작성
+
+- **사용자의 지시 프롬프트 원문**: 새 채팅에서 작업하게 지금한거 이어서 할 수 있게 프롬프트 작성해 / 생성해
+- **변경 목적**: 새 채팅의 에이전트가 기존 FSM·VLA·NavMesh 구현과 최신 평가 결과를 반복 확인하지 않고, 고객 최종 서빙 병목 분석부터 바로 이어서 작업할 수 있도록 실행 가능한 인수인계 프롬프트를 제공한다.
+- **수정/추가된 파일**:
+  - [ContinuationPrompt_2026-08-19.md](file:///C:/mainproject/Docs/ContinuationPrompt_2026-08-19.md) (신규 새 채팅 인수인계 프롬프트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 프로젝트 경로·Unity 씬·VLA 서버·모델 체크포인트와 현재 FSM 4단계 계약을 정리했다.
+  - 3m/4m NavMesh 핸드오프, 현재 실제 1.2m interact 게이트, 0.75초 안정화, 30초×2 단계 타임아웃, 10초×3 청크 중앙 정렬 값을 명시했다.
+  - 최신 스모크 `픽업 10/10`, `고객 도달 4/10`, `서빙 0/10`과 고객 단계의 다음 분석 순서를 포함했다.
+  - 새 채팅에서 AGENTS.md·소스·리포트·서버 상태를 먼저 확인하고, 자동 수정·10회 평가를 하지 않도록 작업 절차와 승인 규칙을 추가했다.
+
+### 🕒 [2026-08-19 11:18] - 고객 interact 거리 제한 제거
+
+- **사용자 지시 프롬프트 원문**: 그럼 interect 발화 거리 제한을 그냥 없애봐
+- **변경 목적**: 고객 핸드오프 이후 VLA의 interact 발화를 2m 거리 조건으로 차단하지 않고, 거리 제한 자체가 서빙 실패 원인인지 분리한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (고객 interact 거리 인터록 제거)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (거리 무관 허용 계약 테스트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 고객 단계의 `2m` 최대 거리 상수와 거리 기반 차단을 제거하고, NavMesh 이동·카메라 정렬·0.75초 안정화 구간의 행동 잠금은 유지했다.
+  - 안정화 종료 후에는 고객과의 거리에 관계없이 `InteractionsSuspended=false`로 전환하도록 제어 흐름을 단순화했다.
+  - TDD RED에서 `2.0001m` 허용 기대가 실패하는 것을 확인한 뒤 구현했으며, Unity EditMode `AI.Teleop.Tests`는 `89/89` 통과했다.
+  - 1회 진단 메뉴는 기존 `FinalFsmRehearsal` 런처 시그니처 불일치로 실행되지 않아, 해당 오류는 별도 수정하지 않았다.
+
+### 🕒 [2026-08-19 11:32] - interact 거리 제한 제거 후 FSM 스모크 10회
+
+- **사용자의 지시 프롬프트 원문**: 일단 이걸로 10회 스모크 다시 돌려봐
+- **변경 목적**: 고객 interact 발화 거리 제한을 제거한 현재 빌드에서 동일한 FSM 평가 시드를 10회 재실행해 발화 허용 여부와 서빙 성공률 변화를 확인한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260819_112155.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_112155.json) (신규 실행 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000~900009`로 10회 FSM 스모크를 실행했고, 약 9.8분 후 완료했다.
+  - 타깃 트레이 획득 `10/10`, 고객 1.2m 도달 `6/10`, 서빙 성공 `3/10`, 오배달 `1/10`으로 집계됐다.
+  - 상호작용 시도와 타깃 트레이 보유 상태의 발화가 모두 `10/10`이었으며, 발화 최근접 거리가 `15.23m`, `16.82m`인 회차도 있어 거리 인터록 제거가 런타임에 반영된 것을 확인했다.
+  - 종료 사유는 성공 3회, 서빙 타임아웃 6회, 오배달 1회였다. 평가 후 Play Mode는 종료했고 FSM 서버 `/health`는 CUDA·HTTP 200 정상 상태였다.
+
+### 🕒 [2026-08-19 11:43] - 고객 NavMesh 핸드오프 2m 조정
+
+- **사용자의 지시 프롬프트 원문**: 일단 그걸로 진행해봐
+- **변경 목적**: 실제 게임 서빙 반경 2.5m보다 바깥인 기존 고객 NavMesh 핸드오프 3m를 2m로 낮춰, VLA가 유효한 서빙 상호작용 범위 안에서 최종 조준·interact를 수행하게 한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (고객 핸드오프 상수 및 진단 문구 수정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (2m 핸드오프 계약 테스트 추가 및 테스트명 정리)
+  - [teleop_eval_1회_fsm_20260819_114139.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260819_114139.json) (1회 런타임 진단 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - TDD RED에서 기존 `3.0m` 값이 기대 `2.0m`와 불일치하는 것을 확인한 뒤 `CUSTOMER_NAVMESH_HANDOFF_DISTANCE_METERS`를 `2.0f`로 변경했다.
+  - 2m 핸드오프 로그를 실제 런타임에서 확인했고, 시드 `900000`은 타깃 트레이 획득·타깃 보유 interact·서빙 완료까지 성공했다.
+  - 1회 진단 결과 `서빙 성공 1/1`, 오배달 `0/1`, 발화 최근접 `1.49m`였으며, 평가 후 Play Mode를 종료했다.
+- Unity EditMode `AI.Teleop.Tests`는 최종 `90/90` 통과했고, FSM 서버 `/health`는 CUDA·HTTP 200 정상 상태였다.
+
+### 🕒 [2026-08-19 11:58] - 고객 NavMesh 핸드오프 2m 기준 FSM 스모크 10회 재실행
+
+- **사용자 지시 프롬프트 원문**: 돌려
+- **변경 목적**: 고객 NavMesh 핸드오프를 2m로 낮춘 현재 빌드에서 FSM 스모크 10회를 실행해 서빙 성공률과 잔여 실패 지점을 검증한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260819_114643.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_114643.json) (신규 실행 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000~900009`로 10회를 완료했다.
+  - 고객 도달 `5/10`, 서빙 성공 `4/10`, 오배달 `0/10`으로 집계됐다.
+  - 종료 사유는 성공 4회, 타임아웃 6회이며, 픽업 단계 타임아웃 1회와 서빙 단계 타임아웃 5회였다.
+  - 서빙 실패 회차에서도 타깃 트레이는 획득했지만, 실제 발화 거리가 `3.86m~6.78m`로 2m 핸드오프 이후 유효 범위를 벗어난 경우가 확인됐다. 2m 안쪽에서 발화한 회차는 서빙에 성공했다.
+  - 평가 후 Play Mode를 종료했고, 에디터 텔레메트리 상태를 정상 확인했다.
+
+### 🕒 [2026-08-19 13:23] - 실제 서빙 반경 2.5m interact 게이트 적용 및 FSM 스모크 10회
+
+- **사용자의 지시 프롬프트 원문**: 일단 그럼 해보자
+- **변경 목적**: 고객 핸드오프 이후 이동은 계속 허용하되, 실제 게임의 서빙 반경 2.5m 밖에서 발생한 고객 interact를 서빙 성공으로 처리하지 않도록 서빙 전용 거리 게이트를 적용하고 동일 시드 10회로 검증한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (서빙 interact 거리 게이트 및 실행 순서 보정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (2.5m 게이트·실행 순서 계약 테스트)
+  - [teleop_eval_10회_fsm_20260819_131202.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_131202.json) (10회 검증 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 거리 계약을 `0m 이상 && 2.5m 이하`로 고정하고, 거리 밖에서는 고객 interact를 일시 중단해 실제 `ServingTray._serveRange`와 동일한 반경을 사용하도록 했다.
+  - VLA 클라이언트의 `Update()`가 코루틴보다 먼저 실행되는 프레임 순서를 고려해 `TeleopEvalRunner`를 `DefaultExecutionOrder(-100)`으로 배치하고, 매 프레임 게이트를 선갱신하도록 수정했다.
+  - TDD RED에서 거리 계약 실패를 확인한 뒤 구현했으며, Unity EditMode `AI.Teleop.Tests`는 `91/91` 통과했다.
+  - 시드 `900000~900009` 스모크 결과는 고객 도달 `5/10`, 서빙 성공 `4/10`, 오배달 `0/10`, 종료사유 성공 `4`·타임아웃 `6`이었다. 성공 4건의 최종 발화 거리는 모두 `2.5m` 이내였고, 서빙 실패 5건은 `4.73~9.28m`에서 트레이를 든 단일 발화 후 재접근하지 않아 타임아웃됐다.
+  - 픽업 단계 타임아웃은 `1/10`으로 별도 발생했으며, 평가 후 Play Mode를 종료하고 FSM 서버 `/health`의 CUDA·HTTP 정상 상태를 확인했다.
+
+### 🕒 [2026-08-19 13:41] - 차단 중 interact 상승 에지 재생성 보정 및 FSM 스모크 10회
+
+- **사용자의 지시 프롬프트 원문**: 해보자
+- **변경 목적**: 고객 서빙 반경 밖의 첫 interact 이후 `_prevInteractFiring` 상태가 유지되어, 고객 근처에서 동일한 interact 입력이 재발화되지 않는 문제를 보정하고 실제 재시도 효과를 검증한다.
+- **수정/추가된 파일**:
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (interact 에지 기억 정책 보정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (차단 중 에지 재생성 계약 테스트)
+  - [teleop_eval_10회_fsm_20260819_132926.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_132926.json) (10회 검증 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - `InteractionsSuspended=true`인 프레임에는 `_prevInteractFiring`을 기억하지 않고, 게이트 해제 후 현재 입력을 새 상승 에지로 인식하도록 `ShouldLatchInteractFiring` 정책을 추가했다.
+  - 구현 전 신규 계약 테스트는 메서드 부재로 `4개 실패(RED)`했고, 구현 후 Unity EditMode `AI.Teleop.Tests`는 `95/95 통과`했다.
+  - 동일 시드 10회 결과는 고객 도달 `8/10`, 서빙 성공 `3/10`, 오배달 `0/10`, 타깃 트레이 획득 `9/10`이었다. 1·2·10회는 원거리 첫 발화 뒤 각각 `1.02m`, `0.98m`, `2.22m`에서 재발화해 성공했고, 4회는 `0.80m` 재발화까지 갔지만 서빙 판정에 실패했다.
+  - 기준 리포트의 서빙 `4/10`보다 이번 집계는 `3/10`으로 개선되지 않았다. 따라서 interact 에지 재생성은 재발화 자체는 해결했지만, 근거리 에임·주문 일치·재시도 유도까지 보장하지는 않는다는 결론이다.
+  - 평가 후 Play Mode를 종료했고 FSM 서버 `/health`의 CUDA·HTTP 정상 상태를 확인했다.
+
+### 🕒 [2026-08-19 13:59] - 서빙 반경 재진입 고객 중앙 정렬 및 FSM 스모크 10회
+
+- **사용자의 지시 프롬프트 원문**: 해보자
+- **변경 목적**: 고객이 실제 서빙 반경 안으로 재진입했는데도 이동 중 카메라가 틀어져 `no_customer`가 발생하는 회차를 줄이기 위해, 반경 재진입 순간 고객 중앙 정렬과 관측 안정화를 수행한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (반경 재진입 정렬·안정화 상태 머신)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (재진입 중앙 정렬 1회 계약 테스트)
+  - [teleop_eval_10회_fsm_20260819_134756.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_134756.json) (10회 검증 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 반경 밖으로 나가면 고객 조준 상태를 초기화하고, `2.5m` 안으로 재진입할 때 `AlignCustomerBadgeForFsm`을 1회 호출하도록 했다.
+  - 중앙 정렬 후 `0.75초` 동안 `ActionsSuspended`·`InteractionsSuspended`를 함께 유지한 뒤 최신 VLA 행동과 interact를 재개하도록 제어 흐름을 보강했다.
+  - TDD RED에서 신규 계약 테스트 `4개 실패`를 확인한 뒤 구현했으며, Unity EditMode `AI.Teleop.Tests`는 `99/99 통과`했다.
+  - 스모크 10회 결과는 도달 `5/10`, 서빙 성공 `3/10`, 오배달 `0/10`, 타깃 트레이 획득 `6/10`, 픽업 타임아웃 `4회`, 서빙 타임아웃 `3회`였다.
+  - 중앙 정렬 로그는 `10회` 확인됐고, 이전 `0.80m + no_customer` 사례와 같은 시드 계열에서 `1.69m` 재발화 후 서빙 성공을 확인했다. 다만 픽업 실패 분포가 커 전체 서빙 성공률의 통계적 개선 여부는 추가 반복이 필요하다.
+  - 평가 후 Play Mode를 종료했고 FSM 서버 `/health`의 CUDA·HTTP 정상 상태를 확인했다.
+
+### 📌 다음 단계: 서빙·픽업 타임아웃 청크 세분화
+
+- **사용자 지시 프롬프트 원문**: 혹시 서빙 단계의 타임아웃이 지금은 크게 30초를 10초 10초 10초로 나눴는데 이걸 처음만 10초 그 뒤는 5초로 5번해서 총 30초 이런식으로 바꿔 볼 수 있나? / 해보자
+- **에이전트의 기술적 해결책 및 아키텍처 의사결정(ADR) 요약**:
+  - 총 픽업·서빙 타임아웃 30초는 유지하고, 단계 경계를 `0~10초=1청크`, `10~15초=2청크`, `15~20초=3청크`, `20~25초=4청크`, `25~30초 이상=5청크`로 변경한다.
+  - 기존 `ShouldAlignPhaseTarget` 및 서빙 단계 고객 재접근 제어 흐름은 재사용해 2~5청크 시작 시에만 각 1회 정렬·재접근이 실행되도록 한다.
+
+### 🕒 [2026-08-19 14:23] - 첫 10초 이후 5초 청크 기반 타임아웃 적용
+
+- **변경 목적**: 30초 단계 타임아웃을 첫 10초와 이후 5초 단위 4개 청크로 나눠, 서빙·픽업 중간 보조 동작의 재시도 간격을 짧게 조정한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (청크 상수·경계 계산·로그 설명 수정)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (10/15/20/25초 경계 계약 테스트 추가·갱신)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - `PHASE_INITIAL_CHUNK_SECONDS=10`, `PHASE_REPEATING_CHUNK_SECONDS=5`, `PHASE_CHUNK_COUNT=5`로 변경하고, 30초 이후에는 5청크로 고정한다.
+  - 서빙 단계에서는 10·15·20·25초에 고객 2m 핸드오프 재접근 후 중앙 정렬을 1회씩 수행하며, 픽업 단계에서는 같은 경계에 트레이 중앙 정렬만 수행한다.
+  - TDD RED에서 구버전 청크 계산 실패를 확인한 뒤 Unity 스크립트 강제 컴파일·도메인 리로드를 수행했고, EditMode 전체 `110/110` 통과를 확인했다.
+  - 콘솔에는 컴파일 오류가 없었으며, 고객이 없는 배지 정렬 테스트에서 발생하는 기존 의도 경고만 확인됐다. 10회 스모크는 이번 변경 검증에 포함하지 않았다.
+
+### 🕒 [2026-08-19 14:39] - 5초 청크 적용 후 FSM 스모크 10회 실행
+
+- **변경 목적**: 첫 10초 이후 5초 단위로 재시도하는 신규 픽업·서빙 타임아웃 제어가 실제 FSM 평가 파이프라인에서 적용되는지 10회 검증한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260819_142905.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_142905.json) (스모크 결과 생성)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000~900009`로 유효한 FSM 스모크 10회를 완료했으며, 서빙 성공 `6/10(60.0%)`, 도달 `5/10(50.0%)`, 오배달 `0/10`을 기록했다.
+  - 아이템·타깃 트레이 획득은 `7/10`, 종료 사유는 성공 `6회`·타임아웃 `4회`였고, 타임아웃은 픽업 `3회`, 서빙 `1회`였다.
+  - 타임아웃 로그에 `30초/5청크, 마지막 청크 5/5`가 기록되어 `10초+5초×4` 청크 스케줄이 런타임에 적용된 것을 확인했다.
+  - 초기 실행에서 `OrderManager.Instance` 초기화 전 `setup_failed`가 발생한 10회는 폐기하고, Play Mode 재시작 후 `InstanceMatch=True`를 확인한 유효 실행만 집계했다.
+  - 실행 종료 후 Play Mode를 종료했고 FSM 서버 `/health`의 CUDA·HTTP 정상 상태를 확인했다.
+
+### 🕒 [2026-08-19 15:01] - 픽업 단계 10+5초 청크 FSM 스모크 재검증
+
+- **변경 목적**: 트레이 픽업 단계도 서빙 단계와 동일한 `10초 + 5초×4 = 총 30초` 청크 스케줄로 동작하는지 실제 FSM 스모크 10회로 검증한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_10회_fsm_20260819_144947.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_144947.json) (스모크 결과 생성)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 현재 `TeleopEvalRunner`의 공통 단계 청크 로직이 픽업·서빙 모두에 이미 적용되어 있어 중복 소스 수정은 하지 않았다.
+  - EditMode 전체 `110/110` 통과 후 새 Play Mode 세션에서 시드 `900000~900009`로 FSM 스모크 10회를 실행했다.
+  - 서빙 성공 `5/10(50.0%)`, 고객 1.2m 도달 `5/10(50.0%)`, 오배달 `0/10`, 타깃 트레이 획득 `7/10`, 상호작용 시도 `9/10`을 기록했다.
+  - 종료 사유는 성공 `5회`, 타임아웃 `5회`이며, 픽업 타임아웃 `3회`, 서빙 타임아웃 `2회`였다.
+  - 픽업·서빙 타임아웃 로그 모두 `30초/5청크, 마지막 청크 5/5`로 기록되어 런타임 청크 스케줄을 확인했다.
+  - Play Mode 종료 후 `is_playing=false`, 컴파일·도메인 리로드 대기 없음, FSM 서버 `/health` CUDA 정상 상태를 확인했다.
+
+### 🕒 [2026-08-19 15:17] - 주문 번호 미인식 청크 재시도 보강
+
+- **변경 목적**: 픽업 청크 1에서 주문 모니터 번호를 읽지 못해도 청크 2~5에서 모니터 재인식과 VLM 재시도를 수행하고, 번호 인식 전 트레이 정렬이 먼저 실행되지 않도록 한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (청크별 재시도·트레이 정렬 조건 수정)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (주문 모니터 재시도 상태·무효 판독 재요청 추가)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (재시도·정렬 차단·무효 판독 회귀 테스트 추가)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 픽업 청크 2~5에서 FSM이 `LOOK_AT_ORDER_MONITOR` 및 주문 번호 미확정 상태이면 진행 중인 Qwen VLM 요청을 취소하고, 주문 모니터 정렬 후 새 주문 번호 요청을 준비한다.
+  - 해당 상태에서는 트레이 중앙 정렬을 보류하고, 주문 번호를 읽은 뒤에만 기존 트레이 정렬 보조를 수행한다.
+  - VLM이 무효 번호나 실패 결과를 반환해도 즉시 `Done`으로 종료하지 않고 주문 모니터 인식을 재시도한다.
+  - TDD RED에서 신규 119개 테스트 중 재시도 계약 테스트 실패를 확인한 뒤 구현했으며, 최종 EditMode 전체 `123/123` 통과와 `git diff --check` 통과를 확인했다.
+  - 이번 변경에서는 스모크 실행은 수행하지 않았다.
+
+### 🕒 [2026-08-19 15:41] - 직원 위치 기준 고객 NavMesh 접근 후보 선택 및 FSM 스모크 10회
+
+- **사용자 지시 프롬프트 원문**: 그럼 이거 수정해서 스모크 10번 돌려봐
+- **변경 목적**: 고객 핸드오프 지점을 배식대 방향 한 점으로 고정하지 않고, 현재 직원 위치에서 접근하기 쉬운 고객 주변 NavMesh 후보를 선택해 서빙 접근 동선을 자연스럽게 만든다.
+- **수정/추가된 파일**:
+  - [TeleopEvalHallNavMeshAssist.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalHallNavMeshAssist.cs) (직원 기준 후보 생성·최단 경로 선택 추가)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (후보 순서·최단 선택 회귀 테스트 추가)
+  - [teleop_eval_10회_fsm_20260819_154118.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_10회_fsm_20260819_154118.json) (FSM 스모크 결과 생성)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 고객 기준 직원 방향을 첫 후보로 만들고, 기존 배식대 방향과 직원 방향의 좌우·반대 보조 후보를 추가한 뒤 중복 후보를 제거한다.
+  - 각 후보를 홀 NavMesh에 스냅하고 직원 현재 위치에서 `NavMesh.CalculatePath`를 계산해 `PathComplete`인 경로의 길이를 비교한 뒤 최단 후보를 선택한다. 모든 후보가 유효하지 않으면 기존 배식대 방향 핸드오프로 폴백한다.
+  - TDD RED에서 신규 메서드 부재로 후보 테스트 2개가 실패하는 것을 확인한 뒤 구현했고, Unity EditMode 전체 `125/125` 통과 및 `git diff --check` 통과를 확인했다.
+  - FSM 스모크는 시드 `900000~900009`로 10회, `652.1초(10.9분)` 실행했다. 타깃 트레이 획득 `0/10`, 고객 도달 `0/10`, 서빙 성공 `0/10`, 오배달 `0/10`, 종료 사유 `timeout 10회`였다.
+  - 10회 모두 주문 모니터 VLM이 `short visual evidence`로 번호를 확정하지 못해 픽업 단계에서 `30초/5청크` 타임아웃으로 종료됐으므로, 고객 NavMesh 접근 후보 로직은 이번 런타임에서 호출되지 않았다. 따라서 접근점 변경의 서빙 성공률 효과는 이번 리포트로 판단하지 않는다.
+  - 실행 후 Play Mode를 종료했고 Unity는 편집 모드·컴파일 대기 없음·치명적 콘솔 오류 없음 상태이며, FSM 서버 `/health`는 HTTP 200·CUDA 정상이다.
+
+### 🕒 [2026-08-19 15:48] - 픽업 실패 원인 1회 FSM 스모크 진단
+
+- **사용자 지시 프롬프트 원문**: 지금 1회만 돌려봐 왜 갑자기 트레이를 못 얻어 괜히 청크를 나눴나
+- **변경 목적**: 현재 `10초 + 5초×4` 픽업 청크 구조가 트레이 픽업 실패를 직접 유발하는지, 단일 FSM 스모크로 주문 인식·트레이 접근·interact 발화를 분리해 검증한다.
+- **수정/추가된 파일**:
+  - [teleop_eval_20260819_154644.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_20260819_154644.json) (1회 FSM 스모크 결과 생성)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 시드 `900000`으로 1회 실행했고, 픽업 단계가 `30.0초/5청크` 타임아웃으로 종료됐다. 타깃 트레이 획득 `0/1`, interact 발화 `0회`, 배선대 최근접 거리 `1.90m`였다.
+  - 주문 번호는 초기 `short visual evidence` 무효 판독 4회 뒤 `1`로 확정됐고, 픽업 청크 2~5의 중앙 정렬도 모두 실행됐다. 따라서 번호 미인식으로 청크가 영구 정지한 사례는 아니다.
+  - 픽업 행동 로그에서 직원이 트레이까지 `7.08m → 1.90m`로 접근한 뒤에도 `rawInteract=0`, `appliedInteract=0`, `suspended=false`가 유지됐다. 즉 `VlaPickupMotionConstraint`나 청크 경계의 interact 차단이 발화를 제거한 것이 아니라, VLA가 interact 상승 입력을 한 번도 출력하지 않은 것이 직접 원인이다.
+  - 청크 분할은 각 경계에서 트레이 중앙정렬과 `0.75초` 안정화를 추가해 이동을 잠시 끊는 부작용은 있지만, 이번 실행에서는 모든 청크가 정상 진행됐고 실패의 1차 원인으로 확정할 근거가 없다. 다음 조치는 픽업 상태에서 VLA의 interact 출력·학습 분포·관측 프레임을 별도 검증하는 것이다.
+  - 실행 후 Play Mode를 종료했고 Unity 콘솔 오류 `0건`, FSM 서버 `/health` HTTP 200·CUDA 정상 상태를 확인했다.
+
+### 🕒 [2026-08-19 15:59] - 픽업만 10초×3으로 분리 롤백 후 FSM 스모크 1회
+
+- **사용자 지시 프롬프트 원문**: 지금 이게 트레이 픽업만 10초 3청크 맞지? 서빙 쪽은 10초+5초4/ 5청크 그대로 놔두고 해
+- **변경 목적**: 픽업 단계만 이전 `10초×3청크` 스케줄로 되돌리고, 서빙 단계의 `10초+5초×4=5청크` 정책은 유지한 상태에서 트레이 픽업 실패 원인을 1회 비교한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (픽업·서빙 청크 정책 분리)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (단계별 청크 계약·경계 회귀 테스트 갱신)
+  - [teleop_eval_20260819_155857.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_20260819_155857.json) (1회 FSM 스모크 결과 생성)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - `TeleopEvalRunner`에 픽업 전용 `10초×3` 상수와 서빙 전용 `10초+5초×4` 상수를 분리하고, 청크 계산·로그·타임아웃 상세가 현재 단계의 청크 수를 사용하도록 수정했다.
+  - TDD RED에서 기존 공통 5청크 API와 새 단계별 계약의 불일치를 확인한 뒤 구현했으며, Unity EditMode 전체 `132/132` 통과와 컴파일 오류 `0건`을 확인했다.
+  - 시드 `900000` 1회는 픽업 `1/3→2/3→3/3`으로 진행됐고, 서빙 전환 없이 `30초/3청크` 픽업 타임아웃으로 종료됐다. 타깃 트레이 획득 `0/1`, interact 발화 `0회`, 배선대 최근접 거리 `1.92m`였다.
+  - 직원이 트레이 근처까지 이동했지만 `rawInteract=0`이 유지되어, 10초×3으로 되돌려도 이번 회차의 직접 실패 원인은 VLA interact 미출력으로 동일했다. 서빙 정책은 상수·계약 테스트에서 `10초+5초×4/5청크`로 유지됨을 확인했다.
+  - 실행 후 Play Mode를 종료했고 Unity 콘솔 오류 `0건`, FSM 서버 `/health` HTTP 200·CUDA 정상 상태를 확인했다.
+
+### 🕒 [2026-08-19 16:15] - 100% 픽업 기준 FSM 흐름 복원 후 1회 검증
+
+- **변경 목적**: 과거 트레이 픽업률 100% 실행과 현재 실행의 차이를 분리하기 위해, 픽업 단계만 주문번호 청크 재인식·정렬 보류 변경 이전의 FSM 흐름으로 복원하고 서빙 정책은 유지한다.
+- **수정/추가된 파일**:
+  - [TeleopEvalRunner.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalRunner.cs) (픽업 청크 재인식 분기 제거 및 기존 청크 정렬 흐름 복원)
+  - [TeleopEvalVlmFsmDriver.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/TeleopEvalVlmFsmDriver.cs) (무효 주문번호 즉시 종료 흐름 복원)
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (픽업 단계 interact 상승 에지 기억 정책 복원, 서빙 정책 유지)
+  - [FirstPersonFSMTaskStateMachineTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/FirstPersonFSMTaskStateMachineTests.cs) (제거된 픽업 재시도 계약 테스트 정리)
+  - [teleop_eval_1회_fsm_20260819_161236.json](file:///C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_1회_fsm_20260819_161236.json) (1회 FSM 검증 리포트)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 픽업 단계는 `10초×3청크`를 유지하면서, 주문번호 미인식 시 청크마다 VLM 세션을 재설정하고 트레이 정렬을 보류하던 경로를 제거했다.
+  - 픽업 단계의 무효 주문번호 처리와 interact 상승 에지 기억을 과거 기준 동작으로 되돌렸고, 서빙 단계의 `10초+5초×4/5청크`, 고객 2m 핸드오프, 실제 서빙 반경 2.5m 게이트는 유지했다.
+  - Unity EditMode `AI.Teleop.Tests`는 `119/119` 통과했다.
+  - 시드 `900000` 1회 결과는 타깃 트레이 획득 `1/1`, 첫 획득 `3.5186초`, 픽업 interact `2회`, 트레이 보유 상태 interact `2회`였고 서빙 단계로 정상 전환했다. 서빙은 현재 서빙 제어에서 `30초/5청크` 타임아웃으로 종료됐다.
+  - 실행 후 Play Mode를 종료했고 Unity 컴파일 대기 없음·치명적 콘솔 오류 없음 상태를 확인했다.

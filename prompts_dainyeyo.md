@@ -1011,3 +1011,260 @@
   - **[12:12 갱신] 순간이동 제거 후속 결함 — 경로 탐색 실패 수정**: 정렬을 끄자 조립 스폰 위치(주방 구석)가 NavMesh 베이크 볼륨 **밖**이라 "배선대 접근 실패 — 사이클 중단"(정렬 순간이동이 이 문제를 가리고 있었음). 사용자 결정: 메시 크기는 유지, 대기 위치를 메시 안으로. [VoiceRigLauncher.cs](file:///C:/mainproject/Assets/Editor/VoiceRigLauncher.cs)가 **부착 시 1회** `EnsureReady()`(정렬 포함)를 호출해 직원을 배선대 앞 대기 지점(배치 규약과 동일, 메시 안 보장)에 배치 — 이후 음성 명령은 정렬 없이 현 위치에서 걷는다. 에디터 컴파일 EXIT=0
   - **[12:20 갱신] 발차 연출 변경 — "말 먼저, 몸은 반박자 뒤" (ADR-1 병렬 발차의 사용자 결정 수정)**: 맞장구 도중 걸어나가는 게 부자연스럽다는 피드백. [TtsAudioPlayer.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/TtsAudioPlayer.cs)에 `IsStreamedClipPlaying`(서버 TTS 스트림 재생 중 판정 — 에셋 클립과 구분) 추가, [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)의 발차를 `LaunchCycleAfterSpeech` 코루틴으로 — 응답 스트림 재생 시작(같은 큐라 맞장구 종료 보장) + 0.1초 뒤 RunOneCycle. 응답 오디오 미도달(기각·장애) 시 8초 타임아웃 후 무발화 출발. 명령 접수 즉시 `_cycleRunning=true`라 연출 대기 중 재명령도 드롭. 컴파일 EXIT=0
   - 검증 절차: ServeMode 씬 플레이 → 트레이에 번호 배정 후 배선대에 올림 → 메뉴 "음성 리그 부착" → V키 명령
+
+## 📌 14단계: Maps 씬에 음성 서빙 통합 — AI 보조 직원 (ai-voice-serve 브랜치 재설계)
+
+### 사용자 지시 원문
+"ServeMode에 만들어뒀던 ai 직원을 그대로 가져다가 쓰는데 ai가 하는 부분을 코드로 해서 만들어달라. 배선대 번호 보고 트레이 갖다주고 근데 그 움직임은 자연스럽게 하고. 순간이동 이런 거 없게. 거기에 stt랑 tts를 연결해줘."
+
+사용자 확인: **B 선택** — "Maps 원래 게임 1~3일차 돌아가는 거랑 손님 오는 거 등 게임 로직은 다 동일한데 거기에 ai 직원이 추가 되어서 서빙을 도와주는 거"
+
+### 설계 결정 (ADR-2 재정의)
+**스코프 명확화**: Maps의 기존 게임 로직(1~3일차, 손님 오기, 플레이어가 주문받고 요리/서빙) **유지**. AI 직원은 **음성 명령 보조역**("1번 서빙해줘" 명령 시에만 동작), ServeMode의 자동 데이터 수집 모드 ❌.
+
+**Maps 서빙 흐름 (기존)**:
+- 플레이어: 손님 주문 → 재료 꺼내기 → 요리 → 조립 → 배선대 배치
+- 플레이어: `InteractionSystem.TakeTray()` → `InteractionSystem.Serve(actor)` → 손님에게 전달
+
+**AI 보조 (신규)**:
+- 음성: V키 + "1번 서빙해줘" → 배선대 1번 트레이 확인 → AI가 TakeTray() 수행 → Serve() 실행
+- 움직임: NavMesh 자연 이동 (VLA/기존 AI_Movement)
+
+### 구현 전략 (재설계)
+1. ❌ **삭제**: MapsVoiceServeBootstrap의 DemoServeDirector 로직
+2. ✏️ **수정**: VoiceServeBridge를 Maps의 InteractionSystem과 연동
+   - DemoServeDirector.RunOneCycle() 대신
+   - InteractionSystem.TakeTray() + Serve() 호출
+3. ✅ **유지**: STT/TTS, V키 음성 명령, AiVoiceRig, 발차 연출 (말 먼저 몸은 반박자 뒤)
+
+### 🕒 [2026-08-19 15:40] - 14단계 설계 재조정: Maps 게임 로직 유지 + AI 보조 직원
+- **변경 목적**: 13단계 VoiceServeBridge(ServeMode 자동 서빙용)를 Maps 게임과 통합되는 음성 명령 보조 시스템으로 완전 전환.
+- **분석 결과**: Maps의 기존 서빙 흐름은 `InteractionSystem.TakeTray(actor)` + `Serve(actor)` — AI 직원이 이 공개 API를 호출하면 게임 로직과 자동 연동.
+- **설계 변경점**:
+  - ❌ 제거 예정: MapsVoiceServeBootstrap의 `DemoServeDirector` 로직 (대신 AI_Movement + InteractionSystem만 필요)
+  - ✏️ 재작성 대기: VoiceServeBridge
+    - 배선대 번호 파싱 (기존 유지)
+    - ✅ 번호 → 손님 타겟팅 추가 (배선대 → 손님 찾기)
+    - 발차: `DemoServeDirector.RunOneCycle()` → `InteractionSystem.TakeTray()` + `Serve()` 변경
+  - ✅ 유지: AiVoiceRig (STT/TTS), AI_Movement (NavMesh 이동), 발차 연출 (응답 TTS 시작 + 0.1초 뒤)
+- **구현 우선순위**:
+  1. Maps 씬의 InteractionSystem, ServingMat, Customer 구조 파악 (진행 중)
+  2. VoiceServeBridge 재작성 (손님 타겟팅 + TakeTray/Serve 호출)
+  3. MapsVoiceServeBootstrap 간소화 (DemoServeDirector 제거, AI_Movement 바인딩만)
+
+### 🕒 [2026-08-19 16:00] - 14단계 구현 완료: Maps 게임 로직 유지 + AI 음성 명령 보조
+- **변경 목적**: ServeMode의 자동 서빙(DemoServeDirector)을 Maps의 게임 로직과 통합하는 음성 명령 보조 시스템으로 완전 전환. 플레이어 중심 게임(1~3일차, 손님, 요리)은 유지.
+- **수정/추가된 파일**:
+  - [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (재작성 — 모드 자동 감지)
+    - ServeMode 모드: DemoServeDirector.RunOneCycle 호출 (기존 13단계)
+    - Maps 모드: InteractionSystem.TakeTray() + Serve() 호출 (신규)
+    - 모드 감지: DemoServeDirector 존재 여부로 자동 판정
+  - [MapsVoiceServeBootstrap.cs](file:///C:/mainproject/Assets/Editor/MapsVoiceServeBootstrap.cs) (간소화)
+    - DemoServeDirector/RoleBindings 제거
+    - AI 직원 배초 (배선대 앞, NavMeshAgent.Warp) + 음성 리그 부착만 수행
+    - Resources 폴더에서 프리팹 로드 (이미 복사됨)
+- **세부 변경점**:
+  - VoiceServeBridge: 
+    - Awake에서 _director/_interaction 조건부 캐싱, _isServeMode 플래그 설정
+    - LaunchCycleAfterSpeech가 모드별로 분기: ServeMode면 RunOneCycle, Maps면 TakeTray/Serve
+    - Maps 경로: 배선대 → AI가 트레이 집기 → 손님 찾아 전달 (InteractionSystem이 자동 처리)
+  - MapsVoiceServeBootstrap:
+    - 부트스트랩 로직 극소화: 음성 리그만 부착, 초기 배치는 NavMeshAgent.Warp
+    - 씬 수정 0건 (RuntimeInitializeOnLoad, 팀 규칙 6-5)
+  - 호환성: 기존 VoiceRigLauncher 메뉴(에디터용) 유지 — ServeMode 테스트에는 여전히 작동
+  - 검증: Roslyn 컴파일 진행 중 (Unity 자동 컴파일 대기)
+- **사용 흐름** (Maps):
+  1. Maps 씬 플레이
+  2. RuntimeInitializeOnLoad → 음성 리그 자동 부착
+  3. V키 + "1번 서빙해줘"
+  4. VoiceServeBridge가 배선대 1번 트레이 확인
+  5. InteractionSystem.TakeTray() → Serve() 호출
+  6. AI가 배선대 → 손님 이동 (NavMesh 자연 이동)
+  7. TtyAudioPlayer의 발차 연출: 응답 TTS + 0.1초 뒤 움직임
+
+**다음 단계**:
+- Unity 실기동 테스트 (V키 음성 명령 동작 확인)
+- ai-voice-serve 브랜치 → main 병합 (또는 사용자 판단)
+
+## 📌 14-1단계: Maps 음성 서빙 실기동 실패 진단 + 도보 이동 서빙으로 재구현
+
+### 사용자 지시 원문 (1차 — 진단 요청)
+"Maps에서 servemode에서 ai 직원이 서빙하는 로직을 그대로 가져와서 적용시켰어. 근데 ai가 하는 부분을 그냥 스크립트로 작성해서 코드로 돌아가게 만들고 거기에 stt랑 tts는 ai-mpas에 잇는 걸 가져와서 테스트하고 있어. 근데 v키 눌러서 명령하는 것까지는 되는데 애가 자꾸 트레이를 못집겠다고 하고 서빙을 못하겠다고 하는데.. 내가 서빙해줘. 라고 하면 네 서빙할게요! 하고 바로 서빙하러 움직여서 올바른 손님에게 트레이 서빙하면 좋겠는데.. 음식 메뉴가 틀려도 일단은 그냥 번호만 보고 맞게 서빙하는 거까지 넣고싶은데 왜 안되는지 봐줘."
+
+### 사용자 지시 원문 (2차 — 구현 승인)
+"움직여서 서빙하는 방식으로 진행해줘 순간이동은 절대 안돼. 자연스럽게 이동해야해"
+
+### 진단 결과 (ADR-3)
+14단계 종료 시점 로그는 "InteractionSystem.TakeTray()+Serve() 호출"로 기록됐으나, 실제 커밋 전 작업 트리(`VoiceServeBridge.cs`)는 이를 타지 않고 `tray.TryServeFrom(null)`을 직접 호출하고 있었다 — 계획과 실제 코드가 어긋나 있었음. 원인 3가지:
+1. **actor=null이라 조준 불가**: `ServingTray.TryServeFrom`은 actor의 1인칭 카메라로 "지금 조준 중인 손님"을 찾는 구조([ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs) `FindAimedWaitingCustomer`). actor가 null이면 즉시 null 반환 → 항상 실패.
+2. **Maps↔ServeMode 모드 오판 가능성**: 구메뉴 [VoiceRigLauncher.cs](file:///C:/mainproject/Assets/Editor/VoiceRigLauncher.cs)(`Tools/데모 서빙/음성 리그 부착`)는 씬을 구분하지 않고 DemoServeDirector가 없으면 그 자리에서 조립한다 — Maps에서 이 구메뉴를 쓰면 브리지가 ServeMode로 오판해 실제 VLA 픽업을 시도하다 실패("트레이가 잘 안 집혀요").
+3. **메뉴 전량 일치 요구**: `TryServeFrom`은 번호와 실제 음식 구성(`TryMatchOrderSlots`)을 모두 검사 — "메뉴 틀려도 번호만 맞으면 서빙" 요구사항과 상충. 팀 코드([ServingTray.cs](file:///C:/mainproject/Assets/Scripts/ServingTray.cs))는 무수정 원칙이라 우회 로직을 브리지에 신규 작성하기로 결정.
+
+### 구현 결정
+- 순간이동 금지(사용자 명시) → `AI_Movement`의 공개 이동 API(`SetMoveInput`/`RotateBy`)만으로 매 프레임 방향을 갱신해 자연스럽게 걷는 코루틴(`WalkTowards`) 신규 작성. VLM이 조종하는 것과 동일한 공개 표면만 사용.
+- 이동 중 키보드 디버그 입력 충돌 방지: `AI_Movement.DebugControlSuppressed`(팀 코드가 이미 이 용도로 노출해 둔 프로퍼티)를 이동 구간 동안 true로.
+- 서빙 판정은 `TryServeFrom`을 호출하지 않고, 주문 번호만 대조하는 간이 서빙(`DeliverTrayToCustomer`)을 브리지 내부에 신규 작성 — `Order.Complete()` + `Customer.ReceiveMeal()`을 직접 호출해 팀 코드와 동일한 후처리(식사 시작·결제)를 재현.
+
+### 🕒 [2026-08-19 진단+구현] - Maps 음성 서빙: 도보 이동 + 번호 전용 서빙으로 재구현
+- **변경 목적**: 실기동에서 "트레이를 못 집겠다/서빙을 못하겠다"로 항상 실패하던 것을 근본 원인부터 수정하고, 순간이동 없이 자연스럽게 걸어가 번호만으로 서빙하도록 재구현.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (Maps 경로만 교체 — ServeMode 경로·기존 팀 코드는 무수정)
+- **세부 변경점**:
+  - `LaunchCycleAfterSpeech`에 `trayNumber` 매개변수 추가(Maps 경로 전달용)
+  - `RunMapsServeCycle` 신규: 번호 일치 대기 손님 탐색(`Customer.Active`) → 배선대까지 도보 이동 → `AI_Movement.TryReceiveItem`으로 실제 트레이 픽업(ServingMat이 반출을 자동 감지) → 손님 앞까지 도보 이동 → 번호 재확인 → 전달
+  - `WalkTowards` 신규: 목표까지 `RotateBy`(각도 클램프)+`SetMoveInput`(정면 정렬도 비례 전진)만으로 이동, 도착/타임아웃 시 정지 — 순간이동 없음
+  - `DeliverTrayToCustomer` 신규: `TryServeFrom`의 메뉴 전량 일치 검사를 건너뛰고 번호만으로 트레이를 손님 앞에 배치, `Order.Complete()`+`Customer.ReceiveMeal()` 호출
+  - `FindWaitingCustomerByNumber` 신규: `CustomerState.WaitingForFood`이고 `CurrentOrder.Number`가 일치하는 손님 탐색
+- **알려진 제약(사용자 미확인)**: [MapsVoiceServeBootstrap.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/MapsVoiceServeBootstrap.cs)의 초기 배치가 `AI_Movement.GetComponent<NavMeshAgent>()`를 찾는데 `AI_Movement`는 CharacterController 기반이라 NavMeshAgent가 없어 항상 실패 로그만 남기고 배치를 건너뜀 — 이번 수정으로 매 명령마다 배선대까지 걸어가므로 기능적으로는 무해하나, 원하면 별도로 정리 필요. 또한 Maps 씬에서 테스트할 때는 반드시 `Tools/Maps/음성 시스템 강제 부착 (테스트)` 메뉴만 사용할 것 — `Tools/데모 서빙/음성 리그 부착` 구메뉴를 쓰면 ServeMode 오판 재발 가능.
+- **검증**: 코드 리뷰 기반 정적 분석 완료(중괄호 균형·공개 API 시그니처·네임스페이스 대조). Unity 실기동 테스트는 사용자 확인 대기.
+
+### 🕒 [2026-08-19 실기동 1차 피드백] - 테이블 배치 결함 수정 + 중복 발화 제거
+- **변경 목적**: 실기동 스크린샷에서 트레이가 테이블이 아니라 손님이 든 것처럼 보이는 문제, 그리고 응답이 느리게 느껴지는 문제 신고.
+- **원인**: ① `DeliverTrayToCustomer`가 손님 발밑 기준 고정 높이(0.75m)만 쓰고 실제 테이블 상판을 찾지 않아 표면과 어긋남. ② `RunMapsServeCycle`이 시작하자마자 "네, 서빙할게요!"를 직접 말하는데, `QwenDialogueClient` 페르소나 규칙 3번이 이미 서빙 복명복창("네, N 번 손님께...")을 생성하도록 되어 있어 — 매 서빙 명령마다 두 번 말하고 있었음.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - `DeliverTrayToCustomer`: 팀 코드 `ServingTray.PlaceTrayOnTable`과 동일한 방식(위→아래 레이캐스트로 실제 상판 탐지, 실패 시 폴백 높이 + 렌더러 바운드 기준 밑면 밀착 보정)으로 배치 지점을 다시 계산
+  - `RunMapsServeCycle`: 시작 시점의 캔 대사(`Say("네, 서빙할게요!")`) 제거 — 성공 시엔 Qwen 복명복창만 말하고, 브리지는 실패 사유가 있을 때만 직접 말한다
+- **미착수(사용자에게 옵션 제시)**: 응답 지연의 남은 원인은 Qwen 네트워크 왕복+추론 시간 — 스트리밍 응답(첫 문장부터 TTS 재생) 또는 서빙 명령에 한해 Qwen을 건너뛰고 결정론적 캔 대사로 즉답하는 방안 중 선택 필요.
+
+### 🕒 [2026-08-19 지연 개선] - 서빙 명령 복명복창에서 Qwen 생략(사용자 선택: 추천안 채택)
+- **변경 목적**: 서빙 명령 응답이 느리게 느껴지는 남은 원인(Qwen 네트워크 왕복+LLM 추론 대기)을 제거. 사용자가 제시한 두 옵션(A. 서빙 명령은 Qwen 생략 / B. Qwen 스트리밍 응답) 중 A(추천안)를 채택.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - `TryHandleTranscript` 성공 경로: 발차 직전 브리지가 직접 "네, N 번 손님께 바로 가져다드릴게요!" 캔 대사를 말하고, `true`를 반환해 호출부(`AiVoiceRig.HandleTranscript`)가 `QwenDialogueClient.Ask`를 아예 호출하지 않게 함 — 로컬 TTS 합성만 기다리면 되므로 Qwen LLM 왕복만큼 단축.
+  - 기존 실패 경로(§4.9 배선대 대조 불일치 등)는 원래도 Qwen을 생략하고 있었으므로 변경 없음.
+  - **영향 범위**: `TryHandleTranscript`는 ServeMode·Maps 두 경로가 공유하는 함수라, 이 변경은 ServeMode 쪽 서빙 명령의 복명복창도 함께 캔 대사로 바뀐다(페르소나의 자연스러운 문구 다양성은 서빙 명령에 한해 사라지고, 일반 잡담은 기존처럼 Qwen 유지).
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호 균형, docstring 정합성). Unity 실기동 체감 속도 확인은 사용자 확인 대기.
+
+### 🕒 [2026-08-19 이동 개선] - 직선 이동 → NavMesh 경로 추종으로 교체 (제자리걸음 결함 수정)
+- **변경 목적**: 실기동에서 트레이를 집기 전 약 5초간 제자리걸음(걷는 애니메이션은 재생되는데 실제 이동은 거의 없음)하는 현상 신고. 사용자 요청: 손님 좌표로 바로 길찾기, NavMesh든 다른 방식이든 매끄러운 이동으로 개선.
+- **원인 추정**: 기존 `WalkTowards`는 목적지까지 직선 방향으로만 회전+전진했는데, 배선대 자체 콜라이더 등 직선 경로상의 장애물에 막히면 CharacterController가 미끄러지며 사실상 제자리에서 벽을 미는 상태가 되어 걷는 애니메이션만 재생되고 실제 변위는 거의 없었던 것으로 보임.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - `BuildNavMeshWaypoints(from, to)` 신규: `NavMesh.CalculatePath`로 경로를 계산해 코너(경유점) 배열을 반환. 시작·목적지가 메시 밖이면 `NavMesh.SamplePosition`으로 가까운 메시 위 지점에 스냅해 계산하되, 마지막 경유점은 스냅 좌표가 아니라 원래 목적지(손님 좌표)로 되돌려 정확한 지점에 도착시킴. 경로 계산 실패 시 목적지 하나만 담은 배열로 직선 폴백(메시 미베이크 등에도 항상 동작).
+  - `WalkTowards`: 목적지 하나로 직행하던 것을 경유점 배열을 순서대로 따라가도록 재작성 — 각 구간은 기존과 동일하게 `RotateBy`+`SetMoveInput`만 쓰되, 중간 경유점은 좁은 판정 반경(`_walkCornerRadius`, 신규 튜너블), 마지막 경유점만 기존 도착 반경(`_walkArriveDistance`) 사용.
+  - NavMeshAgent 컴포넌트는 추가하지 않음 — `AI_Movement`가 CharacterController 기반이라 `NavMesh.CalculatePath`(정적 API, 별도 컴포넌트 불필요)로 경로만 얻고, 실제 이동은 계속 공개 이동 API(SetMoveInput/RotateBy)로 수행.
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형). Unity 실기동 확인은 사용자 확인 대기.
+
+### 🕒 [2026-08-19 근본 원인 발견] - 모드 오판 결함 수정: Maps 경로가 한 번도 안 타고 있었음
+- **변경 목적**: NavMesh 개선 후에도 픽업이 안 고쳐진다는 신고 + "ServeMode 타임아웃 코드 있는지 확인해달라"는 요청.
+- **원인 확정**: [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs)의 VLA 픽업 재시도 타이머(`_vlaPickupWindowSeconds=6f`, `_vlaPickupWindowCount=5`, `_vlaPickupTimeoutSeconds=30f`)가 사용자가 관찰한 "5초" 패턴과 정확히 일치 — `VoiceServeBridge`가 지금까지 Maps 씬에서도 계속 ServeMode/VLA 경로(`RunOneCycle`)를 타고 있었고, 지난 세 차례 수정(NavMesh 이동, 즉답 복명복창, 테이블 레이캐스트 배치)이 전혀 실행되지 않고 있었던 것. 경로: ServeMode 전용 구메뉴 [VoiceRigLauncher.cs](file:///C:/mainproject/Assets/Editor/VoiceRigLauncher.cs)(`Tools/데모 서빙/음성 리그 부착`)가 Maps 씬에서 눌리면, "이미 리그 있음" 중복 검사보다 **먼저** `DemoServeDirector`를 조립해버림 — `VoiceServeBridge.Awake`가 이 디렉터 존재 여부만으로 모드를 판단하고 있어 이후 계속 ServeMode로 오판.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - 모드 판정 기준을 "DemoServeDirector 존재 여부" 단독에서 "씬 이름(`Maps`) 최우선, 디렉터 존재는 보조 신호"로 변경 — Maps 씬이면 디렉터가 있어도 무조건 Maps 경로 사용, 경고 로그로 원인(구메뉴 오사용) 안내
+  - 테이블 배치 거리(`_tablePlacementDistance`) 기본값을 팀 코드 `ServingTray._tableDistance`와 동일한 0.82m로 수정(기존 0.6m는 임의값 — 이번에 Maps 경로가 처음 실제로 실행되므로 정확한 값으로 맞춤)
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형). Unity 실기동 확인은 사용자 확인 대기 — 이번엔 실제로 Maps 코드가 실행될 것으로 예상.
+
+### 🕒 [2026-08-19 진짜 근본 원인] - Maps에 NavMesh가 베이크된 적이 없었음 — 런타임 베이크 추가
+- **변경 목적**: 모드 오판은 고쳤는데도 여전히 픽업 전 5초 지연 + 손님에게 일직선으로 가다 테이블에 걸리는 문제 신고. 사용자가 씬 창에서 직접 확인: "홀에 NavMesh가 적용 안 되어 있는 것 같다".
+- **원인 확정**: 사용자 진단이 정확했음. Maps는 손님(`Customer.cs`)도 NavMesh가 아니라 자체 웨이포인트 체인(`_doorPath`/`_seatApproachPoint` 등)으로 걷는 구조라, 이 씬엔 애초에 NavMesh가 한 번도 구워진 적이 없음 — `NavMesh.CalculatePath`가 항상 실패해 직선 이동 폴백만 타고 있었던 것. 팀 코드 [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs)의 `EnsureNavMeshBaked()`가 ServeMode에서 정확히 같은 문제를 이미 겪었고, `NavMeshSurface.BuildNavMesh()`로 **런타임 베이크**하는 방식으로 해결해 둔 선례를 확인.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - `EnsureHallNavMeshBaked()` 신규 — 팀 코드와 동일한 설정(`NavMeshSurface`, `collectObjects=Volume`, `useGeometry=PhysicsColliders`, 볼륨 높이 1m로 테이블·배선대 상판을 걷기 영역에서 제외)으로 배선대+모든 `Seat` 좌표를 감싸는 볼륨을 계산해 런타임 베이크. 첫 서빙 명령에서 1회만 굽고 이후 재사용(좌석은 고정 가구라 재베이크 불필요).
+  - `RunMapsServeCycle`에서 이동 시작 전 `EnsureHallNavMeshBaked()` 호출 추가.
+  - 홀 여유 마진(`_hallBakeMargin`, 기본 3m)은 팀 코드 `HALL_BAKE_MARGIN`과 동일값 — 단 Maps 전용 주방·출입문 절단면 로직(팀 코드의 정교한 좌석/가로등 기반 컷)은 이식하지 않고 좌석+배선대를 감싸는 단순 박스로 구현(범위가 다소 넓어도 두 지점 사이 경로 계산 자체엔 지장 없음).
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형, `Unity.AI.Navigation`/`UnityEngine.AI` 네임스페이스 대조 — 팀 코드가 이미 같은 패키지를 쓰고 있어 프로젝트에 설치되어 있음을 확인). Unity 실기동 확인은 사용자 확인 대기.
+
+### 🕒 [2026-08-19 베이크 타이밍/범위 수정] - 플레이 시작 즉시 베이크 + 주방·매장 밖 절단 로직 이식
+- **변경 목적**: "베이크 안 되잖아" 피드백 — 이전 버전은 첫 서빙 명령이 들어올 때(`RunMapsServeCycle` 안)에서야 지연 베이크했고, 볼륨도 배선대+좌석을 감싸는 단순 박스라 주방·매장 밖까지 새어나갈 수 있었음. 사용자 요청: 플레이 버튼 누르는 즉시 베이크, 주방·매장 밖은 제외.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - 베이크 호출을 `RunMapsServeCycle`(첫 명령 시점)에서 `Awake()`(Maps 모드 판정 직후, 플레이 시작 즉시)로 이동. `RunMapsServeCycle`의 중복 호출은 제거.
+  - `EnsureHallNavMeshBaked`에 팀 코드 `DemoServeDirector.EnsureNavMeshBaked`의 절단 로직을 그대로 이식: ① 좌석 중심→배선대 대기 지점 방향의 면을 대기 지점 바로 뒤에서 잘라 주방 제외, ② "street lamp*" 프랍 배치로 길 방향을 추정해 그 면을 최전방 좌석+여유(3.5m)에서 잘라 매장 밖(길) 제외. 상수(`KITCHEN_CUT_SLACK=0.6f`, `ENTRANCE_CUT_SLACK=3.5f`, `STREET_LAMP_PREFIX`)도 팀 코드와 동일값. Maps는 ServeMode가 애초에 복사해 만든 씬이라 좌석·가로등 배치 규약이 같다는 전제로 그대로 재사용.
+  - 볼륨 원점을 `_aiMovement.transform.position`(부트스트랩 배치 결함으로 신뢰 불가) 대신 배선대 대기 지점(`stand`) 기준으로 변경 — AI 초기 스폰 위치가 엉뚱하면 홀 박스가 불필요하게 커지는 것을 방지.
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형). Unity 실기동 확인은 사용자 확인 대기 — 콘솔의 "홀 베이크 진단"·"홀 NavMesh 베이크 완료" 로그가 Play 시작 직후 바로 찍히는지, 씬 뷰 NavMesh 오버레이가 주방·매장 밖을 제외하고 홀에만 깔리는지 확인 필요.
+
+### 🕒 [2026-08-19 베이크 높이 결함 수정] - 바닥 기준 y를 배선대가 아닌 좌석에서 가져오도록 수정
+- **변경 목적**: 씬 뷰 스크린샷 확인 — 베이크 볼륨(주황 박스)은 홀 전체를 정확히 감쌌지만, 실제 구워진 NavMesh(파란 메시)는 배선대 옆 컨베이어 위에만 좁게 잡히고 정작 손님 테이블이 있는 다이닝 바닥에는 하나도 안 깔림.
+- **원인 확정**: `floorY`를 배선대 대기 지점(`stand`, y는 사실상 `_mat.transform.position.y`)에서 가져왔는데, 배선대는 바닥이 아니라 카운터/컨베이어 위에 놓여 있어 그 y가 실제 바닥보다 높음. 베이크 볼륨 높이가 1m(±0.5m)라 그 얇은 슬라이스가 카운터 높이에 걸려 있어서, 컨베이어 상판만 걷기 표면으로 잡히고 그보다 낮은 실제 다이닝 바닥은 볼륨 밖으로 빠졌던 것.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**: `EnsureHallNavMeshBaked`의 `floorY` 산출 기준을 `stand.y`에서 `seatCentroid.y`(좌석들의 y 평균)로 변경 — 의자는 실제 바닥에 다리를 딛고 서 있으므로 y가 곧 바닥 높이. 좌석을 하나도 못 찾은 예외 상황에만 `stand.y`로 폴백.
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형). Unity 실기동 확인은 사용자 확인 대기 — 씬 뷰에서 파란 NavMesh가 이번엔 테이블 사이 다이닝 바닥 전체를 덮는지 확인 필요.
+
+### 🕒 [2026-08-19 마지막 걸음 결함 수정] - NavMesh 마지막 경유점 덮어쓰기 제거
+- **변경 목적**: NavMesh 베이크 후 길찾기는 잘 되는데, 배선대·손님 코앞에서 그걸 미는 듯이 최대 10초까지 제자리걸음하다가야 픽업·서빙이 되는 문제 신고. ServeMode 이식 잔재가 아니라 이번 NavMesh 작업에서 제가 직접 넣은 로직 결함으로 확인.
+- **원인 확정**: `BuildNavMeshWaypoints`가 NavMesh로 계산한 마지막 경유점(코너)을 `waypoints[waypoints.Length - 1] = to;`로 덮어써서, 목적지 좌표(배선대·손님 앞 1.2~1.3m 지점 — 카운터·가구 콜라이더 크기를 고려하지 않고 계산한 값) 그대로 걸어가게 했음. 그 좌표가 실제로는 카운터/가구 콜라이더 안쪽이라, 경로의 마지막 한 구간만 벽을 미는 듯 막혀서 `_walkTimeoutSeconds`(15초)에 가깝게 걸리다 끝나는 것으로 보였던 것.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**: `BuildNavMeshWaypoints`에서 마지막 경유점을 원본 목적지로 덮어쓰던 줄 제거 — NavMesh가 스냅해 준 좌표를 끝까지 그대로 사용. 경로 계산 실패 시 폴백값도 원본 목적지(`to`) 대신 스냅된 좌표(`end`)로 변경(가능하면 폴백 경로도 걷기 가능한 지점을 목표로 하도록).
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형). Unity 실기동 확인은 사용자 확인 대기.
+
+### 🕒 [2026-08-19 배선대 도착 반경 분리] - 손님은 잘 되는데 배선대만 여전히 제자리걸음
+- **변경 목적**: 마지막 경유점 덮어쓰기 결함 수정 후 손님 서빙은 잘 되지만, 배선대 앞에서는 여전히(전보단 덜하지만) 붙어서 제자리걸음하다 픽업되는 문제 신고.
+- **원인**: 배선대·카운터의 실제 콜라이더 폭이 접근 지점 계산에 쓴 1.2m보다 넓어서, 도착 판정 거리(`_walkArriveDistance`=1.3m)를 만족하기 전에 콜라이더에 먼저 부딪힘. 손님(콜라이더 없음)과 달리 배선대는 물리적으로 넓은 카운터라 같은 도착 반경 값이 안 맞았던 것.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**: `WalkTowards`가 최종 도착 반경을 필드 직접 참조 대신 매개변수(`finalArriveDistance`)로 받도록 변경. 배선대 접근에는 새 튜너블 `_matArriveDistance`(기본 2.2m, 손님용 `_walkArriveDistance`=1.3m보다 넉넉하게)를 전달 — 픽업(`TryReceiveItem`)은 거리 검증이 없는 공개 API라 조금 멀리서 도착 판정이 나도 집는 데는 지장 없음.
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형, 호출부 매개변수 대조). Unity 실기동 확인은 사용자 확인 대기 — 그래도 여전히 걸리면 `_matArriveDistance`를 인스펙터에서 더 키워볼 것.
+
+## 📌 15단계: 이동 전용 명령 추가 + "번호 생략 서빙" 재검증
+
+### 사용자 지시 원문
+"그리고 배선대 앞으로 와. 이렇게 하니깐 못알아듣던데? 그리고 서빙하라는 말도 몇 번 손님 서빙해달라고 번호를 붙이지 않아도 알아서 주문번호를 스크린 보고, 손님 배지보고 하는 느낌으로 그냥.. 서빙해! 이렇게 말하면 알아서 서빙하게 해야하는데 지금은 그냥 서빙해라하면 못알아듣던데?"
+
+### 🕒 [2026-08-19 이동 전용 명령 추가] - "배선대 앞으로 와" 류 명령 신설
+- **변경 목적**: 서빙(픽업+전달)이 아니라 "배선대로만 이동" 같은 순수 이동 명령이 아예 처리되지 않고 Qwen 잡담으로 흘러가 버리는 문제.
+- **원인**: `VoiceServeBridge`는 `SERVE_KEYWORDS`(서빙/가져다/갖다/전달/배달)에 걸리는 문장만 처리하고, 그 외는 전부 `HasServeIntent(text)==false`로 걸러져 Qwen 일반 대화로 넘어감 — 이동만 요청하는 명령을 인식하는 경로 자체가 없었음.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)
+- **세부 변경점**:
+  - `TryHandleTranscript`를 서빙 의도/이동 의도 분기 구조로 리팩터링 — 기존 로직은 `HandleServeIntent(text)`로 그대로 이동(동작 변화 없음).
+  - `MOVE_ONLY_KEYWORDS`(오탐 방지를 위해 "앞으로 와"/"배선대로 와"/"이리 와"/"와줘"/"이동해" 같은 구절 단위로 제한, 서빙 키워드와 겹치지 않음) + `HasMoveOnlyIntent` 신규.
+  - `HandleMoveOnlyIntent` → `LaunchMoveToMatAfterSpeech` → `RunMoveToMatCycle` 신규: "네, 배선대로 갈게요!" 즉답 후 배선대 앞까지만 걷고(`_matArriveDistance` 도착 반경 재사용) "네, 다 왔어요!"로 마무리 — 픽업·서빙은 하지 않음.
+  - `LaunchCycleAfterSpeech`의 "응답 TTS 시작 대기 + 0.1초" 공통 로직을 `WaitForSpeechStart()`로 추출해 이동 전용 경로와 공유(중복 제거).
+  - Maps 전용 기능이라 `!_isServeMode`일 때만 이동 의도를 검사한다(ServeMode는 이 도보 이동 체계 자체가 없음).
+- **번호 생략("그냥 서빙해!") 재검증**: 코드를 다시 읽어봤을 때 `HandleServeIntent`는 이미 음성에 번호가 없으면(`voiceNumber<=0`) 배선대 트레이 자체의 번호(`trayNumber`, 모니터 화면과 같은 소스)를 그대로 써서 서빙하도록 되어 있어 — 배선대에 트레이가 올라가 있는 상태라면 "서빙해!"만 말해도 이미 동작해야 하는 구조. 테스트 시 배선대가 비어 있었거나(그 경우 "배선대에 나갈 트레이가 없는데요?" 응답이 나감) STT가 문장 자체를 못 알아들었을 가능성이 있어, 사용자에게 재현 조건(배선대에 트레이 있었는지, 콘솔에 STT 인식 로그가 찍혔는지) 확인 요청.
+- **검증**: 코드 리뷰 기반 정적 분석(중괄호·괄호 균형, 호출부 대조). Unity 실기동 확인은 사용자 확인 대기.
+
+## 📌 16단계: Modal 계정 전환 (dainyeyo → teamechu)
+
+### 사용자 지시 원문
+"지금 Maps에서 stt랑 tts 테스트하고 있는데 연결되어있는 계정의 모달 크레딧이 다 쓴 것 같아. 다른 계정으로 연결하려는데 어떻게 해야해?" → (teamechu 계정 스크린샷 제시) "이 계정으로 할 건데 너가 해주라"
+
+### 🕒 [2026-08-19 14:56] - Modal 워크스페이스 teamechu로 이관
+- **변경 목적**: Maps 실기동 중 STT/TTS/Qwen 3종이 동시에 `Unable to connect to the remote server`로 실패. 기존 `dainyeyo` 워크스페이스의 크레딧 소진으로 인한 계정 전환.
+- **원인 확정 (네트워크 문제 아님)**: 엔드포인트 직접 조회 시 `HTTP 404 / modal-http: workspace ac-Jb0ucZms4GowKK2Rd2QmYv is disabled` 반환. `modal app list`상 앱은 `deployed` 상태였으나 워크스페이스 앞단 HTTP 게이트웨이가 차단 — 앱이 죽은 게 아니라 계정 단위로 잠긴 것. WebSocket 핸드셰이크가 404로 끊기면서 .NET `ClientWebSocket`이 이를 "원격 서버 연결 불가"로 뭉뚱그려 던져 네트워크 장애처럼 보였음.
+- **수정된 파일**:
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/Resources/Prefabs/AI/AiVoiceRig.prefab) (수정) — Maps가 `Resources.Load`로 실제 인스턴스화하는 프리팹
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) — 원본 사본
+  - [VoiceSandbox.unity](file:///C:/mainproject/Assets/_Project/Scenes/VoiceSandbox.unity) (수정) — 씬의 프리팹 오버라이드값
+  - [QwenDialogueClient.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenDialogueClient.cs) (수정) — `_baseUrl` 기본값
+- **세부 변경점**:
+  - Modal URL은 `<workspace>--<app>.modal.run` 형태로 워크스페이스명이 접두사에 박히므로, 계정 전환 시 URL 4곳 전부 갱신 필요. `dainyeyo--` → `teamechu--` 일괄 치환, `Assets/` 내 잔여 참조 0건 확인.
+  - `QwenDialogueClient`는 프리팹에 직렬화된 필드가 없어(컴포넌트 추가 후 필드가 나중에 생긴 케이스) C# 기본값이 그대로 쓰이므로 `.cs` 수정으로 반영됨.
+  - `modal token new --profile teamechu`로 프로필 추가(기존 `dainyeyo` 프로필은 보존, `~/.modal.toml`에 병존). 발급 즉시 활성 프로필 전환됨.
+  - 재배포 2건: `modal_serve_voice.py`(STT/TTS, 54초), `modal_serve_qwen.py`(Qwen, 270초). VLA는 로컬 8765 서버라 Modal 무관 — 미대상.
+- **1차 배포 실패와 원인**: 첫 배포 시 `Workspace ac-8mLb24MsV4V5SxlGtVfjhC has exceeded its spend limit`. 크레딧($13.01) 잔여에도 실패한 이유는 **`workspace budget`(청구 주기 사용량 상한)이 누적 사용량 $16.99보다 낮게 걸려 있었기 때문**. 사용자가 대시보드에서 budget을 $27로 상향 후 재배포 성공. `spend limit $5.00`(자기부담금 상한)은 무관 — 무료 크레딧 $30 > budget $27이라 실결제는 계속 $0.
+  - **주의**: Modal CLI는 이 에러에도 **종료 코드 0**을 반환한다. 배포 성공 판정을 exit code로 하면 안 되고 출력 문자열을 확인해야 함.
+- **검증**: STT `{"status":"ok","model":"whisper-large-v3-turbo"}` 200/19초(콜드), TTS `{"status":"ok","model":"supertonic-3"}` 200/5초. Qwen은 `/v1/models`가 모델 로드 전에도 200을 주는 오탐이 있어 실제 chat completion 요청으로 워밍업 판정(한글 프롬프트 CP949 깨짐 회피 위해 curl 대신 Python UTF-8 스크립트 사용).
+- **잔여 예산**: budget $27 - 사용량 $16.99 = 약 $10. 3종 웜 시 시간당 ~$4(Qwen L40S가 ~$2)라 웜 기준 약 2.5시간분. 10분 무요청 자동 종료는 그대로 유효.
+- **미수정 사항(표시 오류, 동작 무관)**: TTS `/health`가 `"voice":"F2"`로 응답하나 실제 로드는 F1 — `modal_serve_voice.py`가 `F1.json`을 명시 로드하고 `tts_service.py`의 문자열 라벨만 8/14 전환 때 안 고쳐진 것. 이번 작업 범위 밖이라 미변경.
+
+## 📌 17단계: AI 직원 명령 4종 확장 (치우기·현황 보고·중단·연속 서빙)
+
+### 사용자 지시 원문
+"실기동했고 다 좋은데 트레이 치우는 거를 못하네? 지금 얘가 할 수 있는 기능 뭐야?" → (스택 반납 방식 승인) "스택 반납" → "그거 말고 또 넣어줄 기능 뭐 있을 것 같음? 추천해줘 나는 모든 게 다 됐으면 좋겠긴 해" → (선택) 현황 보고·중단 명령·연속 서빙
+
+### 🕒 [2026-08-19 15:34] - 음성 명령 2종 → 6종 확장
+- **변경 목적**: 서빙·이동만 되던 AI 직원에 빈 트레이 정리, 현황 파악, 작업 중단, 배치 서빙을 추가.
+- **가용 API 조사 결과**: `InteractionSystem`이 사실상 AI용 액션 API 세트(PickUp/PutDown/Cut/Grill/Fry/FillDrink/Pack/Assemble/LoadTray/Serve/TakeTray/PlaceTray/ReturnTray)로 이미 열려 있어 요리 전 공정까지 음성 연결이 가능함을 확인. 반면 `TrashBin`·`Player_MopCleaning`은 Actor 진입점이 없는 플레이어 전용이라 기존 코드 무수정 원칙상 현재 연결 불가.
+- **수정된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (수정, 761줄 → 1176줄)
+- **세부 변경점**:
+  - **치우기**(`CLEAN_KEYWORDS`, `HandleCleanIntent`, `RunCleanupCycle`, `FindNearestEmptyTray`): 테이블까지 도보 → 픽업 → TrayStation까지 도보 → `ReturnTrayFrom`(스택 반납, 사용자 결정 — 배치 구역은 자리가 3개뿐이라 연속 작업 시 막힘).
+  - **빈 트레이 판정 ADR**: `Customer._deliveredTray`가 private이라 손님에게 직접 물을 수 없어, 팀 코드의 기존 상태 3개를 조합해 판정한다 — `TakenFromServingMat` ∧ `!HasLoadedItems` ∧ **콜라이더 활성**. 세 번째가 핵심으로, 서빙 시점에 식사 중 회수를 막으려 콜라이더를 껐다가 식사 종료 시 `Customer`가 되살리므로 "콜라이더 활성 == 식사 종료"가 성립한다. 스택에 쌓인 트레이도 콜라이더가 꺼져 있어 같은 조건으로 함께 걸러지므로, 방금 반납한 트레이를 다시 집으러 가는 무한 루프가 원천 차단된다.
+  - **현황 보고**(`STATUS_KEYWORDS`, `HandleStatusIntent`): `Customer.Active`에서 `WaitingForFood`를 번호 오름차순으로 최대 3건(`STATUS_SPEAK_LIMIT`) 낭독 + 배선대 상태. 이동이 없는 읽기 전용이라 사이클 진행 중에도 응답한다(바쁨 판정 제외).
+  - **중단**(`CANCEL_KEYWORDS`, `HandleCancelIntent`, `_cancelRequested`): **협조적 취소**로 구현. `StopCoroutine`은 `finally` 실행 시점이 보장되지 않아 `DebugControlSuppressed`가 켜진 채 남아 AI 조작권이 영구 잠길 위험이 있다 — 강제 종료 대신 플래그를 두고 `WalkTowards`의 이중 루프 조건과 각 사이클의 단계 경계에서 확인해 스스로 빠져나오게 했다. 이러면 `finally`가 정상 실행되어 조작권·상태가 확실히 복구되고 `SetMoveInput(Vector2.zero)`도 보장된다. 손에 트레이가 있으면 그대로 들고 선다(임의로 내려놓으면 팀 코드의 배치 로직을 거치지 않아 바닥에 뜬 채 남을 수 있음).
+  - **연속 서빙**(`BATCH_KEYWORDS`, `HandleBatchServeIntent`, `RunBatchServeCycle`, `_batchRunning`): 단건 사이클(`RunMapsServeCycle`)을 루프로 재사용. 사이클 사이에 `_cycleRunning`이 잠깐 내려가는 빈틈을 `_batchRunning`으로 메우고, 모든 진입점의 바쁨 판정을 `IsBusy()`(= `_cycleRunning || _batchRunning`)로 통일. 트레이가 없으면 기다리지 않고 종료한다(무한 대기 시 중단 명령 외에 빠져나올 길이 없어짐).
+  - 의도 분기 순서: **중단 → 현황 → 서빙(→배치) → 이동 → 치우기**. 중단은 사이클 도중에 들어오는 명령이라 최우선.
+- **검증**: 정적 분석(중괄호·괄호 균형 0, 신규 심볼 21종 정의·사용 대응, 인코딩·개행 보존) + **의도 디스패치 시뮬레이션 22건 전부 설계대로 통과**. Unity 컴파일·실기동은 사용자 확인 대기.
+- **알려진 한계(미수정)**: 키워드 부분문자열 매칭의 원리적 한계로 시뮬레이션에서 2건의 오해석 확인 — "치우지 마"를 치우기로(부정문 무시), "그만 좀 치워"를 중단으로(강조어 오독). 키워드 조정으로는 해결 불가하며 **의도 파싱의 Qwen 구조화 출력 전환**이 유일한 해법. 의도가 6종이 되어 이미 손익분기점을 넘었다고 판단되나 사용자가 이번 차수에서 선택하지 않아 보류. 요리 기능(인자가 복잡한 명령) 착수 전에는 반드시 선행되어야 함.
+
+## 📌 18단계: STT/TTS 로컬 전환 (하이브리드 구성)
+
+### 사용자 지시 원문
+"근데 내가 지금 모달 쓰는게 모델이랑 연결하려면 썻어야햇지? 아님 빠른 속도를 위해서였나.. 안쓰고 로컬에서만 하는 법은 없나?" → (선택지 제시 후) "B로 가자 로컬 전환해줘"
+
+### 🕒 [2026-08-19 15:34] - STT/TTS는 로컬, Qwen만 Modal로 분리
+- **변경 목적**: Modal 의존을 줄여 비용과 지연을 함께 낮춘다. Modal은 기술적 의존이 아니라 GPU 용량 대여였음을 확인(`modal_serve_voice.py`가 로컬 `stt_service.py`/`tts_service.py`의 `create_app`을 그대로 감싼 구조 — 원본이 로컬이고 Modal이 복사본).
+- **GPU 실측에 근거한 배치 결정**: 로컬은 RTX 5060 Laptop **VRAM 8GB**. TTS는 Modal에서도 CPU로 돌리므로 로컬 이관에 제약 없음. STT(`large-v3-turbo`, `int8_float16`)는 실측 약 900MB로 여유 안. 반면 **Qwen3-VL-8B는 BF16 가중치만 약 16GB라 8GB로는 불가** → Modal 잔류로 확정.
+- **수정된 파일**:
+  - [AiVoiceRig.prefab](file:///C:/mainproject/Assets/Resources/Prefabs/AI/AiVoiceRig.prefab) (수정) · [AiVoiceRig.prefab](file:///C:/mainproject/Assets/_Project/Prefabs/AI/AiVoiceRig.prefab) (수정) · [VoiceSandbox.unity](file:///C:/mainproject/Assets/_Project/Scenes/VoiceSandbox.unity) (수정) — STT/TTS URL을 `ws://127.0.0.1:8767/stt`, `ws://127.0.0.1:8768/tts`로 환원. Qwen URL(`QwenDialogueClient.cs`)은 teamechu 유지.
+- **의존성 추가(사용자 승인)**: `pip install faster-whisper` (+ ctranslate2, av, tokenizers, huggingface-hub). Modal 이미지에는 있었으나 로컬 환경에 부재했음. 프로젝트 코드 변경 없음.
+- **검증(실측)**: 로컬 STT 헬스 **0.0018초**, 로컬 TTS **0.0019초** — Modal 경유 시 각각 0.87초/0.75초였으므로 **발화마다 붙던 네트워크 왕복 약 0.75~0.87초가 제거**됨. 핑퐁 지연을 맞장구·필러로 가리던 문제의 원인 자체가 줄어든 것. VRAM 2854/8151 MiB. Modal Qwen 콜드 스타트 266.9초 후 정상 응답.
+- **운영 메모**: 로컬 서비스 기동 명령은 STT `python vla_server/stt_service.py`, TTS `python vla_server/tts_service.py --supertonic-py C:/supertonic/py --voice-style C:/supertonic/assets/voice_styles/F1.json --total-step 6`. **TTS 인자 2개는 필수** — 로컬 기본값이 F2·8스텝이라 8/14 청음 비교로 정한 F1·6스텝에서 벗어난다. VLA를 붙여 VRAM이 빠듯해지면 재설치 없이 `--model medium`으로 낮출 수 있다(현재는 VLA 미연결이라 turbo 유지). Modal `voice-serve`는 유휴 과금 0이므로 내리지 않고 남겨 둔다(로컬이 여의치 않을 때 URL만 되돌리면 즉시 복귀). Modal 비용은 Qwen 단독이 되어 시간당 ~$4 → ~$2.

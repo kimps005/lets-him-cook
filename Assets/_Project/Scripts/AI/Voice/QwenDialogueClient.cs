@@ -22,7 +22,7 @@ namespace AI.Voice
     public class QwenDialogueClient : MonoBehaviour
     {
         [Header("서버 (vla_server/modal_serve_qwen.py)")]
-        [SerializeField] private string _baseUrl = "https://dainyeyo--qwen-vlm-serve-serve.modal.run/v1";
+        [SerializeField] private string _baseUrl = "https://teamechu--qwen-vlm-serve-serve.modal.run/v1";
         [SerializeField] private string _model = "Qwen/Qwen3-VL-8B-Instruct";
         [SerializeField] private float _timeoutSeconds = 20f;
 

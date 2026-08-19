@@ -3998,3 +3998,31 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - Unity EditMode `AI.Teleop.Tests`는 `119/119` 통과했다.
   - 시드 `900000` 1회 결과는 타깃 트레이 획득 `1/1`, 첫 획득 `3.5186초`, 픽업 interact `2회`, 트레이 보유 상태 interact `2회`였고 서빙 단계로 정상 전환했다. 서빙은 현재 서빙 제어에서 `30초/5청크` 타임아웃으로 종료됐다.
   - 실행 후 Play Mode를 종료했고 Unity 컴파일 대기 없음·치명적 콘솔 오류 없음 상태를 확인했다.
+
+## 📌 9단계: MAPS 씬 X-VLA-FSM 음성 서빙 통합
+
+- **사용자의 지시 프롬프트 원문**: "아 팀원이 못한다해서 내가 ai-voice-serve 브랜치를 main 브랜치랑 병합하고 maps 씬에 있는 stt/tts 구조에 우리가 방금 servemode 씬에서 했던 모델 구조를 합쳐야 할거 같아 너가 방금 만든 그 md 파일을 너가 보고 해보자 servemode 씬에서 평가했던 모델 타임아웃, 청크, 내비메쉬 등 이런것들 달라지는거 없이 잘 옮겨줘" / "진행"
+- **기술적 해결책 및 아키텍처 의사결정(ADR)**:
+  - `origin/ai-voice-serve`를 `main`에 병합하되, 현재 ServeMode 평가 파이프라인·FSM 서버 계약·평가 문서는 `main` 버전을 보존했다.
+  - STT/TTS는 음성 계층으로 유지하고, STT 주문 번호는 작업 시작 이벤트로만 사용한다. 실제 트레이 탐색·픽업·고객 접근·interact는 기존 `VlaInferenceClient`와 FSM instruction bridge가 담당한다.
+  - 픽업 `10+10+10초`, 서빙 `10+5+5+5+5초`, 고객 NavMesh 2m 핸드오프, 청크 경계 목표 재정렬·0.75초 안정화, 실제 게임 주문 완료 판정을 MAPS 코디네이터에 동일하게 적용한다.
+  - NavMesh 알고리즘은 새로 복제하지 않고 ServeMode에서 검증한 `TeleopEvalHallNavMeshAssist`를 런타임 컴포넌트로 재사용한다.
+  - MAPS 공식 서빙 경로에서 기존 음성 브리지의 직접 `TryReceiveItem`/`DeliverTrayToCustomer` 경로는 호출하지 않도록 X-VLA 코디네이터 위임을 우선한다.
+
+### 🕒 [2026-08-19 17:28] - MAPS X-VLA-FSM 음성 서빙 통합 구현
+
+- **변경 목적**: 팀원의 `ai-voice-serve` 브랜치 STT/TTS 구조를 유지하면서 ServeMode에서 검증한 X-VLA-FSM의 타임아웃·청크·NavMesh·실제 interact 구조를 MAPS 씬에 연결.
+- **수정/추가된 파일**:
+  - [VlaInferenceClient.cs](file:///C:/mainproject/Assets/Scripts/VLA/VlaInferenceClient.cs) (수정)
+  - [MapsVoiceServeBootstrap.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/MapsVoiceServeBootstrap.cs) (수정)
+  - [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (수정)
+  - [MapsVlaPhaseSchedule.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Maps/MapsVlaPhaseSchedule.cs) (신규)
+  - [MapsVlaServeCoordinator.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Maps/MapsVlaServeCoordinator.cs) (신규)
+  - [MapsVlaPhaseScheduleTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/MapsVlaPhaseScheduleTests.cs) (신규)
+  - [Maps.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Maps.meta) 및 신규 스크립트 `.meta` 파일 (신규)
+- **세부 변경점**:
+  - `MapsVlaPhaseSchedule`에 픽업·서빙 청크 경계와 목표 재정렬 정책을 순수 함수로 고정하고 경계값 테스트를 추가했다.
+  - `MapsVlaServeCoordinator`가 STT 주문 번호를 기존 FSM 전이로 기록하고, 배선대 3m NavMesh 접근 → VLA 픽업 → 고객 현재 위치 기준 2m NavMesh 핸드오프 → 고객 배지 안정화 → VLA 실제 서빙으로 연결한다.
+  - 고객 `2.5m` interact 게이트는 이동·회전·pitch를 막지 않고 interact만 제한하도록 구성했다.
+  - `MapsVoiceServeBootstrap`이 STT/TTS 프리팹에 VLA client·FSM bridge·ServeMode NavMesh 보조기·코디네이터를 런타임 조립하고, ServeMode 씬 에셋은 변경하지 않았다.
+  - Unity 프로젝트 잠금으로 EditMode 테스트 XML 실행은 완료하지 못했으나, 시간축 계약·코디네이터·부트스트랩·브리지·VLA client를 Unity 참조 어셈블리 기반 Roslyn 검사로 컴파일 확인했다.

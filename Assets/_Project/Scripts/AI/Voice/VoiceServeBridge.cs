@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Gameplay;
+using AI.Maps;
 using Scripts;
 using Scripts.ServeMode.Demo;
 using Unity.AI.Navigation;
@@ -109,6 +110,7 @@ namespace AI.Voice
         private bool _cycleRunning;
         private bool _batchRunning;    // 연속 서빙 진행 중 — 개별 사이클 사이의 빈틈을 메운다
         private bool _cancelRequested; // 협조적 취소 플래그 — 걷기 루프와 각 단계가 스스로 확인한다
+        private MapsVlaServeCoordinator _mapsVlaCoordinator;
 
         private void Awake()
         {
@@ -235,6 +237,23 @@ namespace AI.Voice
 
         private bool HandleServeIntent(string text)
         {
+            // Maps의 공식 서빙 경로는 현재 ServeMode X-VLA-FSM 코어에 위임한다.
+            // 이 분기가 활성화되면 아래의 레거시 직접 이동/전달 코루틴은 호출하지 않는다.
+            if (!_isServeMode)
+            {
+                MapsVlaServeCoordinator coordinator = GetMapsVlaServeCoordinator();
+                if (coordinator != null)
+                {
+                    return coordinator.TryHandleServeCommand(text);
+                }
+
+                Debug.LogError(
+                    "[VoiceServeBridge] Maps X-VLA 코디네이터가 없어 직접 전달 경로를 실행하지 않습니다.",
+                    this);
+                Say("사장님, 서빙 모델이 아직 준비되지 않았어요.");
+                return true;
+            }
+
             // 중복 발차 방지
             if (IsBusy())
             {
@@ -374,7 +393,8 @@ namespace AI.Voice
         /// <summary>단건 사이클이든 연속 서빙이든 지금 몸이 묶여 있으면 true.</summary>
         private bool IsBusy()
         {
-            return _cycleRunning || _batchRunning;
+            return _cycleRunning || _batchRunning ||
+                   GetMapsVlaServeCoordinator()?.IsBusy == true;
         }
 
         /// <summary>
@@ -385,6 +405,14 @@ namespace AI.Voice
         /// </summary>
         private bool HandleCancelIntent()
         {
+            MapsVlaServeCoordinator mapsCoordinator = GetMapsVlaServeCoordinator();
+            if (mapsCoordinator != null && mapsCoordinator.IsBusy)
+            {
+                mapsCoordinator.RequestCancel();
+                Say("네, 멈출게요! 트레이는 들고 있을게요.");
+                return true;
+            }
+
             if (!IsBusy())
             {
                 Say("지금 하는 일 없어요, 사장님!");
@@ -399,6 +427,16 @@ namespace AI.Voice
                 : "네, 멈출게요!");
             Debug.Log("[VoiceServeBridge] 중단 요청 접수");
             return true;
+        }
+
+        private MapsVlaServeCoordinator GetMapsVlaServeCoordinator()
+        {
+            if (_mapsVlaCoordinator == null)
+            {
+                _mapsVlaCoordinator = GetComponent<MapsVlaServeCoordinator>();
+            }
+
+            return _mapsVlaCoordinator;
         }
 
         /// <summary>

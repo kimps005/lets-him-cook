@@ -2,7 +2,10 @@ using System.Collections;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Scripts;
+using Scripts.ServeMode;
+using Scripts.VLA;
 using AI;
+using AI.Maps;
 using AI.Voice;
 
 /// <summary>
@@ -78,24 +81,52 @@ public class MapsVoiceServeBootstrap : MonoBehaviour
 
         // 3. 음성 리그 부착
         yield return null;
-        TryLoadVoiceRig();
+        TryLoadVoiceRig(aiMovement, mat);
 
         Debug.Log("[MapsVoiceServeBootstrap] 준비 완료 — V키로 음성 명령 가능");
         Destroy(gameObject);
     }
 
-    private void TryLoadVoiceRig()
+    private void TryLoadVoiceRig(AI_Movement aiMovement, ServingMat mat)
     {
         // Resources 폴더에서 로드
         var prefab = Resources.Load<GameObject>("Prefabs/AI/AiVoiceRig");
         if (prefab != null)
         {
-            Instantiate(prefab).name = "AiVoiceRig (Maps)";
-            Debug.Log("[MapsVoiceServeBootstrap] 음성 리그 부착 완료");
+            GameObject instance = Instantiate(prefab);
+            instance.name = "AiVoiceRig (Maps)";
+
+            // 음성 프리팹은 STT/TTS 전용으로 유지하고, MAPS에서만 VLA/FSM/NavMesh
+            // 컴포넌트를 런타임 조립한다. 이 방식으로 VoiceSandbox의 음성 검증 구성을
+            // 바꾸지 않으면서 Maps 씬에 현재 ServeMode 평가 코어를 이식한다.
+            AiVoiceRig voiceRig = instance.GetComponent<AiVoiceRig>();
+            VlaInferenceClient client = GetOrAdd<VlaInferenceClient>(instance);
+            VlaInferenceFSMInstructionBridge fsmBridge =
+                GetOrAdd<VlaInferenceFSMInstructionBridge>(instance);
+            TeleopEvalHallNavMeshAssist navMeshAssist =
+                GetOrAdd<TeleopEvalHallNavMeshAssist>(instance);
+            MapsVlaServeCoordinator coordinator =
+                GetOrAdd<MapsVlaServeCoordinator>(instance);
+            coordinator.Configure(
+                aiMovement,
+                mat,
+                voiceRig,
+                client,
+                fsmBridge,
+                navMeshAssist);
+
+            Debug.Log(
+                "[MapsVoiceServeBootstrap] 음성 리그 + X-VLA-FSM + 홀 NavMesh 보조기 부착 완료");
             return;
         }
 
         Debug.LogError("[MapsVoiceServeBootstrap] AiVoiceRig 프리팹을 찾을 수 없습니다. " +
                        "Assets/Resources/Prefabs/AI/ 폴더에 있는지 확인하세요.");
+    }
+
+    private static T GetOrAdd<T>(GameObject target) where T : Component
+    {
+        T component = target.GetComponent<T>();
+        return component != null ? component : target.AddComponent<T>();
     }
 }

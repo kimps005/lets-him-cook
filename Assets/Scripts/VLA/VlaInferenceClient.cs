@@ -235,6 +235,27 @@ namespace Scripts.VLA
             return true;
         }
 
+        /// <summary>
+        /// 씬 프리팹을 런타임에 조립하는 MAPS 경로가 현재 AI 직원과 관측 카메라를 연결한다.
+        /// Start 이전에만 허용해 ServeMode 평가에서 인스펙터 배선 계약이 바뀌지 않도록 한다.
+        /// </summary>
+        /// <param name="movement">VLA 행동을 적용할 AI 직원 이동기.</param>
+        /// <param name="observationCamera">학습 규격 프레임을 캡처할 AICamera.</param>
+        /// <returns>배선에 성공하면 true, 이미 실행 중이거나 참조가 비어 있으면 false.</returns>
+        public bool ConfigureRuntimeBindings(
+            AI_Movement movement,
+            UnityEngine.Camera observationCamera)
+        {
+            if (IsRunning || movement == null || observationCamera == null)
+            {
+                return false;
+            }
+
+            _movement = movement;
+            _observationCamera = observationCamera;
+            return true;
+        }
+
         // ─── 통신 ───
         private ClientWebSocket _socket;
         private CancellationTokenSource _cancellation;

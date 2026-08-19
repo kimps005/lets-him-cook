@@ -28,6 +28,20 @@ from FSM_task_contract import parse_fsm_task
 
 
 MODEL_FAMILY_NAME = "X-VLA-FSM"
+BASELINE_CHECKPOINT = "lerobot/xvla-base"
+
+
+def is_supported_checkpoint(checkpoint: str) -> bool:
+    """FSM 서버에서 허용할 checkpoint 이름인지 검증한다.
+
+    학습된 FSM checkpoint는 이름에 ``FSM``을 포함해야 한다는 기존 안전장치를
+    유지한다. 다만 학습 전후 비교의 비학습 기준선은 원본
+    ``lerobot/xvla-base`` 자체이므로, 이 정확한 ID만 예외적으로 허용한다.
+    추측성 이름이나 다른 legacy checkpoint를 허용하지 않아 실험 조건이
+    조용히 바뀌는 것을 막는다.
+    """
+    normalized = str(checkpoint or "").strip().lower()
+    return normalized == BASELINE_CHECKPOINT or "fsm" in normalized
 
 
 def create_app(policy, preprocessor, postprocessor, device: str) -> FastAPI:
@@ -143,8 +157,18 @@ def main(argv=None) -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
-    if "fsm" not in args.checkpoint.lower():
-        raise SystemExit("FSM 추론 체크포인트 이름에는 FSM이 포함되어야 합니다.")
+    if not is_supported_checkpoint(args.checkpoint):
+        raise SystemExit(
+            "FSM 추론 체크포인트는 이름에 FSM이 포함되어야 하거나 "
+            f"비학습 기준선 {BASELINE_CHECKPOINT!r}이어야 합니다."
+        )
+
+    checkpoint_kind = (
+        "untrained_base"
+        if args.checkpoint.strip().lower() == BASELINE_CHECKPOINT
+        else "fsm_finetuned"
+    )
+    print(f"[serve_xvla_FSM] checkpoint_kind={checkpoint_kind}")
 
     policy, preprocessor, postprocessor = legacy.load_policy(
         args.checkpoint, args.device

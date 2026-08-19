@@ -40,25 +40,36 @@
 
 ### 3.2 비학습 기준 모델
 
-기준 모델은 `lerobot/xvla-base`의 **학습되지 않은 원본 가중치**를 사용하되, 학습 모델과 동일한 FSM 실행 계약을 만족해야 한다.
+기준 모델은 `lerobot/xvla-base`의 **학습되지 않은 원본 가중치**를 사용한다. 현재 공통 `load_policy`가 이 모델을 로드하고 동일한 5채널 Unity 어댑터를 적용할 수 있으므로, 별도의 임의 FSM 이름을 붙인 checkpoint를 만들 필요가 없다.
 
-현재 `serve_xvla_FSM.py`는 checkpoint 문자열에 `FSM`이 없으면 실행을 거부한다. 따라서 팀원이 다음처럼 원본 모델을 그대로 직접 실행해서는 안 된다.
+현재 `serve_xvla_FSM.py`에는 학습된 FSM checkpoint 오사용을 막기 위한 이름 가드가 있다. 이 가드는 학습 모델에는 유지하되, 정확히 `lerobot/xvla-base`인 비학습 기준선은 허용하도록 수정되어야 한다. 수정된 서버에서는 다음 명령을 사용한다.
 
 ```powershell
-python vla_server/serve_xvla_FSM.py --checkpoint lerobot/xvla-base --port 8766
+python vla_server/serve_xvla_FSM.py `
+  --checkpoint "lerobot/xvla-base" `
+  --device cuda `
+  --port 8766
 ```
 
-비학습 기준 모델은 다음 조건을 만족하는 FSM 호환 패키지/체크포인트를 먼저 확정해야 한다.
+`lerobot/xvla-base`를 legacy 서버 `serve_xvla.py`/8765에서 실행하지 않는다. 비학습 모델도 학습 모델과 같은 `serve_xvla_FSM.py`/8766 경로를 사용해야 한다. 서버 시작 로그에는 `checkpoint_kind=untrained_base`가 출력되어야 한다.
+
+비학습 기준 모델의 공정성 조건은 다음과 같다.
 
 - 원본 X-VLA base 가중치를 추가 학습하지 않았을 것
 - 학습 모델과 동일한 observation processor와 action adapter를 사용할 것
 - 동일한 5채널 action schema와 FSM `TASK_STAGE` instruction contract를 사용할 것
 - 서버가 요구하는 모델 설정과 checkpoint 로딩 구조를 만족할 것
-- checkpoint ID 또는 로컬 경로를 실험 기록에 명시할 것
+- 정확한 checkpoint ID `lerobot/xvla-base`와 revision을 실험 기록에 명시할 것
 
-예를 들어 `TeamMechu/xvla-FSM-base-untrained`와 같은 별도 FSM 호환 패키지를 사용할 수 있지만, 실제 ID는 팀에서 준비한 값을 확정해 기록해야 한다. 단순히 이름에 `FSM`만 붙이는 것은 충분하지 않다. 전처리기, action 순서, 모델 설정이 학습 모델과 다르면 비교가 무효다.
+네트워크가 차단된 환경에서 이미 Hugging Face cache가 준비되어 있다면 다음처럼 오프라인 로딩을 사용할 수 있다. cache가 없는 컴퓨터에서 이 옵션을 켜면 실패하므로, 먼저 `lerobot/xvla-base`를 정상 다운로드해야 한다.
 
-`lerobot/xvla-base`를 legacy 서버 `serve_xvla.py`와 8765 포트에서 실행하는 것도 공식 비교에 사용하지 않는다. 이는 서버 구현과 instruction contract가 달라지는 별도의 실험이다. FSM 호환 비학습 기준 모델이 아직 준비되지 않았다면, 100회 실행을 시작하지 말고 먼저 기준 모델 패키징을 확정한다.
+```powershell
+$env:HF_HUB_OFFLINE = "1"
+python vla_server/serve_xvla_FSM.py `
+  --checkpoint "lerobot/xvla-base" `
+  --device cuda `
+  --port 8766
+```
 
 ## 4. 현재 평가 파이프라인
 

@@ -334,7 +334,12 @@ namespace Scripts.ServeMode.Demo
         /// — F9 루프는 StartDemo가, 리허설 배치는 StartBatch가 부른다. 리허설 경로가 이것을 건너뛰어
         /// _movement 널 참조로 죽은 실측(2026-08-03)이 이 메서드를 공용으로 분리한 이유다.
         /// </summary>
-        public bool EnsureReady()
+        /// <param name="alignRigToStart">
+        /// 시작 시 리그를 배선대 앞 대기 지점으로 정렬할지 여부다.
+        /// 기존 데모·리허설 호출은 기본값 true를 사용하고, 음성 서빙 경로는
+        /// 현재 위치에서 이동을 시작하기 위해 false를 전달한다.
+        /// </param>
+        public bool EnsureReady(bool alignRigToStart = true)
         {
             if (!TryValidateSetup(out string error))
             {
@@ -342,14 +347,25 @@ namespace Scripts.ServeMode.Demo
                 return false;
             }
 
-            // 리그를 배선대 앞 대기 지점으로 정렬 (2026-08-05 씬 실측: TeleopWorkerRig는 주방
-            // 안쪽 (24.5, 23.3)에서 시작한다). 대기 지점은 러너의 시작 규약과 같은 곳이라
-            // 시작 분포가 사이클과 일치하고, 여기서 복구용 홈 자세도 캡처한다.
-            // (영역 비용 전환 이후로는 주방도 걷기 영역이라 "메시 밖 시작"을 피하려는 조치는 아니다.)
-            Vector3 home = ResolveMatStand();
-            TeleportRig(home, _movement.transform.rotation);
-            _homePosition = home;
-            _homeRotation = _movement.transform.rotation;
+            if (alignRigToStart)
+            {
+                // 기존 데모·리허설 경로는 배선대 앞 대기 지점에서 시작한다.
+                // TeleopWorkerRig가 주방 안쪽에서 시작하는 씬 배치에서도 평가 규약과
+                // 동일한 출발점을 보장하고, 해당 위치를 복구용 홈 포즈로 저장한다.
+                Vector3 home = ResolveMatStand();
+                TeleportRig(home, _movement.transform.rotation);
+                _homePosition = home;
+                _homeRotation = _movement.transform.rotation;
+            }
+            else
+            {
+                // 음성 서빙 경로는 VoiceRigLauncher가 이미 초기 배치를 완료했으므로
+                // 현재 위치를 유지한다. 다만 이동 실패 시 복구할 기준 자세는 동일하게
+                // 캡처해 기존 복구 파이프라인을 그대로 사용할 수 있게 한다.
+                _homePosition = _movement.transform.position;
+                _homeRotation = _movement.transform.rotation;
+            }
+
             _homePoseCaptured = true;
 
             EnsureNavMeshBaked();

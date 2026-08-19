@@ -1,6 +1,6 @@
 using System;
 
-namespace AI.Maps
+namespace AI.Teleop.Core.Maps
 {
     /// <summary>
     /// MAPS 음성 서빙에서 사용하는 X-VLA 단계별 타임아웃·청크 계약이다.

@@ -1,5 +1,5 @@
 using NUnit.Framework;
-using AI.Maps;
+using AI.Teleop.Core.Maps;
 
 namespace AI.Teleop.Tests
 {

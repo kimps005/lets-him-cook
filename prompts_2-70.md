@@ -4026,3 +4026,21 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - 고객 `2.5m` interact 게이트는 이동·회전·pitch를 막지 않고 interact만 제한하도록 구성했다.
   - `MapsVoiceServeBootstrap`이 STT/TTS 프리팹에 VLA client·FSM bridge·ServeMode NavMesh 보조기·코디네이터를 런타임 조립하고, ServeMode 씬 에셋은 변경하지 않았다.
   - Unity 프로젝트 잠금으로 EditMode 테스트 XML 실행은 완료하지 못했으나, 시간축 계약·코디네이터·부트스트랩·브리지·VLA client를 Unity 참조 어셈블리 기반 Roslyn 검사로 컴파일 확인했다.
+
+### 🕒 [2026-08-19 19:48] - MAPS 음성 통합 컴파일 오류 수정
+
+- **변경 목적**: `ai-voice-serve` 병합 후 MAPS X-VLA-FSM 통합 코드에서 발생한 Unity Safe Mode 진입 원인인 어셈블리 참조 누락과 `EnsureReady` named argument 불일치를 해결한다.
+- **수정/추가된 파일**:
+  - [DemoServeDirector.cs](file:///C:/mainproject/Assets/Scripts/ServeMode/Demo/DemoServeDirector.cs) (수정)
+  - [MapsVlaServeCoordinator.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Maps/MapsVlaServeCoordinator.cs) (수정)
+  - [MapsVlaPhaseScheduleTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/MapsVlaPhaseScheduleTests.cs) (수정)
+  - [MapsVlaPhaseSchedule.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/Maps/MapsVlaPhaseSchedule.cs) (이동·네임스페이스 수정)
+  - [MapsVlaPhaseSchedule.cs.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/Maps/MapsVlaPhaseSchedule.cs.meta) (이동, 기존 GUID 유지)
+  - [Maps.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/Maps.meta) (신규 폴더 메타데이터)
+  - [prompts_2-70.md](file:///C:/mainproject/prompts_2-70.md) (작업 이력 append)
+- **세부 변경점**:
+  - 순수 시간 계약인 `MapsVlaPhaseSchedule`을 기존 `AI.Teleop.Core` 어셈블리 하위로 이동해 `AI.Teleop.Tests`가 이미 보유한 참조를 재사용했다. 런타임 의존성이 많은 `MapsVlaServeCoordinator`까지 새 asmdef에 묶는 구조는 피했다.
+  - `MapsVlaServeCoordinator`와 `MapsVlaPhaseScheduleTests`의 네임스페이스 참조를 `AI.Teleop.Core.Maps`로 갱신했다.
+  - `DemoServeDirector.EnsureReady(bool alignRigToStart = true)`를 도입해 기존 호출은 배선대 정렬을 유지하고, 음성 경로의 `false` 호출은 현재 위치를 유지하면서 복구용 홈 포즈만 캡처하도록 했다.
+  - `git diff --check`를 통과했고, Unity 6 Roslyn 응답 파일 기반 임시 컴파일에서 `AI.Teleop.Core`, `Assembly-CSharp`, `AI.Teleop.Tests` 전체가 `EXIT_CODE=0`으로 통과했다. 순수 계약 클래스의 픽업·서빙 청크 경계값도 검증했다.
+  - 현재 실행 중인 Unity 프로세스의 `Library/ScriptAssemblies` 산출물은 수정 전 타임스탬프이므로 실제 에디터 도메인 리로드 및 Unity Test Runner 실행 결과는 Unity 재임포트 후 별도 확인이 필요하다.

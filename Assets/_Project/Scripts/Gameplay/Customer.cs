@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Data;
 using UnityEngine;
@@ -46,10 +46,10 @@ namespace Gameplay
 
         [Header("먹튀 (경보기 있는 씬 전용)")]
         [Tooltip("먹튀가 시작되는 일차 — 이전 일차에는 절대 발생하지 않는다")]
-        [SerializeField] private int _dineDashMinDay = 4;
+        [SerializeField] private int _dineDashMinDay = 1;
 
         [Tooltip("식사 완료 시 먹튀를 시도할 확률(0~1)")]
-        [SerializeField] private float _dineDashChance = 0.1f;
+        [SerializeField] private float _dineDashChance = 1.0f;
 
         [Tooltip("먹튀 도주 속도 배율 (1 = 일반 손님과 동일)")]
         [SerializeField] private float _dineDashSpeedMultiplier = 1f;

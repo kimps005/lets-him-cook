@@ -879,3 +879,44 @@
   - 트레이 조준 완료 판정을 화면 중앙 oracle → **시선 안정(settle) 감지**로 교체: 창 0.5초 동안 pitch/yaw 이탈 1.5° 미만이면 전이. 게임 좌표 무참조 — 판정 주체가 VLA 행동뿐.
   - VLM 판독 신뢰화: 시선 안정 시에만 요청(스윙 중 캡처가 오독 원인), **2회 연속 동일 번호 합의제**, 모니터 pitch 상한 45→40°(숫자 잘림 방지, 40 정독 실측).
   - 클램프 대역 학습 실측 반영: 트레이 단계 [−34, +45]. yaw 대역 ±12°(시작 정면 기준).
+
+## 📌 11단계: Maps 음성 파이프라인 연결 장애 대응 (STT/TTS 미기동 + Qwen 콜드 스타트 타임아웃)
+
+- **사용자 지시 프롬프트**: "Maps 씬에서 SttStreamClient/TtsStreamClient가 'Unable to connect to the remote server'를 뱉는다. 로컬 8767/8768이 LISTEN 상태가 아니다. 원인 점검해달라." 이후 STT/TTS 복구 후 재보고: "음성명령을 이해하지 못했어요 라고 하네 뭐 문제야? 어제까진 잘 됐는데 병합하고나서 이러네" (2026-08-20)
+- **기술적 해결책 및 ADR**:
+  - **1차 증상 (STT/TTS 미연결)**: `netstat` 확인 결과 8767·8768 모두 미기동 — 코드·의존성 문제가 아니라 이번 세션에서 `vla_server/stt_service.py`·`vla_server/tts_service.py`를 아예 띄우지 않은 상태였음. 두 서버를 백그라운드로 기동 후 `/health` 200 확인, `SttStreamClient.EnsureConnectedAsync`가 요청 시점에 자동 재연결하는 구조라 Unity 측 코드 수정은 불필요했음.
+  - **2차 증상 (VLM 작업 계획 실패, "Account API..." + "A task was canceled")**: 원인은 오늘 이진영님이 병합한 커밋(91d60030, "stt/tts 모델 병합 수정 필요")에서 신규 도입된 `QwenVoiceTaskPlanner`. 어제까지는 `VoiceServeBridge`가 문자열 키워드로 직접 처리해 Qwen 호출이 없었지만, 병합 후에는 모든 STT 텍스트가 먼저 Modal Qwen(`teamechu--qwen-vlm-serve`)에 HTTP로 작업 계획을 요청하게 바뀜. 그런데 타임아웃이 20초([QwenVoiceTaskPlanner.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenVoiceTaskPlanner.cs):22)인 반면, Modal은 10분 유휴 시 컨테이너를 내려 콜드 스타트가 실측 266~284초 걸린다([[voice-pipeline-status]] 메모 기록치와 일치, `curl`로 15초 무응답 재확인). 20초 타임아웃이 콜드 스타트 도중 무조건 `TaskCanceledException`으로 끊겨 "음성 명령을 이해하지 못했어요" 폴백으로 이어진 것 — 병합 자체의 버그가 아니라 신규 경로가 기존에 없던 Qwen 콜드 스타트 노출면을 새로 만든 것.
+  - **수정 방향 확인**: 사용자에게 (a) 씬 로드 시 워밍업 선요청, (b) 타임아웃만 상향, (c) 둘 다 중 선택을 물었고, 사용자가 "내가 원래 했던 방식대로"를 요청 — `SttStreamClient`/`TtsStreamClient`에 이미 있는 `Start() → _ = WarmupAsync()`(실패해도 무해, 첫 실제 요청이 재시도) 패턴을 가리킨 것으로 확인하고 동일 패턴을 적용. 실제 명령용 20초 타임아웃은 그대로 두고, 워밍업 전용 `_warmupTimeoutSeconds`(300초)를 별도로 두어 콜드 스타트를 흡수.
+
+### 🕒 [2026-08-20 13:09] - QwenVoiceTaskPlanner에 씬 로드 워밍업 추가 (Modal 콜드 스타트 흡수)
+- **변경 목적**: Maps 씬 로드 시 Qwen 엔드포인트를 미리 깨워, 사용자의 첫 실제 음성 명령이 20초 타임아웃 안에 콜드 스타트(266~284초)와 충돌하지 않게 함.
+- **수정/추가된 파일**: [QwenVoiceTaskPlanner.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenVoiceTaskPlanner.cs) (수정)
+- **세부 변경점**:
+  - `_warmupTimeoutSeconds`(300초) 필드 추가 — 실제 명령용 `_timeoutSeconds`(20초)와 분리.
+  - `Start()`에서 `_ = WarmupAsync()` 호출 — `SttStreamClient`·`TtsStreamClient`와 동일한 비차단 선요청 패턴.
+  - `WarmupAsync()`는 `_inFlight` 가드를 공유해 실제 `Plan()` 요청과 겹치지 않게 하고, 최소 페이로드("ping", max_tokens=1)로 `/chat/completions`를 호출해 컨테이너만 깨움. 실패는 치명적이지 않아 경고 로그만 남기고 첫 실제 명령이 재시도.
+  - Modal Qwen 엔드포인트에 실제 워밍업 요청을 보내 정상 응답(`choices[0].message.content` 수신) 확인.
+
+### 🕒 [2026-08-20 13:16] - QwenVoiceTaskPlanner 시스템 프롬프트에 이동·호출·치우기 작업 종류 추가
+- **변경 목적**: 워밍업 적용 후에도 "배선대 앞으로" 같은 이동 전용 명령이 실행되지 않고 대화로만 응답("배선대 앞으로 가겠습니다"라 말만 하고 안 움직임)하는 재보고 접수. 원인 규명: `AI.Teleop.Core.VoiceCommandKind` enum과 [VoiceServeBridge.TryHandleTaskPlan](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs)에는 `MoveToServingMat`·`ComeToPlayer`·`Clean`이 이미 구현·배선되어 있었지만, `QwenVoiceTaskPlanner`의 시스템 프롬프트가 `serve/collect_and_return_tray/cancel/status/none` 다섯 개만 Qwen에 알려주고 있어 이동류 발화가 전부 `task=none`으로 떨어져 일반 대화(`QwenDialogueClient`)로 새고 있었음 — 오늘 병합(91d60030)에서 시스템 프롬프트 마이그레이션이 누락된 것으로 판단. 실기동 로그(`task=None, initialStage=NONE`)로 확인.
+- **수정/추가된 파일**: [QwenVoiceTaskPlanner.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenVoiceTaskPlanner.cs) (수정)
+- **세부 변경점**:
+  - 허용 task 목록에 `move_to_serving_mat`·`come_to_player`·`clean` 추가(코드 쪽 `VoiceTaskPlan.TryMapTask`·`ValidateTaskContract`는 이미 이 세 값을 지원했으므로 시스템 프롬프트만 따라잡음).
+  - 각 task의 판별 기준을 `VoiceServeBridge`의 기존 키워드 집합(`MOVE_ONLY_KEYWORDS`/`COME_KEYWORDS`/`CLEAN_KEYWORDS`)에서 그대로 가져와 프롬프트 문구로 명시 — 브리지가 이미 검증한 분류 경계를 재사용해 새 오분류 리스크를 줄임.
+  - initialStage 규칙(NONE)은 기존 cancel/status/none과 동일하게 묶음, 코드 쪽 검증 로직(`ValidateTaskContract`)은 변경 없음(이미 이 세 케이스를 포괄하고 있었음).
+
+### 🕒 [2026-08-20 13:18] - 서빙 명령을 X-VLA-FSM 코디네이터에서 어제까지의 스크립트 경로로 임시 복귀
+- **변경 목적**: 사용자 재확인 — "원랜 다 됐는데 왜 갑자기 안되는 거야? 내가 어제 했던대로 되면 좋겠는데". 점검 결과 "서빙해줘" 명령은 오늘 병합(91d60030)에서 실행 주체가 어제까지의 스크립트 걷기·전달 코루틴(`RunMapsServeCycle`, 2026-08-19 실기동 확인)에서 신규 `MapsVlaServeCoordinator`(X-VLA-FSM 신경망 모델)로 완전히 바뀌어 있었음 — 커밋 메시지 자체가 "stt/tts 모델 병합 수정 필요"라 미완성 상태로 판단, 사용자에게 (a) 임시 복귀 (b) 새 파이프라인 유지 (c) 직접 테스트 후 결정 중 선택을 물었으나 응답 없이 진행되어, 사용자가 이미 명시한 "어제 했던대로"를 그대로 반영.
+- **수정/추가된 파일**: [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (수정)
+- **세부 변경점**:
+  - `USE_VLA_SERVE_COORDINATOR = false` 상수 추가 — `HandleServeIntent`와 `TryHandleTaskPlan`의 Serve/CollectAndReturnTray 분기 두 곳에서 `!_isServeMode` 단독 조건에 `&& USE_VLA_SERVE_COORDINATOR`를 덧붙여 코디네이터 호출을 막고 기존 레거시 분기(주문 번호 대조 → `LaunchCycleAfterSpeech` → `RunMapsServeCycle`)로 떨어지게 함.
+  - `MapsVlaServeCoordinator`·`TeleopEvalVlmFsmDriver` 등 이진영님의 신규 코드는 전혀 삭제·수정하지 않음 — 상수 하나만 true로 되돌리면 즉시 재활성화됨(위치는 코드 내 주석에 명시).
+  - `collect_and_return_tray` 작업(신규 개념 — 어제는 없던 수거 FSM 음성 트리거)도 같은 상수를 공유하므로 함께 레거시 경로(`TryHandleTranscript` 키워드 매칭 → `HasCleanIntent`)로 폴백됨. 이동/호출/치우기/현황/중단은 원래도 이 상수와 무관하게 레거시 경로였으므로 영향 없음.
+- **사용자 확인**: 위 수정으로 서빙 명령 재테스트 통과. 이어서 "저 회색 박스 UI 안보이게 해줘" 요청(플레이 화면에 `QwenVlmFsmClient`의 디버그 오버레이 — 판정/단계/C·R·U 카운터 — 가 겹쳐 보임).
+
+### 🕒 [2026-08-20 13:24] - Maps 플레이 화면에서 QVLM FSM 디버그 오버레이 숨김
+- **변경 목적**: `QwenVlmFsmClient`(이진영님 소유, ServeMode 데모 디버깅용) 오버레이가 Maps 실제 플레이 화면에도 그대로 떠서 사용자 요청으로 제거.
+- **수정/추가된 파일**: [MapsVoiceServeBootstrap.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/MapsVoiceServeBootstrap.cs) (수정)
+- **세부 변경점**:
+  - `QwenVlmFsmClient`는 `_showOverlay`([QwenVlmFsmClient.cs:94](file:///C:/mainproject/Assets/Scripts/VLA/QwenVlmFsmClient.cs)) 기본값 true인 private 필드로 오버레이를 제어함. 이 컴포넌트 자체는 이진영님 소유라 [[never-modify-existing-code]] 원칙에 따라 직접 수정하지 않고, Maps 전용 런타임 부착 지점(`TryLoadVoiceRig`)에서 리플렉션으로 이 인스턴스만 끔.
+  - `SetPrivateField` 헬퍼 추가(범용 private 필드 설정 리플렉션 래퍼) — ServeMode 데모 씬의 인스펙터 토글(true 기본값)은 그대로 유지되어 이진영님의 디버깅 워크플로에는 영향 없음.

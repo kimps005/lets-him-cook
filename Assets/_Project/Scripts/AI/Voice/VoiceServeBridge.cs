@@ -64,6 +64,11 @@ namespace AI.Voice
         // "다"는 "가져다"에도 들어 있어 단독으로 쓰면 오탐이므로 구절로 제한한다.
         private static readonly string[] BATCH_KEYWORDS = { "전부", "모두", "다 서빙" };
         private static readonly Regex ORDER_NUMBER = new Regex(@"(\d+)\s*번");
+        // 2026-08-20: X-VLA-FSM 서빙 경로(MapsVlaServeCoordinator)가 아직 미완성 상태라
+        // (병합 커밋 91d60030 "stt/tts 모델 병합 수정 필요") 사용자 요청으로 어제까지
+        // 실기동 검증된 스크립트 걷기·전달 경로로 임시 전환한다. 코디네이터가 준비되면
+        // 이 상수만 true로 되돌리면 된다 — 아래 두 분기(HandleServeIntent·TryHandleTaskPlan)만 참조한다.
+        private const bool USE_VLA_SERVE_COORDINATOR = false;
         // 현황 보고에서 한 번에 읽어 줄 최대 건수 — 넘으면 TTS가 길어져 체감이 나빠진다
         private const int STATUS_SPEAK_LIMIT = 3;
         // 플레이어 위치를 NavMesh 위로 스냅할 때 허용 반경(m) — BuildNavMeshWaypoints와 동일 기준
@@ -251,7 +256,7 @@ namespace AI.Voice
             {
                 case VoiceCommandKind.Serve:
                 case VoiceCommandKind.CollectAndReturnTray:
-                    if (!_isServeMode)
+                    if (!_isServeMode && USE_VLA_SERVE_COORDINATOR)
                     {
                         MapsVlaServeCoordinator coordinator = GetMapsVlaServeCoordinator();
                         if (coordinator != null)
@@ -287,7 +292,7 @@ namespace AI.Voice
         {
             // Maps의 공식 서빙 경로는 현재 ServeMode X-VLA-FSM 코어에 위임한다.
             // 이 분기가 활성화되면 아래의 레거시 직접 이동/전달 코루틴은 호출하지 않는다.
-            if (!_isServeMode)
+            if (!_isServeMode && USE_VLA_SERVE_COORDINATOR)
             {
                 MapsVlaServeCoordinator coordinator = GetMapsVlaServeCoordinator();
                 if (coordinator != null)

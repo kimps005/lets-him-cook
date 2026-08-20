@@ -109,6 +109,9 @@ public class MapsVoiceServeBootstrap : MonoBehaviour
                 GetOrAdd<QwenVoiceTaskPlanner>(instance);
             QwenVlmFsmClient visualVlm =
                 GetOrAdd<QwenVlmFsmClient>(instance);
+            // Maps는 플레이 화면이라 디버그 오버레이(판정/단계/카운터 회색 박스)가 방해된다 —
+            // ServeMode 데모용 인스펙터 토글은 그대로 두고 Maps 인스턴스에서만 꺼둔다(사용자 요청, 2026-08-20).
+            SetPrivateField(visualVlm, "_showOverlay", false);
             TeleopEvalVlmFsmDriver vlmFsmDriver =
                 GetOrAdd<TeleopEvalVlmFsmDriver>(instance);
             vlmFsmDriver.Configure(
@@ -143,5 +146,13 @@ public class MapsVoiceServeBootstrap : MonoBehaviour
     {
         T component = target.GetComponent<T>();
         return component != null ? component : target.AddComponent<T>();
+    }
+
+    /// <summary>다른 팀원 소유 컴포넌트의 private 필드를 무수정으로 조정하기 위한 리플렉션 헬퍼.</summary>
+    private static void SetPrivateField(object target, string fieldName, object value)
+    {
+        var field = target.GetType().GetField(fieldName,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        field?.SetValue(target, value);
     }
 }

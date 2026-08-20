@@ -32,6 +32,7 @@ namespace AI.Maps
         public const float PICKUP_STOP_DISTANCE_METERS = 2f;
         public const float PICKUP_TARGET_RANGE_METERS = 3f;
         public const float PICKUP_AIM_RAY_DISTANCE_METERS = 8f;
+        public const float COLLECTION_TIMEOUT_SECONDS = 60f;
 
         private const float ORDER_MEMORY_SETTLE_SECONDS = 0.4f;
 
@@ -41,6 +42,7 @@ namespace AI.Maps
         private VlaInferenceClient _client;
         private VlaInferenceFSMInstructionBridge _fsmBridge;
         private TeleopEvalHallNavMeshAssist _navMeshAssist;
+        private TeleopEvalVlmFsmDriver _vlmFsmDriver;
 
         private bool _cancelRequested;
         private Customer _targetCustomer;
@@ -68,7 +70,8 @@ namespace AI.Maps
             AiVoiceRig voiceRig,
             VlaInferenceClient client,
             VlaInferenceFSMInstructionBridge fsmBridge,
-            TeleopEvalHallNavMeshAssist navMeshAssist)
+            TeleopEvalHallNavMeshAssist navMeshAssist,
+            TeleopEvalVlmFsmDriver vlmFsmDriver = null)
         {
             _movement = movement;
             _servingMat = servingMat;
@@ -76,6 +79,7 @@ namespace AI.Maps
             _client = client;
             _fsmBridge = fsmBridge;
             _navMeshAssist = navMeshAssist;
+            _vlmFsmDriver = vlmFsmDriver;
 
             UnityEngine.Camera observationCamera = movement != null ? movement.AimCamera : null;
             if (_client != null && !_client.ConfigureRuntimeBindings(movement, observationCamera))
@@ -106,10 +110,87 @@ namespace AI.Maps
         }
 
         /// <summary>
+        /// text VLM 작업 계획을 검증한 뒤 해당 Maps FSM 실행 루틴으로 전달한다.
+        /// </summary>
+        public bool TryHandleTaskPlan(VoiceTaskPlan plan)
+        {
+            if (plan == null)
+            {
+                return false;
+            }
+
+            switch (plan.Task)
+            {
+                case VoiceCommandKind.Serve:
+                    if (plan.InitialStage != FirstPersonFSMTaskStateMachine.SERVE_PICKUP_SERVING_TRAY)
+                    {
+                        Speak("서빙 작업의 시작 단계를 이해하지 못했어요.");
+                        return true;
+                    }
+                    return TryHandleServePlan(plan);
+
+                case VoiceCommandKind.CollectAndReturnTray:
+                    return TryHandleCollectCommand(plan);
+
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// text VLM이 수거 작업을 선택한 경우, visual VLM·FSM·VLA 수거 루틴을 시작한다.
+        /// </summary>
+        private bool TryHandleCollectCommand(VoiceTaskPlan plan)
+        {
+            if (IsBusy)
+            {
+                Speak("지금 작업 중이에요, 사장님!");
+                return true;
+            }
+            if (plan.InitialStage != FirstPersonFSMTaskStateMachine.COLLECT_SEARCH_EMPTY_TRAY)
+            {
+                Speak("트레이 수거 작업의 시작 단계를 이해하지 못했어요.");
+                return true;
+            }
+            if (_movement == null || _client == null)
+            {
+                Speak("트레이 수거용 이동 모델이 아직 준비되지 않았어요.");
+                return true;
+            }
+            if (_vlmFsmDriver == null)
+            {
+                Speak("트레이 수거용 시각 모델이 아직 준비되지 않았어요.");
+                return true;
+            }
+            if (!_vlmFsmDriver.TryBeginCollection(out string error))
+            {
+                Debug.LogWarning("[MapsVlaServeCoordinator] 수거 FSM 시작 실패: " + error, this);
+                Speak("트레이 수거 모델이 아직 준비되지 않았어요.");
+                return true;
+            }
+
+            _cancelRequested = false;
+            IsBusy = true;
+            Speak("네, 빈 트레이를 찾아서 수거할게요!");
+            StartCoroutine(RunCollectCycle());
+            return true;
+        }
+
+        /// <summary>
         /// VoiceServeBridge가 판정한 서빙 명령을 한 번의 X-VLA 작업으로 시작한다.
         /// </summary>
         /// <returns>명령을 소비했으면 true. 일반 대화로 넘길 문장은 false.</returns>
         public bool TryHandleServeCommand(string text)
+        {
+            return TryStartServe(ParseOrderNumber(text), text);
+        }
+
+        private bool TryHandleServePlan(VoiceTaskPlan plan)
+        {
+            return TryStartServe(plan.OrderNumber, plan.SourceText);
+        }
+
+        private bool TryStartServe(int voiceNumber, string sourceText)
         {
             if (IsBusy)
             {
@@ -117,13 +198,12 @@ namespace AI.Maps
                 return true;
             }
 
-            if (HasBatchIntent(text))
+            if (HasBatchIntent(sourceText))
             {
                 Speak("연속 서빙은 한 번에 한 트레이씩 말해 주세요.");
                 return true;
             }
 
-            int voiceNumber = ParseOrderNumber(text);
             int trayNumber = ReadTrayNumberOnMat(out bool trayLoaded);
             if (trayNumber <= 0)
             {
@@ -169,6 +249,94 @@ namespace AI.Maps
         public void RequestCancel()
         {
             _cancelRequested = true;
+        }
+
+        private IEnumerator RunCollectCycle()
+        {
+            bool previousDebugSuppressed = _movement != null && _movement.DebugControlSuppressed;
+            bool succeeded = false;
+            string failureReason = string.Empty;
+
+            try
+            {
+                if (!ValidateRuntimeDependencies(out failureReason) || _vlmFsmDriver == null)
+                {
+                    yield break;
+                }
+
+                _movement.DebugControlSuppressed = true;
+                _client.ActionsSuspended = false;
+                _client.InteractionsSuspended = false;
+                _client.StartInference();
+
+                float startedAt = Time.unscaledTime;
+                while (Time.unscaledTime - startedAt < COLLECTION_TIMEOUT_SECONDS)
+                {
+                    if (_cancelRequested)
+                    {
+                        failureReason = "cancelled";
+                        yield break;
+                    }
+
+                    ServingTray heldTray = _movement.HeldItem != null
+                        ? _movement.HeldItem.GetComponent<ServingTray>()
+                        : null;
+                    bool heldTrayIsEmpty = heldTray != null && !heldTray.HasLoadedItems;
+                    _vlmFsmDriver.Tick(_movement.IsHoldingItem, heldTrayIsEmpty);
+
+                    if (_vlmFsmDriver.CollectionDone)
+                    {
+                        succeeded = true;
+                        break;
+                    }
+                    if (_vlmFsmDriver.HasFatalVlmError)
+                    {
+                        failureReason = "visual_vlm_error";
+                        yield break;
+                    }
+
+                    yield return null;
+                }
+
+                if (!succeeded && string.IsNullOrEmpty(failureReason))
+                {
+                    failureReason = "collect_timeout";
+                }
+            }
+            finally
+            {
+                _vlmFsmDriver?.EndRollout();
+                if (_client != null)
+                {
+                    _client.ActionsSuspended = false;
+                    _client.InteractionsSuspended = false;
+                    if (_client.IsRunning)
+                    {
+                        _client.StopInference();
+                    }
+                }
+                if (_movement != null)
+                {
+                    _movement.SetMoveInput(Vector2.zero);
+                    _movement.DebugControlSuppressed = previousDebugSuppressed;
+                }
+
+                if (succeeded)
+                {
+                    Speak("빈 트레이를 수거해서 반납했어요!");
+                }
+                else if (failureReason == "cancelled")
+                {
+                    Speak("네, 트레이 수거를 여기서 멈췄어요!");
+                }
+                else
+                {
+                    Speak("죄송해요, 트레이를 수거하지 못했어요.");
+                }
+
+                IsBusy = false;
+                _cancelRequested = false;
+            }
         }
 
         private IEnumerator RunServeCycle()

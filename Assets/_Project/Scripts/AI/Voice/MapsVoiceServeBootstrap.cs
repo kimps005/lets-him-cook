@@ -105,18 +105,33 @@ public class MapsVoiceServeBootstrap : MonoBehaviour
                 GetOrAdd<VlaInferenceFSMInstructionBridge>(instance);
             TeleopEvalHallNavMeshAssist navMeshAssist =
                 GetOrAdd<TeleopEvalHallNavMeshAssist>(instance);
+            QwenVoiceTaskPlanner taskPlanner =
+                GetOrAdd<QwenVoiceTaskPlanner>(instance);
+            QwenVlmFsmClient visualVlm =
+                GetOrAdd<QwenVlmFsmClient>(instance);
+            TeleopEvalVlmFsmDriver vlmFsmDriver =
+                GetOrAdd<TeleopEvalVlmFsmDriver>(instance);
+            vlmFsmDriver.Configure(
+                fsmBridge,
+                client,
+                visualVlm,
+                aiMovement != null ? aiMovement.AimCamera : null,
+                navMeshAssist);
             MapsVlaServeCoordinator coordinator =
                 GetOrAdd<MapsVlaServeCoordinator>(instance);
+            voiceRig.AttachTaskPlanner(taskPlanner);
             coordinator.Configure(
                 aiMovement,
                 mat,
                 voiceRig,
                 client,
                 fsmBridge,
-                navMeshAssist);
+                navMeshAssist,
+                vlmFsmDriver);
 
             Debug.Log(
-                "[MapsVoiceServeBootstrap] 음성 리그 + X-VLA-FSM + 홀 NavMesh 보조기 부착 완료");
+                "[MapsVoiceServeBootstrap] STT + text VLM planner + X-VLA-FSM + " +
+                "visual VLM + 홀 NavMesh 보조기 부착 완료");
             return;
         }
 

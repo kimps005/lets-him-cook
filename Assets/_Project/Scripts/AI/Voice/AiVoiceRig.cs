@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using AI.Teleop.Core;
 using UnityEngine;
 
 namespace AI.Voice
@@ -36,8 +37,10 @@ namespace AI.Voice
         private TtsStreamClient _tts;
         private TtsAudioPlayer _player;
         private VoiceFallbackPlayer _fallback;
-        private QwenDialogueClient _dialogue; // 선택적 — 없으면 STT는 이벤트 중계만 한다
-        private VoiceServeBridge _serveBridge; // 선택적 — 없으면 서빙 명령도 일반 대화로 흐른다
+        private QwenDialogueClient _dialogue; // 선택적 — 없으면 일반 대화만 비활성화한다
+        private QwenVoiceTaskPlanner _taskPlanner; // Maps 전용 — STT를 FSM 작업 계획으로 변환한다
+        private VoiceServeBridge _serveBridge; // 선택적 — 구조화 계획의 실행 라우터
+        private bool _taskPlannerSubscribed;
 
         // 틈새 필러 상태 — 맞장구가 끝났는데 응답 오디오가 아직 안 온 침묵 구간 감시
         private bool _awaitingReply;
@@ -51,8 +54,9 @@ namespace AI.Voice
             _tts = GetComponent<TtsStreamClient>();
             _player = GetComponent<TtsAudioPlayer>();
             _fallback = GetComponent<VoiceFallbackPlayer>();
-            _dialogue = GetComponent<QwenDialogueClient>(); // 없어도 정상 (대화 기능만 비활성)
-            _serveBridge = GetComponent<VoiceServeBridge>(); // 없어도 정상 (서빙 연동만 비활성)
+            _dialogue = GetComponent<QwenDialogueClient>();
+            _taskPlanner = GetComponent<QwenVoiceTaskPlanner>();
+            _serveBridge = GetComponent<VoiceServeBridge>();
 
             // 방어: 프리팹 구성이 깨졌으면 어떤 컴포넌트가 빠졌는지 즉시 알린다
             if (_mic == null || _stt == null || _tts == null || _player == null || _fallback == null)
@@ -85,6 +89,7 @@ namespace AI.Voice
                 _dialogue.OnReply += Speak;
                 _dialogue.OnError += HandleVoiceError;
             }
+            SubscribeTaskPlanner();
         }
 
         private void OnDisable()
@@ -104,6 +109,24 @@ namespace AI.Voice
                 _dialogue.OnReply -= Speak;
                 _dialogue.OnError -= HandleVoiceError;
             }
+            UnsubscribeTaskPlanner();
+        }
+
+        /// <summary>
+        /// Maps 부트스트랩이 런타임으로 조립한 text VLM planner를 연결한다.
+        /// 이미 활성화된 리그에도 즉시 이벤트를 배선한다.
+        /// </summary>
+        public void AttachTaskPlanner(QwenVoiceTaskPlanner taskPlanner)
+        {
+            if (_taskPlanner == taskPlanner)
+            {
+                SubscribeTaskPlanner();
+                return;
+            }
+
+            UnsubscribeTaskPlanner();
+            _taskPlanner = taskPlanner;
+            SubscribeTaskPlanner();
         }
 
         /// <summary>대사 1건을 TTS로 발화한다. 문장 단위로 스트리밍 재생된다.</summary>
@@ -159,7 +182,7 @@ namespace AI.Voice
             // 속도만큼(_ackDelaySeconds) 늦춰 기계적 즉답감을 없앤다 (템포 보정).
             // 진짜 응답 오디오는 같은 재생 큐의 뒤에 자연히 이어진다.
             StartCoroutine(PlayAckAfterDelay());
-            _awaitingReply = _dialogue != null; // 응답이 올 예정일 때만 틈새 감시
+            _awaitingReply = _dialogue != null || _taskPlanner != null;
             _gapSilenceSeconds = 0f;
             _gapFillersPlayed = 0;
             _stt.SendAudio(samples, sampleRate);
@@ -181,8 +204,16 @@ namespace AI.Voice
         {
             Debug.Log($"[AiVoiceRig] STT 인식: \"{text}\"");
             TranscriptReceived?.Invoke(text);
-            // 4단계 ② 서빙 브리지: 말·행동 병렬 발차. true면 브리지가 안내 발화까지
-            // 책임진 경우(보류·바쁨)라 Qwen 질의를 생략한다 — 모순 발화 방지
+            // Maps 공식 경로는 STT 텍스트를 먼저 VLM 작업 계획으로 변환한다.
+            // planner가 있으면 문자열 키워드 브리지를 직접 호출하지 않아 FSM이 유일한
+            // 작업 전이 권한을 갖는다.
+            if (_taskPlanner != null)
+            {
+                _taskPlanner.Plan(text);
+                return;
+            }
+
+            // planner가 없는 샌드박스·구버전 프리팹은 기존 브리지를 호환 경로로 유지한다.
             if (_serveBridge != null && _serveBridge.TryHandleTranscript(text))
             {
                 return;
@@ -192,6 +223,60 @@ namespace AI.Voice
             {
                 _dialogue.Ask(text);
             }
+        }
+
+        private void HandleTaskPlan(VoiceTaskPlan plan)
+        {
+            if (plan == null)
+            {
+                HandleTaskPlannerError("빈 작업 계획");
+                return;
+            }
+
+            if (_serveBridge != null && _serveBridge.TryHandleTaskPlan(plan))
+            {
+                return;
+            }
+
+            // 작업과 무관한 발화만 기존 페르소나 대화축으로 보낸다.
+            if (plan.Task == VoiceCommandKind.None && _dialogue != null)
+            {
+                _dialogue.Ask(plan.SourceText);
+                return;
+            }
+
+            HandleTaskPlannerError("작업 계획을 실행할 Maps 라우터가 없습니다.");
+        }
+
+        private void HandleTaskPlannerError(string reason)
+        {
+            _awaitingReply = false;
+            Debug.LogWarning($"[AiVoiceRig] VLM 작업 계획 오류: {reason}");
+            Speak("음성 명령을 이해하지 못했어요.");
+        }
+
+        private void SubscribeTaskPlanner()
+        {
+            if (_taskPlannerSubscribed || _taskPlanner == null || !isActiveAndEnabled)
+            {
+                return;
+            }
+
+            _taskPlanner.OnPlan += HandleTaskPlan;
+            _taskPlanner.OnError += HandleTaskPlannerError;
+            _taskPlannerSubscribed = true;
+        }
+
+        private void UnsubscribeTaskPlanner()
+        {
+            if (!_taskPlannerSubscribed || _taskPlanner == null)
+            {
+                return;
+            }
+
+            _taskPlanner.OnPlan -= HandleTaskPlan;
+            _taskPlanner.OnError -= HandleTaskPlannerError;
+            _taskPlannerSubscribed = false;
         }
 
         private void HandleVoiceError(string reason)

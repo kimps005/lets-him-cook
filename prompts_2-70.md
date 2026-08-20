@@ -4044,3 +4044,42 @@ A/B 시도 중 추론 클라이언트가 `IsRunning=true`인 채 22분 정지하
   - `DemoServeDirector.EnsureReady(bool alignRigToStart = true)`를 도입해 기존 호출은 배선대 정렬을 유지하고, 음성 경로의 `false` 호출은 현재 위치를 유지하면서 복구용 홈 포즈만 캡처하도록 했다.
   - `git diff --check`를 통과했고, Unity 6 Roslyn 응답 파일 기반 임시 컴파일에서 `AI.Teleop.Core`, `Assembly-CSharp`, `AI.Teleop.Tests` 전체가 `EXIT_CODE=0`으로 통과했다. 순수 계약 클래스의 픽업·서빙 청크 경계값도 검증했다.
   - 현재 실행 중인 Unity 프로세스의 `Library/ScriptAssemblies` 산출물은 수정 전 타임스탬프이므로 실제 에디터 도메인 리로드 및 Unity Test Runner 실행 결과는 Unity 재임포트 후 별도 확인이 필요하다.
+
+## 📌 10단계: STT → VLM Task Planner → FSM → VLA → TTS 음성 작업 파이프라인
+
+### 사용자 지시 프롬프트 원문
+
+> 해보자 일단 우리 구조가 stt -> vlm -> vla -> tts 이런 느낌이 되야해
+>
+> 플레이어가 음성으로 서빙해나 트레이 수거해 같은 명령을 내리면 이제 vlm이 그걸 듣고 fsm 단계를 정해주면 이제 그걸 vla가 움직이게 하자 서빙해라고 하면 이제 트레이 픽업 단계로 넘어가서 직원이 트레이 픽업부터 서빙까지 하게
+
+### 기술적 해결책 및 아키텍처 의사결정(ADR) 요약
+
+- STT transcript를 기존 문자열 키워드 브리지에 바로 연결하지 않고 `QwenVoiceTaskPlanner`로 보내 `VoiceTaskPlan` JSON으로 구조화했다. text VLM은 작업 종류와 허용된 초기 FSM 단계만 결정하고, 이동·interact는 실행하지 않는다.
+- `서빙해`는 `PICKUP_SERVING_TRAY`, `트레이 수거해`는 `SEARCH_EMPTY_TRAY`를 초기 계약으로 강제한다. 불일치 응답은 FSM에 전달하지 않고 TTS 오류로 종료한다.
+- `VoiceServeBridge`는 구조화 계획의 라우터로 축소하고, Maps의 서빙·수거 계획은 `MapsVlaServeCoordinator`로만 위임한다. 코디네이터는 기존 X-VLA-FSM instruction bridge와 `VlaInferenceClient`를 통해 실제 동작을 실행한다.
+- 트레이 수거는 기존 `TeleopEvalVlmFsmDriver`와 `QwenVlmFsmClient`의 시각 판정 로직을 런타임 조립해 빈 트레이·반납 스테이션 세부 FSM 전이를 담당하게 했다. 서빙 픽업·고객 접근·실제 interact 및 기존 시간축은 유지했다.
+- planner가 `none`을 반환한 일반 발화만 기존 Qwen 대화 클라이언트로 전달하고, 작업 계획 오류·모델 미준비·중복 명령은 안전한 TTS 안내로 격리한다.
+
+### 🕒 [2026-08-20 12:50] - Maps 음성 VLM-FSM-VLA 파이프라인 연결
+
+- **변경 목적**: Maps 씬에서 플레이어의 STT 명령을 text VLM이 FSM 작업으로 구조화하고, VLA가 트레이 픽업·서빙·트레이 수거를 실행하도록 연결
+- **수정/추가된 파일**:
+  - [VoiceTaskPlan.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/VoiceTaskPlan.cs) (신규)
+  - [VoiceTaskPlan.cs.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Teleop/Core/VoiceTaskPlan.cs.meta) (신규)
+  - [QwenVoiceTaskPlanner.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenVoiceTaskPlanner.cs) (신규)
+  - [QwenVoiceTaskPlanner.cs.meta](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/QwenVoiceTaskPlanner.cs.meta) (신규)
+  - [VoiceTaskPlanTests.cs](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/VoiceTaskPlanTests.cs) (신규)
+  - [VoiceTaskPlanTests.cs.meta](file:///C:/mainproject/Assets/_Project/Tests/AI/Teleop/VoiceTaskPlanTests.cs.meta) (신규)
+  - [AiVoiceRig.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/AiVoiceRig.cs) (수정)
+  - [VoiceServeBridge.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/VoiceServeBridge.cs) (수정)
+  - [MapsVoiceServeBootstrap.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Voice/MapsVoiceServeBootstrap.cs) (수정)
+  - [MapsVlaServeCoordinator.cs](file:///C:/mainproject/Assets/_Project/Scripts/AI/Maps/MapsVlaServeCoordinator.cs) (수정)
+  - [2026-08-20-voice-vlm-fsm-vla-design.md](file:///C:/mainproject/Docs/superpowers/specs/2026-08-20-voice-vlm-fsm-vla-design.md) (신규)
+  - [2026-08-20-voice-vlm-fsm-vla-pipeline.md](file:///C:/mainproject/Docs/superpowers/plans/2026-08-20-voice-vlm-fsm-vla-pipeline.md) (신규)
+- **세부 변경점**:
+  - VLM JSON 계약 파싱·코드 펜스 제거·작업/초기 FSM 단계 검증과 `serve`, `collect_and_return_tray` 테스트를 추가했다.
+  - Maps 런타임 부트스트랩에 text planner와 visual VLM FSM driver를 조립하고, `AiVoiceRig`가 STT 이후 planner 이벤트를 통해서만 Maps 작업을 발차시키도록 변경했다.
+  - 서빙 계획은 기존 픽업 `10+10+10초`, 서빙 `10+5+5+5+5초`, NavMesh 2m 핸드오프, 실제 interact 완료 판정을 유지한다.
+  - 수거 계획은 빈 트레이 검색·픽업·반납 스테이션 검색·반납 interact를 FSM/VLA 루프로 연결하고 60초 타임아웃 및 취소·실패 TTS를 추가했다.
+  - Unity 실제 EditMode Test Runner는 기존 Unity 프로세스의 프로젝트 잠금으로 실행하지 못했지만, Unity Roslyn 참조 응답 파일 전체 컴파일과 Unity 타깃 계약 하네스는 통과했다.

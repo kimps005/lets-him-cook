@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using Gameplay;
 using AI.Maps;
+using AI.Teleop.Core;
 using Scripts;
 using Scripts.ServeMode.Demo;
 using Unity.AI.Navigation;
@@ -233,6 +234,53 @@ namespace AI.Voice
                 return HandleCleanIntent();
             }
             return false; // 서빙·이동·치우기 의도 없음
+        }
+
+        /// <summary>
+        /// text VLM이 생성한 구조화 작업 계획을 모드별 실행기로 라우팅한다.
+        /// Maps의 서빙·수거는 이 경로에서만 X-VLA-FSM 코디네이터로 전달한다.
+        /// </summary>
+        public bool TryHandleTaskPlan(VoiceTaskPlan plan)
+        {
+            if (!enabled || plan == null)
+            {
+                return false;
+            }
+
+            switch (plan.Task)
+            {
+                case VoiceCommandKind.Serve:
+                case VoiceCommandKind.CollectAndReturnTray:
+                    if (!_isServeMode)
+                    {
+                        MapsVlaServeCoordinator coordinator = GetMapsVlaServeCoordinator();
+                        if (coordinator != null)
+                        {
+                            return coordinator.TryHandleTaskPlan(plan);
+                        }
+
+                        Say("사장님, 작업 모델이 아직 준비되지 않았어요.");
+                        return true;
+                    }
+
+                    // planner는 Maps에서만 주입되므로 ServeMode에서는 기존 호환 경로를
+                    // 사용한다. 이는 Maps 공식 파이프라인에 영향을 주지 않는다.
+                    return TryHandleTranscript(plan.SourceText);
+
+                case VoiceCommandKind.Cancel:
+                    return HandleCancelIntent();
+                case VoiceCommandKind.Status:
+                    return HandleStatusIntent();
+                case VoiceCommandKind.MoveToServingMat:
+                    return !_isServeMode && HandleMoveOnlyIntent();
+                case VoiceCommandKind.ComeToPlayer:
+                    return !_isServeMode && HandleComeToPlayerIntent();
+                case VoiceCommandKind.Clean:
+                    return !_isServeMode && HandleCleanIntent();
+                case VoiceCommandKind.None:
+                default:
+                    return false;
+            }
         }
 
         private bool HandleServeIntent(string text)

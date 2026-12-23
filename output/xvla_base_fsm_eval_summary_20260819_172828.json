@@ -1,0 +1,119 @@
+{
+  "baseline_type": "untrained_raw_xvla_on_common_fsm_harness",
+  "strict_comparison": false,
+  "checkpoint": {
+    "id": "lerobot/xvla-base",
+    "revision": "cdb7964e4fe842935d671bfab5a5ebe00a96648c",
+    "checkpoint_kind": "untrained_base"
+  },
+  "git": {
+    "server_process_start_commit": "e5282539610c25b4c71d0bb6649fe2fcf3e189f9",
+    "unity_batch_launch_commit": "c549bbda7f2a03d6db2489b9282daf276fbe3281",
+    "current_head_after_run": "c549bbda7f2a03d6db2489b9282daf276fbe3281",
+    "branch": "main",
+    "worktree": "dirty_untracked_only",
+    "code_change_between_server_start_and_batch_launch": "c549 commit changed only prompts_Choiminsu.md; no Unity source, scene, evaluation parameter, or VLA server source change"
+  },
+  "server": {
+    "entrypoint": "vla_server/serve_xvla_FSM.py",
+    "entrypoint_sha256": "EDCD99D8EC172AF8D55B389C8B4F0FE89A0129A6DAB8CB35876B49BC268582D1",
+    "port": 8766,
+    "health": {
+      "status": "ok",
+      "device": "cuda",
+      "model_family": "X-VLA-FSM",
+      "instruction_contract": "serve: TASK_STAGE-only / collect: TASK_STAGE + VLM_RESULT"
+    },
+    "stdout_log": "C:/mainproject/output/xvla_base_fsm_server_20260819_171626.stdout.log",
+    "stderr_log": "C:/mainproject/output/xvla_base_fsm_server_20260819_171626.stderr.log",
+    "inference_preflight": "passed",
+    "server_shutdown_after_run": true
+  },
+  "model_schema": {
+    "input_state_dim": 8,
+    "input_features": {
+      "observation.images.image": [3, 256, 256],
+      "observation.images.image2": [3, 256, 256],
+      "observation.state": [8],
+      "observation.images.image3": [3, 224, 224]
+    },
+    "native_action_dim": 20,
+    "unity_action_dim": 5,
+    "action_mode": "ee6d",
+    "action_head": "원본 X-VLA native action head; FSM 전용 action head 미사용",
+    "action_adapter": "postprocessor로 step별 비정규화한 뒤 actions[:, :5] 슬라이스",
+    "chunk_size": 30,
+    "n_action_steps": 30,
+    "n_obs_steps": 1,
+    "processor": {
+      "tokenizer": "facebook/bart-large",
+      "max_length": 50,
+      "domain_id": 0,
+      "image_processing": "uint8 -> float -> ImageNet normalization"
+    },
+    "normalization": {
+      "STATE": "IDENTITY",
+      "ACTION": "MEAN_STD",
+      "VISUAL": "IDENTITY"
+    },
+    "device": "cuda",
+    "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+    "dtype": "checkpoint/native dtype (config dtype=null; AMP disabled)",
+    "comparison_note": "학습 모델과 processor 및 action head가 동일한 엄밀한 A/B가 아니며, 원본 base 모델의 processor와 20차원 native action을 공통 FSM 서버 계약으로 어댑트함"
+  },
+  "evaluation": {
+    "unity_scene": "Assets/Scene/ServeMode.unity",
+    "menu": "Tools/VLA 평가/FSM 게이트 100회 시작",
+    "server_contract": "serve_xvla_FSM.py:8766",
+    "unity_vlm": "qwen-vl-max (현재 Unity 설정을 변경하지 않음)",
+    "seed_base": 900000,
+    "rollouts": 100,
+    "seed_range": [900000, 900099],
+    "seed_validation": true,
+    "camera_resolution_hz_timeout_chunk_navmesh_success_judgment": "학습 모델 평가와 동일한 Unity FSM 하네스 조건",
+    "oracle_hint": false,
+    "manual_intervention": false,
+    "original_result_json": "C:/Users/USER/AppData/LocalLow/TeamMechu/Lets_Him_Cook/teleop_eval_100회_fsm_20260819_172828.json",
+    "git_result_copy": "output/xvla_base_fsm_result_20260819_172828.json",
+    "original_result_sha256": "3771C48562A45EF961E6820CB4B63CD6EB90E36E421845060532E8AF09EBE9BC",
+    "wallSeconds": 6620.2,
+    "wallMinutes": 110.3367,
+    "rolloutSecondsMean": 30.005,
+    "rolloutSecondsMedian": 30.0044,
+    "rolloutSecondsMin": 30.0,
+    "rolloutSecondsMax": 30.0269
+  },
+  "metrics": {
+    "reachRate": 0.0,
+    "reachCount": 0,
+    "reachCI95": [0.0, 0.037],
+    "servingSuccessRate": 0.0,
+    "servingSuccessCount": 0,
+    "servingSuccessCI95": [0.0, 0.037],
+    "wrongServeRate": 0.0,
+    "wrongServeCount": 0,
+    "targetTrayPickupRate": 0.0,
+    "targetTrayPickupCount": 0,
+    "anyInteractRate": 0.0,
+    "anyInteractCount": 0,
+    "terminationReasons": {
+      "timeout": 100
+    },
+    "setup_failed": 0,
+    "watchdog": 0,
+    "averageMinDistanceMeters": 9.47,
+    "itemPickupCount": 0,
+    "targetTrayHoldSpeechCount": 0
+  },
+  "environment_and_errors": {
+    "evaluation_failures": [],
+    "preflight_huggingface_network": "초기 sandbox 네트워크에서 WinError 10013이 발생했으나, 승인된 네트워크 실행으로 checkpoint cache를 완성한 뒤 평가 진행",
+    "nonfatal_warnings": [
+      "Transformers Florence2 GenerationMixin 경고",
+      "Windows Hugging Face cache symlink 경고",
+      "Unity MCP Account API 30초 접근성 경고"
+    ],
+    "legacy_server_used": false
+  },
+  "interpretation": "공통 Unity FSM 환경의 보조 기준선이다. lerobot/xvla-base의 원본 processor와 native action head를 사용하고 서버에서 20차원 출력을 5채널로 어댑트했으므로 학습된 X-VLA-FSM과의 엄밀한 1변수 A/B 비교가 아니다."
+}
